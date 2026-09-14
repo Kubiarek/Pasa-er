@@ -111,7 +111,7 @@ export function LiveMap() {
           L.marker([vehicle.position.latitude, vehicle.position.longitude], {
             icon: L.divIcon({
               className: "",
-              html: `<span class="vehicle-marker ${delayed ? "vehicle-marker--delayed" : tram ? "vehicle-marker--tram" : ""}">${vehicle.line}</span>`,
+              html: `<span class="vehicle-marker ${tram ? "vehicle-marker--tram" : ""} ${delayed ? "vehicle-marker--delayed" : ""}">${vehicle.line}</span>`,
               iconSize: [32, 32],
               iconAnchor: [16, 16],
             }),

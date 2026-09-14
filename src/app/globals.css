@@ -48,3 +48,9 @@ body {
   border-radius: 9px;
   background: #315fa5;
 }
+
+/* Opóźniony tramwaj: zachowuje kształt tramwaju, ale ma wyraźny alarmowy kolor. */
+.vehicle-marker--tram.vehicle-marker--delayed {
+  border-radius: 9px;
+  background: #c85c35;
+}

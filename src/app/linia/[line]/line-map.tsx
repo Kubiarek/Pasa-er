@@ -35,7 +35,7 @@ export function LineMap({ line, stops }: { line: string; stops: Stop[] }) {
       for (const vehicle of vehicles) {
         const delayed = (vehicle.delayMinutes ?? 0) > 0;
         const tram = vehicle.mode === "TRAM";
-        L.marker([vehicle.position.latitude, vehicle.position.longitude], { icon: L.divIcon({ className: "", html: `<span class="vehicle-marker ${delayed ? "vehicle-marker--delayed" : tram ? "vehicle-marker--tram" : ""}">${line}</span>`, iconSize: [32, 32], iconAnchor: [16, 16] }) }).on("click", () => router.push(`/pojazd/${vehicle.id}`)).addTo(vehicleLayer);
+        L.marker([vehicle.position.latitude, vehicle.position.longitude], { icon: L.divIcon({ className: "", html: `<span class="vehicle-marker ${tram ? "vehicle-marker--tram" : ""} ${delayed ? "vehicle-marker--delayed" : ""}">${line}</span>`, iconSize: [32, 32], iconAnchor: [16, 16] }) }).on("click", () => router.push(`/pojazd/${vehicle.id}`)).addTo(vehicleLayer);
       }
       const bounds = network.shape ? L.latLngBounds(network.shape.points.map(([longitude, latitude]) => [latitude, longitude])) : L.latLngBounds(selectedStops.map((stop) => [stop.latitude, stop.longitude]));
       if (bounds.isValid()) map.fitBounds(bounds, { padding: [24, 24] });
