@@ -54,6 +54,7 @@ export default function Home() {
             <p className="text-sm font-semibold">Co dzieje się teraz?</p>
             <p className="mt-2 text-sm leading-6 text-[#65736c]">Zobacz aktualne pojazdy, ich kierunki i informacje o opóźnieniach.</p>
             <a className="mt-5 inline-flex rounded-xl bg-[#29725a] px-5 py-3 font-semibold text-white transition hover:bg-[#205a47]" href="/na-zywo">Zobacz ruch na żywo</a>
+            <a className="mt-3 inline-flex text-sm font-semibold text-[#29725a] transition hover:text-[#205a47]" href="/plan">Zaplanuj podróż →</a>
             <p className="mt-3 text-xs leading-5 text-[#65736c]">Dane odświeżają się automatycznie. Źródło: ZDiTM Szczecin.</p>
           </div>
         </div>
