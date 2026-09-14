@@ -5,12 +5,13 @@ import { zditm } from "@/lib/zditm/config";
 
 export async function GET(request: NextRequest) {
   const query = request.nextUrl.searchParams.get("q")?.trim();
-  if (!query || query.length < 2) return NextResponse.json({ results: [] });
+  if (!query) return NextResponse.json({ results: [] });
 
   try {
     const feedFilter = { feed: { provider: zditm.agency, city: "Szczecin" } };
+    const isSingleLineQuery = query.length === 1 && /^[a-z0-9]$/i.test(query);
     const [stops, routes] = await Promise.all([
-      db.stop.findMany({
+      isSingleLineQuery ? Promise.resolve([]) : db.stop.findMany({
         where: { ...feedFilter, name: { contains: query, mode: "insensitive" } },
         select: {
           externalId: true,
@@ -23,7 +24,10 @@ export async function GET(request: NextRequest) {
         orderBy: { externalId: "asc" }, take: 20,
       }),
       db.route.findMany({
-        where: { ...feedFilter, shortName: { contains: query, mode: "insensitive" } },
+        where: {
+          ...feedFilter,
+          shortName: isSingleLineQuery ? { equals: query, mode: "insensitive" } : { contains: query, mode: "insensitive" },
+        },
         select: { shortName: true, mode: true }, orderBy: { shortName: "asc" }, take: 20,
       }),
     ]);

@@ -13,7 +13,7 @@ export function SearchBox() {
 
   useEffect(() => {
     const normalizedQuery = query.trim();
-    if (normalizedQuery.length < 2) return;
+    if (normalizedQuery.length < 1) return;
     const controller = new AbortController();
     const timeout = window.setTimeout(async () => {
       setLoading(true); setFailed(false);
@@ -36,7 +36,7 @@ export function SearchBox() {
         <input id="journey-search" className="min-w-0 flex-1 bg-transparent py-3 text-base outline-none placeholder:text-[#78847f]" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Linia 75, Brama Portowa, Plac Rodła…" autoComplete="off" />
         {loading && <span className="mr-3 text-xs font-medium text-[#65736c]">szukam…</span>}
       </div>
-      {query.trim().length >= 2 && <div className="absolute z-20 mt-2 w-full overflow-hidden rounded-2xl border border-[#dce3de] bg-white p-2 shadow-[0_18px_45px_rgba(20,33,29,0.16)]">
+      {query.trim().length >= 1 && <div className="absolute z-20 mt-2 w-full overflow-hidden rounded-2xl border border-[#dce3de] bg-white p-2 shadow-[0_18px_45px_rgba(20,33,29,0.16)]">
         {failed && <p className="px-3 py-4 text-sm text-[#a34a31]">Nie udało się połączyć z danymi ZDiTM. Spróbuj ponownie za chwilę.</p>}
         {!failed && !loading && results.length === 0 && <p className="px-3 py-4 text-sm text-[#65736c]">Nie znaleźliśmy linii ani przystanku o tej nazwie.</p>}
         {results.map((result) => <Link key={`${result.type}-${result.href}`} href={result.href} className="flex items-center justify-between rounded-xl px-3 py-3 transition hover:bg-[#edf5f0] focus:bg-[#edf5f0] focus:outline-none">
