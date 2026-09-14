@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { LiveVehicles } from "./live-vehicles";
+import { LiveMap } from "./live-map";
 
 export default function LivePage() {
   return (
@@ -13,6 +14,7 @@ export default function LivePage() {
         <p className="text-sm font-semibold uppercase tracking-[0.18em] text-[#29725a]">Szczecin · na żywo</p>
         <h1 className="mt-4 text-5xl font-semibold tracking-[-0.05em]">Sprawdź, co jedzie.</h1>
         <p className="mt-4 max-w-xl text-lg leading-8 text-[#52615b]">To jest widok bieżących autobusów i tramwajów. Informacje odświeżają się automatycznie co 10 sekund.</p>
+        <LiveMap />
         <LiveVehicles />
       </main>
     </main>
