@@ -5,7 +5,7 @@ import { zditm } from "@/lib/zditm/config";
 import { formatGtfsTime, warsawClock } from "@/lib/zditm/service-date";
 
 type Point = { label: string; stopId?: string; latitude?: number; longitude?: number };
-type Body = { origin: Point; destination: Point; date?: string; time?: string };
+type Body = { origin: Point; destination: Point; date?: string; time?: string; direction?: "earlier" | "later" };
 type Mode = "BUS" | "TRAM" | "TRAIN" | "COACH" | "FERRY";
 type NearbyStop = { id: string; name: string; latitude: number; longitude: number; walkMinutes: number };
 type Leg = { line: string; mode: Mode; direction: string | null; board: NearbyStop; alight: NearbyStop; departureSeconds: number; arrivalSeconds: number };
@@ -27,6 +27,7 @@ export async function POST(request: NextRequest) {
     const serviceDate = new Date(`${dateKey}T00:00:00.000Z`);
     const [hour, minute] = body.time?.split(":").map(Number) ?? [];
     const afterSeconds = Number.isInteger(hour) && Number.isInteger(minute) ? hour * 3600 + minute * 60 : clock.secondsSinceMidnight;
+    const direction = body.direction === "earlier" ? "earlier" : "later";
     const feed = await db.transitFeed.findUnique({ where: { provider_city: { provider: zditm.agency, city: "Szczecin" } }, select: { id: true } });
     if (!feed) return NextResponse.json({ error: "Brak zaimportowanych danych ZDiTM." }, { status: 503 });
     const [calendars, exceptions, allStops] = await Promise.all([
@@ -57,7 +58,7 @@ export async function POST(request: NextRequest) {
     const originIds = originStops.map((stop) => stop.id);
     const originById = new Map(originStops.map((stop) => [stop.id, stop])); const destinationById = new Map(destinationStops.map((stop) => [stop.id, stop]));
     const departures = await db.stopTime.findMany({
-      where: { stopId: { in: originIds }, pickupAllowed: true, departureSeconds: { gte: afterSeconds }, trip: { serviceId: { in: [...activeServiceIds] } } },
+      where: { stopId: { in: originIds }, pickupAllowed: true, departureSeconds: direction === "earlier" ? { lte: afterSeconds } : { gte: afterSeconds }, trip: { serviceId: { in: [...activeServiceIds] } } },
       select: {
         stopId: true,
         sequence: true,
@@ -71,7 +72,7 @@ export async function POST(request: NextRequest) {
           },
         },
       },
-      orderBy: { departureSeconds: "asc" }, take: 80,
+      orderBy: { departureSeconds: direction === "earlier" ? "desc" : "asc" }, take: 80,
     });
     const direct = departures.flatMap((item) => item.trip.stopTimes.filter((stopTime) => destinationById.has(stopTime.stopId)).flatMap((arrival) => {
       const arrivalSeconds = arrival.arrivalSeconds ?? arrival.departureSeconds;
@@ -80,7 +81,7 @@ export async function POST(request: NextRequest) {
     }));
     const transferStops = new Set(departures.slice(0, 35).flatMap((item) => item.trip.stopTimes.filter((stopTime) => stopTime.sequence > item.sequence && !destinationById.has(stopTime.stopId)).map((stopTime) => stopTime.stopId)));
     const secondDepartures = transferStops.size ? await db.stopTime.findMany({
-      where: { stopId: { in: [...transferStops] }, pickupAllowed: true, departureSeconds: { gte: afterSeconds }, trip: { serviceId: { in: [...activeServiceIds] } } },
+      where: { stopId: { in: [...transferStops] }, pickupAllowed: true, departureSeconds: { gte: Math.max(0, afterSeconds - 3_600) }, trip: { serviceId: { in: [...activeServiceIds] } } },
       select: {
         stopId: true,
         sequence: true,
@@ -115,9 +116,10 @@ export async function POST(request: NextRequest) {
       });
     }));
     const arrivalOf = (journey: { legs: Leg[] }) => journey.legs[journey.legs.length - 1]?.arrivalSeconds ?? Number.MAX_SAFE_INTEGER;
-    const journeys = [...direct, ...transfers].sort((a, b) => arrivalOf(a) - arrivalOf(b)).slice(0, 3);
+    const departureOf = (journey: { legs: Leg[] }) => journey.legs[0]?.departureSeconds ?? 0;
+    const journeys = [...direct, ...transfers].sort((a, b) => direction === "earlier" ? departureOf(b) - departureOf(a) : arrivalOf(a) - arrivalOf(b)).slice(0, 3);
     return NextResponse.json({
-      source: zditm.agency, date: dateKey, time: formatGtfsTime(afterSeconds), isToday: dateKey === clock.dateKey,
+      source: zditm.agency, date: dateKey, time: formatGtfsTime(afterSeconds), direction, isToday: dateKey === clock.dateKey,
       origin: body.origin, destination: body.destination, originStops, destinationStops,
       journeys,
       message: journeys.length ? null : "Nie znaleźliśmy połączenia w tym czasie. Zmień godzinę albo wybierz inne stanowisko przystanku.",
