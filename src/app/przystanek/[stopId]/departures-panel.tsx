@@ -48,7 +48,7 @@ export function DeparturesPanel({ stopId }: { stopId: string }) {
     }
 
     void load();
-    const timer = window.setInterval(load, 60_000);
+    const timer = window.setInterval(load, 15_000);
     return () => { active = false; window.clearInterval(timer); };
   }, [stopId]);
 

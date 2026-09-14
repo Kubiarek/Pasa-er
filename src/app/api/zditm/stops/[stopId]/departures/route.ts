@@ -47,6 +47,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
         trip: { serviceId: { in: [...activeServiceIds] } },
       },
       select: {
+        sequence: true,
         departureSeconds: true,
         trip: { select: { headsign: true, externalId: true, route: { select: { shortName: true, mode: true } } } },
       },
@@ -63,7 +64,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       departures: departures.flatMap((departure) => {
         if (departure.departureSeconds === null) return [];
         const update = realtimeUpdates?.get(departure.trip.externalId);
-        const stopUpdate = update?.stops.get(externalId);
+        const stopUpdate = update?.stopsBySequence.get(departure.sequence);
         const cancelled = update?.cancelled || stopUpdate?.cancelled || false;
         const delaySeconds = stopUpdate?.delaySeconds ?? null;
         const actualSeconds = delaySeconds === null ? null : departure.departureSeconds + delaySeconds;

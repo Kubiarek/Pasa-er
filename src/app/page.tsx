@@ -1,3 +1,5 @@
+import { SearchBox } from "./search-box";
+
 const benefits = [
   {
     number: "01",
@@ -44,7 +46,11 @@ export default function Home() {
               Pasażer pomaga sprawdzić, co jedzie, czy zdążysz na przystanek i czy po drodze coś się zmieniło.
             </p>
           </div>
+          <div className="hidden">
+            <SearchBox />
+          </div>
           <div className="rounded-3xl border border-[#dce3de] bg-white p-5 shadow-[0_16px_45px_rgba(20,33,29,0.08)]">
+            <div className="mb-4"><SearchBox /></div>
             <p className="text-sm font-semibold">Co dzieje się teraz?</p>
             <p className="mt-2 text-sm leading-6 text-[#65736c]">Zobacz aktualne pojazdy, ich kierunki i informacje o opóźnieniach.</p>
             <a className="mt-5 inline-flex rounded-xl bg-[#29725a] px-5 py-3 font-semibold text-white transition hover:bg-[#205a47]" href="/na-zywo">Zobacz ruch na żywo</a>

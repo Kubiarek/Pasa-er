@@ -9,7 +9,7 @@ type StopUpdate = {
 
 export type RealtimeTripUpdate = {
   cancelled: boolean;
-  stops: Map<string, StopUpdate>;
+  stopsBySequence: Map<number, StopUpdate>;
 };
 
 let cachedUpdates: Map<string, RealtimeTripUpdate> | undefined;
@@ -38,16 +38,18 @@ export async function getRealtimeTripUpdates() {
     if (!tripUpdate || !tripId) continue;
 
     const cancelled = tripUpdate.trip.scheduleRelationship === 3;
-    const stops = new Map<string, StopUpdate>();
+    const stopsBySequence = new Map<number, StopUpdate>();
     for (const stopUpdate of tripUpdate.stopTimeUpdate ?? []) {
-      if (!stopUpdate.stopId) continue;
+      // ZDiTM publikuje stop_sequence, ale aktualnie nie publikuje stop_id
+      // we wpisach stop_time_update. Sekwencja jest jednoznaczna w obrębie kursu.
+      if (stopUpdate.stopSequence === null || stopUpdate.stopSequence === undefined) continue;
       const delaySeconds = stopUpdate.departure?.delay ?? stopUpdate.arrival?.delay ?? tripUpdate.delay ?? null;
-      stops.set(stopUpdate.stopId, {
+      stopsBySequence.set(stopUpdate.stopSequence, {
         delaySeconds,
         cancelled: stopUpdate.scheduleRelationship === 1,
       });
     }
-    updates.set(tripId, { cancelled, stops });
+    updates.set(tripId, { cancelled, stopsBySequence });
   }
 
   cachedUpdates = updates;
