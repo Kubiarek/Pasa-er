@@ -44,14 +44,12 @@ export default function Home() {
               Pasażer pomaga sprawdzić, co jedzie, czy zdążysz na przystanek i czy po drodze coś się zmieniło.
             </p>
           </div>
-          <form className="rounded-3xl border border-[#dce3de] bg-white p-5 shadow-[0_16px_45px_rgba(20,33,29,0.08)]">
-            <label className="block text-sm font-semibold" htmlFor="destination">Gdzie chcesz jechać?</label>
-            <div className="mt-3 flex gap-3">
-              <input id="destination" className="min-w-0 flex-1 rounded-xl border border-[#cfd9d3] px-4 py-3 outline-none placeholder:text-[#798780] focus:border-[#29725a] focus:ring-2 focus:ring-[#29725a]/20" placeholder="Przystanek, ulica lub miejsce" type="search" />
-              <button className="rounded-xl bg-[#29725a] px-5 font-semibold text-white transition hover:bg-[#205a47]" type="button">Szukaj</button>
-            </div>
-            <p className="mt-3 text-xs leading-5 text-[#65736c]">Wyszukiwanie połączeń uruchamiamy wkrótce. Lokalizacja zawsze wymaga Twojej zgody.</p>
-          </form>
+          <div className="rounded-3xl border border-[#dce3de] bg-white p-5 shadow-[0_16px_45px_rgba(20,33,29,0.08)]">
+            <p className="text-sm font-semibold">Co dzieje się teraz?</p>
+            <p className="mt-2 text-sm leading-6 text-[#65736c]">Zobacz aktualne pojazdy, ich kierunki i informacje o opóźnieniach.</p>
+            <a className="mt-5 inline-flex rounded-xl bg-[#29725a] px-5 py-3 font-semibold text-white transition hover:bg-[#205a47]" href="/na-zywo">Zobacz ruch na żywo</a>
+            <p className="mt-3 text-xs leading-5 text-[#65736c]">Dane odświeżają się automatycznie. Źródło: ZDiTM Szczecin.</p>
+          </div>
         </div>
       </section>
 
