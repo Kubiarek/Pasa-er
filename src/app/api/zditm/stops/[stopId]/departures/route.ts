@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { zditm } from "@/lib/zditm/config";
 import { formatGtfsTime, warsawClock } from "@/lib/zditm/service-date";
+import { getRealtimeTripUpdates } from "@/lib/zditm/realtime";
 
 type RouteContext = { params: Promise<{ stopId: string }> };
 
@@ -38,7 +39,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       if (exception.exceptionType === 2) activeServiceIds.delete(exception.serviceId);
     }
 
-    const departures = await db.stopTime.findMany({
+    const [departures, realtimeUpdates] = await Promise.all([db.stopTime.findMany({
       where: {
         stopId: stop.id,
         pickupAllowed: true,
@@ -51,21 +52,33 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       },
       orderBy: { departureSeconds: "asc" },
       take: 12,
-    });
+    }), getRealtimeTripUpdates().catch(() => null)]);
 
     return NextResponse.json({
       source: zditm.agency,
       stop: { id: stop.externalId, name: stop.name },
       scheduleDate: clock.dateKey,
       generatedAt: new Date().toISOString(),
-      departures: departures.flatMap((departure) => departure.departureSeconds === null ? [] : [{
-        scheduledTime: formatGtfsTime(departure.departureSeconds),
-        scheduledSeconds: departure.departureSeconds,
-        line: departure.trip.route.shortName,
-        mode: departure.trip.route.mode,
-        headsign: departure.trip.headsign,
-        tripId: departure.trip.externalId,
-      }]),
+      realtimeAvailable: realtimeUpdates !== null,
+      departures: departures.flatMap((departure) => {
+        if (departure.departureSeconds === null) return [];
+        const update = realtimeUpdates?.get(departure.trip.externalId);
+        const stopUpdate = update?.stops.get(externalId);
+        const cancelled = update?.cancelled || stopUpdate?.cancelled || false;
+        const delaySeconds = stopUpdate?.delaySeconds ?? null;
+        const actualSeconds = delaySeconds === null ? null : departure.departureSeconds + delaySeconds;
+        return [{
+          scheduledTime: formatGtfsTime(departure.departureSeconds),
+          scheduledSeconds: departure.departureSeconds,
+          actualTime: actualSeconds === null ? null : formatGtfsTime(actualSeconds),
+          delayMinutes: delaySeconds === null ? null : Math.round(delaySeconds / 60),
+          cancelled,
+          line: departure.trip.route.shortName,
+          mode: departure.trip.route.mode,
+          headsign: departure.trip.headsign,
+          tripId: departure.trip.externalId,
+        }];
+      }),
     });
   } catch {
     return NextResponse.json({ error: "Nie udało się pobrać odjazdów przystanku." }, { status: 502 });
