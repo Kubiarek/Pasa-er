@@ -24,24 +24,52 @@ function pointCollection(features: GeoJSON.Feature<GeoJSON.Point>[]): PointColle
 
 export function LiveMap() {
   const router = useRouter();
+  const routerRef = useRef(router);
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const [ready, setReady] = useState(false);
+  const [mapError, setMapError] = useState(false);
   const [showBuses, setShowBuses] = useState(true);
   const [showTrams, setShowTrams] = useState(true);
   const [showStops, setShowStops] = useState(false);
   const [line, setLine] = useState("");
 
   useEffect(() => {
+    routerRef.current = router;
+  }, [router]);
+
+  useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: "https://tiles.openfreemap.org/styles/liberty",
+      // Stabilna, czytelna warstwa rozwojowa. Przed publikacją podmienimy URL
+      // przez zmienną środowiskową na dostawcę z własnym kluczem i SLA.
+      style: {
+        version: 8,
+        sources: {
+          openstreetmap: {
+            type: "raster",
+            tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+            tileSize: 256,
+            attribution: "© OpenStreetMap contributors",
+          },
+        },
+        layers: [{ id: "openstreetmap", type: "raster", source: "openstreetmap" }],
+      },
       center: [14.5528, 53.4285],
       zoom: 12.2,
+      minZoom: 10,
+      maxZoom: 19,
     });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+    const resizeObserver = new ResizeObserver(() => map.resize());
+    resizeObserver.observe(containerRef.current);
     map.on("load", () => {
+      // Zapobiega renderowi w nieprawidłowym rozmiarze po wejściu na stronę.
+      requestAnimationFrame(() => {
+        map.resize();
+        map.jumpTo({ center: [14.5528, 53.4285], zoom: 12.2 });
+      });
       map.addSource("route", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
       map.addLayer({ id: "route", type: "line", source: "route", paint: { "line-color": "#2c7960", "line-width": 5, "line-opacity": 0.75 } });
       map.addSource("stops", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
@@ -53,15 +81,20 @@ export function LiveMap() {
       });
       map.on("click", "stops", (event) => {
         const stopId = event.features?.[0]?.properties?.id;
-        if (typeof stopId === "string") router.push(`/przystanek/${encodeURIComponent(stopId)}`);
+        if (typeof stopId === "string") routerRef.current.push(`/przystanek/${encodeURIComponent(stopId)}`);
       });
       map.on("mouseenter", "stops", () => { map.getCanvas().style.cursor = "pointer"; });
       map.on("mouseleave", "stops", () => { map.getCanvas().style.cursor = ""; });
       setReady(true);
     });
+    map.on("error", () => setMapError(true));
     mapRef.current = map;
-    return () => { map.remove(); mapRef.current = null; };
-  }, [router]);
+    return () => {
+      resizeObserver.disconnect();
+      map.remove();
+      mapRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!ready || !mapRef.current) return;
@@ -118,6 +151,7 @@ export function LiveMap() {
           <label className="flex items-center gap-2">Linia <input className="w-16 rounded-lg border border-[#cfd9d3] px-2 py-1.5 outline-none focus:border-[#29725a]" onChange={(event) => setLine(event.target.value)} placeholder="np. 7" value={line} /></label>
         </div>
       </div>
+      {mapError ? <p className="border-t border-[#e8c7bb] bg-[#fff7f4] px-5 py-3 text-sm text-[#82371f]">Nie udało się pobrać części tła mapy. Sprawdź połączenie z internetem i odśwież stronę.</p> : null}
       <div aria-label="Mapa bieżących pojazdów komunikacji miejskiej w Szczecinie" className="h-[500px] w-full" ref={containerRef} />
     </div>
   );
