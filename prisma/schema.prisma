@@ -29,6 +29,8 @@ model TransitFeed {
   stops           Stop[]
   routes          Route[]
   trips           Trip[]
+  serviceCalendars ServiceCalendar[]
+  serviceExceptions ServiceException[]
 
   @@unique([provider, city])
 }
@@ -95,6 +97,36 @@ model StopTime {
 
   @@unique([tripId, sequence])
   @@index([stopId, departureSeconds])
+}
+
+model ServiceCalendar {
+  id              String      @id @default(cuid())
+  feedId          String
+  serviceId       String
+  monday          Boolean
+  tuesday         Boolean
+  wednesday       Boolean
+  thursday        Boolean
+  friday          Boolean
+  saturday        Boolean
+  sunday          Boolean
+  startDate       DateTime    @db.Date
+  endDate         DateTime    @db.Date
+  feed            TransitFeed @relation(fields: [feedId], references: [id], onDelete: Cascade)
+
+  @@unique([feedId, serviceId])
+}
+
+model ServiceException {
+  id              String      @id @default(cuid())
+  feedId          String
+  serviceId       String
+  date            DateTime    @db.Date
+  exceptionType   Int
+  feed            TransitFeed @relation(fields: [feedId], references: [id], onDelete: Cascade)
+
+  @@unique([feedId, serviceId, date])
+  @@index([feedId, date])
 }
 
 model FavoriteStop {

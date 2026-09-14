@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
+import { useRouter } from "next/navigation";
 import "maplibre-gl/dist/maplibre-gl.css";
 
 type Vehicle = {
@@ -22,6 +23,7 @@ function pointCollection(features: GeoJSON.Feature<GeoJSON.Point>[]): PointColle
 }
 
 export function LiveMap() {
+  const router = useRouter();
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const [ready, setReady] = useState(false);
@@ -49,11 +51,17 @@ export function LiveMap() {
         id: "vehicles", type: "circle", source: "vehicles",
         paint: { "circle-radius": 7, "circle-color": ["case", [">", ["get", "delay"], 0], "#c85c35", "#29725a"], "circle-stroke-width": 2, "circle-stroke-color": "#ffffff" },
       });
+      map.on("click", "stops", (event) => {
+        const stopId = event.features?.[0]?.properties?.id;
+        if (typeof stopId === "string") router.push(`/przystanek/${encodeURIComponent(stopId)}`);
+      });
+      map.on("mouseenter", "stops", () => { map.getCanvas().style.cursor = "pointer"; });
+      map.on("mouseleave", "stops", () => { map.getCanvas().style.cursor = ""; });
       setReady(true);
     });
     mapRef.current = map;
     return () => { map.remove(); mapRef.current = null; };
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     if (!ready || !mapRef.current) return;
@@ -80,7 +88,7 @@ export function LiveMap() {
       const stopFeatures = showStops ? network.stops.map((stop) => ({
         type: "Feature" as const,
         geometry: { type: "Point" as const, coordinates: [stop.longitude, stop.latitude] },
-        properties: { name: stop.name },
+        properties: { id: stop.id, name: stop.name },
       })) : [];
       const routeFeatures: GeoJSON.Feature<GeoJSON.LineString>[] = network.shape ? [{
         type: "Feature", geometry: { type: "LineString", coordinates: network.shape.points }, properties: { line: network.shape.line },
