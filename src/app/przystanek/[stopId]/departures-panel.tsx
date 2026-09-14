@@ -21,7 +21,7 @@ type DeparturesResponse = {
 
 function statusLabel(departure: Departure) {
   if (departure.cancelled) return "odwołany";
-  if (departure.delayMinutes === null) return "godzina rozkładowa";
+  if (departure.delayMinutes === null) return "brak danych o opóźnieniu";
   if (departure.delayMinutes <= 0) return "na czas";
   if (departure.delayMinutes === 1) return "1 min opóźnienia";
   return `${departure.delayMinutes} min opóźnienia`;

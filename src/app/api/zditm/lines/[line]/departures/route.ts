@@ -9,6 +9,7 @@ type RouteContext = { params: Promise<{ line: string }> };
 export async function GET(_request: NextRequest, { params }: RouteContext) {
   try {
     const { line } = await params;
+    const requestedTripId = _request.nextUrl.searchParams.get("trip");
     const clock = warsawClock();
     const feed = await db.transitFeed.findUnique({
       where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
@@ -16,7 +17,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
     });
     if (!feed) return NextResponse.json({ error: "Dane ZDiTM nie zostały jeszcze zaimportowane." }, { status: 503 });
 
-    const [route, calendars, exceptions] = await Promise.all([
+    const [route, calendars, exceptions, trips] = await Promise.all([
       db.route.findFirst({
         where: { feedId: feed.id, shortName: line },
         select: { shortName: true, mode: true, color: true },
@@ -29,8 +30,20 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
         where: { feedId: feed.id, date: clock.date },
         select: { serviceId: true, exceptionType: true },
       }),
+      db.trip.findMany({
+        where: { route: { feedId: feed.id, shortName: line } },
+        select: { externalId: true, headsign: true, directionId: true, shapeExternalId: true },
+        orderBy: { externalId: "asc" },
+        take: 500,
+      }),
     ]);
     if (!route) return NextResponse.json({ error: "Nie znaleziono linii." }, { status: 404 });
+    const variants = Array.from(new Map(trips.map((trip) => [
+      `${trip.directionId ?? "x"}-${trip.headsign ?? "x"}-${trip.shapeExternalId ?? "x"}`,
+      trip,
+    ])).values());
+    const selectedVariant = variants.find((variant) => variant.externalId === requestedTripId) ?? variants[0];
+    if (!selectedVariant) return NextResponse.json({ error: "Brak kursów dla tej linii." }, { status: 404 });
 
     const activeServiceIds = new Set(calendars.filter((calendar) => calendar[clock.weekday]).map((calendar) => calendar.serviceId));
     for (const exception of exceptions) {
@@ -43,7 +56,12 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
         where: {
           pickupAllowed: true,
           departureSeconds: { gte: clock.secondsSinceMidnight },
-          trip: { route: { feedId: feed.id, shortName: line }, serviceId: { in: [...activeServiceIds] } },
+          trip: {
+            route: { feedId: feed.id, shortName: line },
+            serviceId: { in: [...activeServiceIds] },
+            headsign: selectedVariant.headsign,
+            directionId: selectedVariant.directionId,
+          },
         },
         select: {
           departureSeconds: true,
@@ -54,11 +72,9 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
         take: 30,
       }),
       db.stopTime.findMany({
-        where: { trip: { route: { feedId: feed.id, shortName: line } } },
+        where: { trip: { externalId: selectedVariant.externalId } },
         select: { sequence: true, stop: { select: { externalId: true, name: true } } },
         orderBy: { sequence: "asc" },
-        distinct: ["stopId"],
-        take: 100,
       }),
     ]);
 
@@ -66,6 +82,16 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       source: zditm.agency,
       line: route.shortName,
       mode: route.mode,
+      variants: variants.map((variant) => ({
+        tripId: variant.externalId,
+        headsign: variant.headsign,
+        directionId: variant.directionId,
+      })),
+      selectedVariant: {
+        tripId: selectedVariant.externalId,
+        headsign: selectedVariant.headsign,
+        directionId: selectedVariant.directionId,
+      },
       departures: departures.flatMap((departure) => departure.departureSeconds === null ? [] : [{
         time: formatGtfsTime(departure.departureSeconds),
         headsign: departure.trip.headsign,
