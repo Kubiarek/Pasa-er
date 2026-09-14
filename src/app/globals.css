@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
 
 :root {
   --background: #f7f8f6;
@@ -23,4 +24,22 @@ body {
   margin: 0;
   background: var(--background);
   color: var(--foreground);
+}
+
+.vehicle-marker {
+  display: flex;
+  height: 32px;
+  min-width: 32px;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #ffffff;
+  border-radius: 999px;
+  background: #29725a;
+  box-shadow: 0 2px 8px rgba(20, 33, 29, 0.35);
+  color: #ffffff;
+  font: 700 11px/1 var(--font-geist-sans), sans-serif;
+}
+
+.vehicle-marker--delayed {
+  background: #c85c35;
 }
