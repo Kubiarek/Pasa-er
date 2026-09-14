@@ -62,6 +62,7 @@ export async function GET() {
 
       return [{
         id,
+        fleetNumber: asString(vehicle.number),
         line: lineNumber,
         mode: asString(vehicle.type),
         headsign: asString(trip.headsign),

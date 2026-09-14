@@ -6,6 +6,7 @@ import type { LayerGroup, Map as LeafletMap } from "leaflet";
 
 type Vehicle = {
   id: number;
+  fleetNumber: string | null;
   line: string;
   mode: string | null;
   headsign: string | null;
@@ -106,16 +107,17 @@ export function LiveMap() {
 
         for (const vehicle of vehicles) {
           const delayed = (vehicle.delayMinutes ?? 0) > 0;
+          const tram = vehicle.mode === "TRAM";
           L.marker([vehicle.position.latitude, vehicle.position.longitude], {
             icon: L.divIcon({
               className: "",
-              html: `<span class="vehicle-marker ${delayed ? "vehicle-marker--delayed" : ""}">${vehicle.line}</span>`,
+              html: `<span class="vehicle-marker ${tram ? "vehicle-marker--tram" : ""} ${delayed ? "vehicle-marker--delayed" : ""}">${vehicle.line}</span>`,
               iconSize: [32, 32],
               iconAnchor: [16, 16],
             }),
           })
-            .bindTooltip(`<strong>${vehicle.line}</strong> · ${vehicle.headsign ?? "brak kierunku"}${delayed ? ` · ${vehicle.delayMinutes} min opóźnienia` : ""}`, { direction: "top", offset: [0, -10] })
-            .bindPopup(`<strong>Linia ${vehicle.line}</strong><br />${vehicle.headsign ?? "Brak kierunku"}`)
+            .bindTooltip(`<strong>${tram ? "Tramwaj" : "Autobus"} ${vehicle.line}</strong> · ${vehicle.headsign ?? "brak kierunku"}${delayed ? ` · ${vehicle.delayMinutes} min opóźnienia` : ""}`, { direction: "top", offset: [0, -10] })
+            .on("click", () => router.push(`/pojazd/${vehicle.id}`))
             .addTo(vehicleLayerRef.current!);
         }
 
