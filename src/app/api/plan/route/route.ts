@@ -27,7 +27,6 @@ export async function POST(request: NextRequest) {
     const serviceDate = new Date(`${dateKey}T00:00:00.000Z`);
     const [hour, minute] = body.time?.split(":").map(Number) ?? [];
     const afterSeconds = Number.isInteger(hour) && Number.isInteger(minute) ? hour * 3600 + minute * 60 : clock.secondsSinceMidnight;
-    const isToday = dateKey === clock.dateKey;
     const feed = await db.transitFeed.findUnique({ where: { provider_city: { provider: zditm.agency, city: "Szczecin" } }, select: { id: true } });
     if (!feed) return NextResponse.json({ error: "Brak zaimportowanych danych ZDiTM." }, { status: 503 });
     const [calendars, exceptions, allStops] = await Promise.all([
@@ -118,7 +117,7 @@ export async function POST(request: NextRequest) {
     const arrivalOf = (journey: { legs: Leg[] }) => journey.legs[journey.legs.length - 1]?.arrivalSeconds ?? Number.MAX_SAFE_INTEGER;
     const journeys = [...direct, ...transfers].sort((a, b) => arrivalOf(a) - arrivalOf(b)).slice(0, 3);
     return NextResponse.json({
-      source: zditm.agency, date: dateKey, time: formatGtfsTime(afterSeconds), live: isToday,
+      source: zditm.agency, date: dateKey, time: formatGtfsTime(afterSeconds), isToday: dateKey === clock.dateKey,
       origin: body.origin, destination: body.destination, originStops, destinationStops,
       journeys,
       message: journeys.length ? null : "Nie znaleźliśmy połączenia w tym czasie. Zmień godzinę albo wybierz inne stanowisko przystanku.",

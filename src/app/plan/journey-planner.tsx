@@ -5,9 +5,13 @@ import { useEffect, useState } from "react";
 type Place = { label: string; stopId?: string; latitude?: number; longitude?: number; kind: "stop" | "place" | "location" };
 type Suggestion = { label: string; detail: string; href: string; type: "stop" | "line" };
 type Leg = { line: string; mode: string; direction: string | null; board: { name: string; walkMinutes: number }; alight: { name: string; walkMinutes: number }; departureSeconds: number; arrivalSeconds: number };
-type PlanResponse = { journeys: { legs: Leg[] }[]; message: string | null; live: boolean; date: string; originStops: { name: string; walkMinutes: number }[]; destinationStops: { name: string; walkMinutes: number }[] };
+type PlanResponse = { journeys: { legs: Leg[] }[]; message: string | null; isToday: boolean; date: string; originStops: { name: string; walkMinutes: number }[]; destinationStops: { name: string; walkMinutes: number }[] };
 
-const toDate = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+const toDate = () => {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? "";
+  return `${value("year")}-${value("month")}-${value("day")}`;
+};
 const toTime = () => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Warsaw", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date());
 const toClock = (seconds: number) => `${String(Math.floor((seconds % 86400) / 3600)).padStart(2, "0")}:${String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")}`;
 
@@ -39,7 +43,13 @@ function PlaceField({ title, value, onChange }: { title: string; value: Place | 
 
 export function JourneyPlanner() {
   const [origin, setOrigin] = useState<Place | null>(null); const [destination, setDestination] = useState<Place | null>(null);
-  const [date, setDate] = useState(toDate); const [time, setTime] = useState(toTime); const [data, setData] = useState<PlanResponse | null>(null); const [error, setError] = useState(""); const [history, setHistory] = useState<{ origin: Place; destination: Place; date: string; time: string }[]>(() => { try { return JSON.parse(localStorage.getItem("pasazer-journey-history") ?? "[]"); } catch { return []; } });
+  const [date, setDate] = useState(toDate); const [time, setTime] = useState(toTime); const [data, setData] = useState<PlanResponse | null>(null); const [error, setError] = useState(""); const [history, setHistory] = useState<{ origin: Place; destination: Place; date: string; time: string }[]>([]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try { setHistory(JSON.parse(localStorage.getItem("pasazer-journey-history") ?? "[]")); } catch { setHistory([]); }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   const plan = async () => {
     if (!origin || !destination) { setError("Wybierz punkt startowy i cel podróży."); return; }
     setError(""); setData(null);
@@ -54,6 +64,6 @@ export function JourneyPlanner() {
     <div className="mt-5 flex flex-wrap gap-3 rounded-2xl border border-[#dce3de] bg-white p-4"><label className="text-sm font-semibold">Data<input className="ml-2 rounded-lg border border-[#cfd9d3] px-2 py-1.5 font-normal" type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label><label className="text-sm font-semibold">Wyjazd od<input className="ml-2 rounded-lg border border-[#cfd9d3] px-2 py-1.5 font-normal" type="time" value={time} onChange={(event) => setTime(event.target.value)} /></label></div>
     {history.length > 0 && <div className="mt-6"><p className="text-sm font-semibold text-[#52615b]">Ostatnie trasy — zapisane tylko na tym urządzeniu</p><div className="mt-2 flex flex-wrap gap-2">{history.map((item, index) => <button type="button" key={`${item.origin.label}-${item.destination.label}-${index}`} onClick={() => { setOrigin(item.origin); setDestination(item.destination); setDate(item.date); setTime(item.time); }} className="rounded-full border border-[#dce3de] bg-white px-3 py-2 text-sm hover:border-[#29725a]">{item.origin.label} → {item.destination.label}</button>)}</div></div>}
     {error && <p className="mt-6 rounded-2xl bg-[#fff3ef] p-4 text-sm text-[#923d26]">{error}</p>}
-    {data && <div className="mt-8 rounded-3xl bg-[#14211d] p-6 text-white sm:p-8"><p className="text-sm font-medium text-[#9acbb5]">{data.live ? "Rozkład + bieżący dzień" : "Rozkład planowany"} · {data.date}</p>{data.journeys.length ? <div className="mt-5 space-y-4">{data.journeys.map((journey, index) => <article className="rounded-2xl bg-white/8 p-5" key={index}>{journey.legs.map((leg, legIndex) => <div className="flex gap-4" key={`${leg.line}-${legIndex}`}><div className="text-xl font-semibold tabular-nums">{toClock(leg.departureSeconds)}<br/><span className="text-sm text-[#b7c8c0]">{toClock(leg.arrivalSeconds)}</span></div><div><p><span className="mr-2 rounded-lg bg-[#79c5a6] px-2 py-1 text-sm font-bold text-[#14211d]">{leg.line}</span> {leg.direction ?? "kierunek w aktualizacji"}</p><p className="mt-2 text-sm text-[#d3e3db]">{leg.board.name} → {leg.alight.name}</p></div></div>)}</article>)}</div> : <p className="mt-4 text-[#d3e3db]">{data.message}</p>}</div>}
+    {data && <div className="mt-8 rounded-3xl bg-[#14211d] p-6 text-white sm:p-8"><p className="text-sm font-medium text-[#9acbb5]">{data.isToday ? "Rozkład na dziś" : "Rozkład planowany"} · {data.date}</p><p className="mt-2 text-xs text-[#b7c8c0]">Godziny planera pochodzą z rozkładu ZDiTM. Opóźnienia na żywo sprawdzisz przy konkretnym kursie i przystanku.</p>{data.journeys.length ? <div className="mt-5 space-y-4">{data.journeys.map((journey, index) => <article className="rounded-2xl bg-white/8 p-5" key={index}>{journey.legs.map((leg, legIndex) => <div className="flex gap-4" key={`${leg.line}-${legIndex}`}><div className="text-xl font-semibold tabular-nums">{toClock(leg.departureSeconds)}<br/><span className="text-sm text-[#b7c8c0]">{toClock(leg.arrivalSeconds)}</span></div><div><p><span className="mr-2 rounded-lg bg-[#79c5a6] px-2 py-1 text-sm font-bold text-[#14211d]">{leg.line}</span> {leg.direction ?? "kierunek w aktualizacji"}</p><p className="mt-2 text-sm text-[#d3e3db]">{leg.board.name} → {leg.alight.name}</p></div></div>)}</article>)}</div> : <p className="mt-4 text-[#d3e3db]">{data.message}</p>}</div>}
   </section>;
 }
