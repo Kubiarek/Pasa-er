@@ -1,0 +1,132 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id              String          @id @default(cuid())
+  email           String          @unique
+  name            String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  favorites       FavoriteStop[]
+  savedJourneys   SavedJourney[]
+}
+
+model TransitFeed {
+  id              String        @id @default(cuid())
+  provider        String
+  city            String
+  staticUrl       String
+  license         String
+  importedAt      DateTime      @default(now())
+  validFrom       DateTime?
+  validUntil      DateTime?
+  stops           Stop[]
+  routes          Route[]
+  trips           Trip[]
+
+  @@unique([provider, city])
+}
+
+model Stop {
+  id              String         @id @default(cuid())
+  feedId          String
+  externalId      String
+  name            String
+  latitude        Decimal        @db.Decimal(9, 6)
+  longitude       Decimal        @db.Decimal(9, 6)
+  parentExternalId String?
+  feed            TransitFeed    @relation(fields: [feedId], references: [id], onDelete: Cascade)
+  stopTimes       StopTime[]
+  favorites       FavoriteStop[]
+
+  @@unique([feedId, externalId])
+  @@index([feedId, name])
+}
+
+model Route {
+  id              String       @id @default(cuid())
+  feedId          String
+  externalId      String
+  shortName       String
+  longName        String?
+  mode            TransitMode
+  color           String?
+  feed            TransitFeed  @relation(fields: [feedId], references: [id], onDelete: Cascade)
+  trips           Trip[]
+
+  @@unique([feedId, externalId])
+  @@index([feedId, shortName])
+}
+
+model Trip {
+  id              String       @id @default(cuid())
+  feedId          String
+  routeId         String
+  externalId      String
+  serviceId       String
+  headsign        String?
+  directionId     Int?
+  shapeExternalId String?
+  feed            TransitFeed  @relation(fields: [feedId], references: [id], onDelete: Cascade)
+  route           Route        @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  stopTimes       StopTime[]
+
+  @@unique([feedId, externalId])
+  @@index([routeId, directionId])
+}
+
+model StopTime {
+  id              String       @id @default(cuid())
+  tripId          String
+  stopId          String
+  sequence        Int
+  arrivalSeconds  Int?
+  departureSeconds Int?
+  pickupAllowed   Boolean      @default(true)
+  dropOffAllowed  Boolean      @default(true)
+  trip            Trip         @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  stop            Stop         @relation(fields: [stopId], references: [id], onDelete: Cascade)
+
+  @@unique([tripId, sequence])
+  @@index([stopId, departureSeconds])
+}
+
+model FavoriteStop {
+  userId          String
+  stopId          String
+  createdAt       DateTime @default(now())
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stop            Stop     @relation(fields: [stopId], references: [id], onDelete: Cascade)
+
+  @@id([userId, stopId])
+}
+
+model SavedJourney {
+  id              String   @id @default(cuid())
+  userId          String
+  label           String
+  originName      String
+  originLatitude  Decimal  @db.Decimal(9, 6)
+  originLongitude Decimal  @db.Decimal(9, 6)
+  destinationName String
+  destinationLatitude  Decimal @db.Decimal(9, 6)
+  destinationLongitude Decimal @db.Decimal(9, 6)
+  createdAt       DateTime @default(now())
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+enum TransitMode {
+  BUS
+  TRAM
+  TRAIN
+  COACH
+  FERRY
+}
