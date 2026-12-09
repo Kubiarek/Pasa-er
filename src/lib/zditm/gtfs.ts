@@ -1,103 +1,156 @@
 import AdmZip from "adm-zip";
 
 import { zditm } from "./config";
+import { parseCsv } from "./csv";
 
-type CsvRow = Record<string, string>;
-
-export type Stop = { id: string; name: string; latitude: number; longitude: number };
-export type RouteShape = { line: string; points: [number, number][] };
-
-export type TransitNetwork = {
-  stops: Stop[];
-  routes: { line: string; type: string }[];
-  shapesByLine: Map<string, RouteShape>;
+export type RouteShape = {
+  line: string;
+  shapeId: string;
+  points: [number, number][];
 };
 
-let cachedNetwork: Promise<TransitNetwork> | undefined;
+type CachedShapes = {
+  fetchedAt: number;
+  etag: string | null;
+  lastModified: string | null;
+  pointsByShapeId: Map<string, [number, number][]>;
+  shapeIdByTripId: Map<string, string>;
+  defaultShapeIdByLine: Map<string, string>;
+};
 
-function parseCsv(input: string): CsvRow[] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let value = "";
-  let quoted = false;
+const SHAPES_TTL_MS = 6 * 3_600_000; // 6 godzin
 
-  for (let index = 0; index < input.length; index += 1) {
-    const character = input[index];
-    if (character === '"') {
-      if (quoted && input[index + 1] === '"') {
-        value += '"';
-        index += 1;
-      } else quoted = !quoted;
-    } else if (character === "," && !quoted) {
-      row.push(value);
-      value = "";
-    } else if ((character === "\n" || character === "\r") && !quoted) {
-      if (character === "\r" && input[index + 1] === "\n") index += 1;
-      row.push(value);
-      if (row.some(Boolean)) rows.push(row);
-      row = [];
-      value = "";
-    } else value += character;
-  }
-  if (value || row.length) rows.push([...row, value]);
+let cached: CachedShapes | null = null;
+let inFlight: Promise<CachedShapes> | null = null;
 
-  const [headers = [], ...values] = rows;
-  return values.map((line) => Object.fromEntries(headers.map((header, index) => [header, line[index] ?? ""])));
-}
-
-function fileText(zip: AdmZip, filename: string) {
+function fileText(zip: AdmZip, filename: string): string {
   const entry = zip.getEntry(filename);
-  if (!entry) throw new Error(`Missing GTFS file: ${filename}`);
+  if (!entry) throw new Error(`Brak pliku ${filename} w archiwum GTFS ZDiTM.`);
   return entry.getData().toString("utf8");
 }
 
-async function loadNetwork(): Promise<TransitNetwork> {
+async function downloadShapes(previous: CachedShapes | null): Promise<CachedShapes> {
+  const headers: Record<string, string> = {
+    "User-Agent": "Pasazer/0.1 (Szczecin transit assistant)",
+  };
+  if (previous?.etag) headers["If-None-Match"] = previous.etag;
+  if (previous?.lastModified) headers["If-Modified-Since"] = previous.lastModified;
+
   const response = await fetch(zditm.feeds.staticSchedule, {
-    headers: { "User-Agent": "Pasazer/0.1 (development)" },
-    signal: AbortSignal.timeout(20_000),
+    headers,
+    signal: AbortSignal.timeout(25_000),
   });
-  if (!response.ok) throw new Error("Could not download the ZDiTM GTFS feed");
+
+  if (response.status === 304 && previous) {
+    return { ...previous, fetchedAt: Date.now() };
+  }
+  if (!response.ok) {
+    throw new Error(`Nie udało się pobrać pliku GTFS ZDiTM (HTTP ${response.status}).`);
+  }
 
   const zip = new AdmZip(Buffer.from(await response.arrayBuffer()));
-  const stops = parseCsv(fileText(zip, "stops.txt")).flatMap((stop) => {
-    const latitude = Number(stop.stop_lat);
-    const longitude = Number(stop.stop_lon);
-    if (!stop.stop_id || !stop.stop_name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) return [];
-    return [{ id: stop.stop_id, name: stop.stop_name, latitude, longitude }];
-  });
-
-  const routes = parseCsv(fileText(zip, "routes.txt"))
-    .filter((route) => route.route_short_name)
-    .map((route) => ({ id: route.route_id, line: route.route_short_name, type: route.route_type }));
-  const routeById = new Map(routes.map((route) => [route.id, route]));
-  const trips = parseCsv(fileText(zip, "trips.txt"));
-  const firstShapeByLine = new Map<string, string>();
-  for (const trip of trips) {
-    const route = routeById.get(trip.route_id);
-    if (route && trip.shape_id && !firstShapeByLine.has(route.line)) firstShapeByLine.set(route.line, trip.shape_id);
+  const routeLineById = new Map<string, string>();
+  for (const route of parseCsv(fileText(zip, "routes.txt"))) {
+    if (route.route_id && route.route_short_name) {
+      routeLineById.set(route.route_id, route.route_short_name);
+    }
   }
 
-  const wantedShapeIds = new Set(firstShapeByLine.values());
-  const pointsByShapeId = new Map<string, { sequence: number; point: [number, number] }[]>();
-  for (const shape of parseCsv(fileText(zip, "shapes.txt"))) {
-    if (!wantedShapeIds.has(shape.shape_id)) continue;
-    const latitude = Number(shape.shape_pt_lat);
-    const longitude = Number(shape.shape_pt_lon);
-    const sequence = Number(shape.shape_pt_sequence);
+  const shapeIdByTripId = new Map<string, string>();
+  const defaultShapeIdByLine = new Map<string, string>();
+  const wantedShapeIds = new Set<string>();
+
+  for (const trip of parseCsv(fileText(zip, "trips.txt"))) {
+    if (!trip.trip_id || !trip.shape_id) continue;
+    shapeIdByTripId.set(trip.trip_id, trip.shape_id);
+    wantedShapeIds.add(trip.shape_id);
+
+    const line = routeLineById.get(trip.route_id);
+    if (line && !defaultShapeIdByLine.has(line.toUpperCase())) {
+      defaultShapeIdByLine.set(line.toUpperCase(), trip.shape_id);
+    }
+  }
+
+  const rawPointsByShapeId = new Map<string, { sequence: number; point: [number, number] }[]>();
+  for (const row of parseCsv(fileText(zip, "shapes.txt"))) {
+    if (!wantedShapeIds.has(row.shape_id)) continue;
+    const latitude = Number(row.shape_pt_lat);
+    const longitude = Number(row.shape_pt_lon);
+    const sequence = Number(row.shape_pt_sequence);
     if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !Number.isFinite(sequence)) continue;
-    pointsByShapeId.set(shape.shape_id, [...(pointsByShapeId.get(shape.shape_id) ?? []), { sequence, point: [longitude, latitude] }]);
+
+    let list = rawPointsByShapeId.get(row.shape_id);
+    if (!list) {
+      list = [];
+      rawPointsByShapeId.set(row.shape_id, list);
+    }
+    list.push({ sequence, point: [longitude, latitude] });
   }
 
-  const shapesByLine = new Map<string, RouteShape>();
-  for (const [line, shapeId] of firstShapeByLine) {
-    const points = (pointsByShapeId.get(shapeId) ?? []).sort((a, b) => a.sequence - b.sequence).map(({ point }) => point);
-    if (points.length > 1) shapesByLine.set(line, { line, points });
+  const pointsByShapeId = new Map<string, [number, number][]>();
+  for (const [shapeId, entries] of rawPointsByShapeId) {
+    entries.sort((a, b) => a.sequence - b.sequence);
+    if (entries.length > 1) {
+      pointsByShapeId.set(shapeId, entries.map((entry) => entry.point));
+    }
   }
 
-  return { stops, routes: routes.map(({ line, type }) => ({ line, type })), shapesByLine };
+  return {
+    fetchedAt: Date.now(),
+    etag: response.headers.get("etag"),
+    lastModified: response.headers.get("last-modified"),
+    pointsByShapeId,
+    shapeIdByTripId,
+    defaultShapeIdByLine,
+  };
 }
 
-export function getTransitNetwork() {
-  cachedNetwork ??= loadNetwork();
-  return cachedNetwork;
+async function getShapesIndex(): Promise<CachedShapes> {
+  if (cached && Date.now() - cached.fetchedAt < SHAPES_TTL_MS) {
+    return cached;
+  }
+
+  if (!inFlight) {
+    inFlight = downloadShapes(cached)
+      .then((fresh) => {
+        cached = fresh;
+        return fresh;
+      })
+      .catch((error: unknown) => {
+        // Jeśli mamy starszą wersję w cache, zwróć ją zamiast całkowicie psuć mapę.
+        if (cached) return cached;
+        throw error;
+      })
+      .finally(() => {
+        inFlight = null;
+      });
+  }
+
+  return inFlight;
+}
+
+/**
+ * Zwraca geometrię trasy dla konkretnego kursu (wariantu kierunku), konkretnego
+ * `shapeId` lub domyślnego wariantu linii.
+ */
+export async function getRouteShape(options: {
+  line: string;
+  tripId?: string | null;
+  shapeId?: string | null;
+}): Promise<RouteShape | null> {
+  const index = await getShapesIndex();
+  const resolvedShapeId =
+    (options.shapeId && index.pointsByShapeId.has(options.shapeId) ? options.shapeId : null) ??
+    (options.tripId ? index.shapeIdByTripId.get(options.tripId) ?? null : null) ??
+    index.defaultShapeIdByLine.get(options.line.toUpperCase()) ??
+    null;
+
+  if (!resolvedShapeId) return null;
+  const points = index.pointsByShapeId.get(resolvedShapeId);
+  if (!points || points.length < 2) return null;
+  return { line: options.line, shapeId: resolvedShapeId, points };
+}
+
+export function invalidateGtfsShapesCache() {
+  cached = null;
 }

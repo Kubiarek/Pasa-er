@@ -1,23 +1,24 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
 
-type Vehicle = {
-  id: number;
-  fleetNumber: string | null;
-  line: string;
-  mode: string | null;
-  headsign: string | null;
-  delayMinutes: number | null;
-  position: { latitude: number; longitude: number };
-};
+import { escapeHtml, formatTransitMode } from "@/lib/format";
+import type { LiveVehicleItem } from "./live-dashboard";
 
 type Stop = { id: string; name: string; latitude: number; longitude: number };
-type Network = { stops: Stop[]; shape: { line: string; points: [number, number][] } | null };
+type RouteShape = { line: string; points: [number, number][] } | null;
 
-export function LiveMap() {
+const MIN_STOPS_ZOOM = 14;
+
+export function LiveMap({
+  vehicles,
+  vehiclesError,
+}: {
+  vehicles: LiveVehicleItem[] | null;
+  vehiclesError: boolean;
+}) {
   const router = useRouter();
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
@@ -25,14 +26,20 @@ export function LiveMap() {
   const vehicleLayerRef = useRef<LayerGroup | null>(null);
   const stopLayerRef = useRef<LayerGroup | null>(null);
   const routeLayerRef = useRef<LayerGroup | null>(null);
+  const stopsCacheRef = useRef<Stop[] | null>(null);
+
   const [ready, setReady] = useState(false);
   const [mapError, setMapError] = useState(false);
-  const [layerStatus, setLayerStatus] = useState("Ładowanie mapy…");
   const [showBuses, setShowBuses] = useState(true);
   const [showTrams, setShowTrams] = useState(true);
   const [showStops, setShowStops] = useState(false);
   const [line, setLine] = useState("");
+  const [shape, setShape] = useState<RouteShape>(null);
+  const [allStops, setAllStops] = useState<Stop[] | null>(null);
+  const [visibleStopsCount, setVisibleStopsCount] = useState<number | null>(null);
+  const [zoomTooLowForStops, setZoomTooLowForStops] = useState(false);
 
+  // 1. Jednorazowe utworzenie mapy Leaflet
   useEffect(() => {
     let active = true;
 
@@ -69,100 +76,246 @@ export function LiveMap() {
       mapRef.current?.remove();
       mapRef.current = null;
       leafletRef.current = null;
+      vehicleLayerRef.current = null;
+      stopLayerRef.current = null;
+      routeLayerRef.current = null;
     };
   }, []);
 
+  // 2. Jednorazowe pobranie listy przystanków dopiero wtedy, gdy użytkownik włączy warstwę "Przystanki"
   useEffect(() => {
-    if (!ready || !mapRef.current || !leafletRef.current || !vehicleLayerRef.current || !stopLayerRef.current || !routeLayerRef.current) return;
+    if (!showStops || stopsCacheRef.current) return;
     let active = true;
-    const normalizedLine = line.trim();
 
-    async function refresh() {
+    async function loadStops() {
       try {
-        const [vehiclesResponse, networkResponse] = await Promise.all([
-          fetch("/api/zditm/vehicles"),
-          fetch(`/api/zditm/network${normalizedLine ? `?line=${encodeURIComponent(normalizedLine)}` : ""}`),
-        ]);
-        if (!active || !vehiclesResponse.ok || !networkResponse.ok) throw new Error("Nie udało się pobrać danych.");
-
-        const payload: { vehicles: Vehicle[] } = await vehiclesResponse.json();
-        const network: Network = await networkResponse.json();
-        const vehicles = payload.vehicles.filter((vehicle) => {
-          const modeMatches = (vehicle.mode === "BUS" && showBuses) || (vehicle.mode === "TRAM" && showTrams);
-          return modeMatches && (!normalizedLine || vehicle.line === normalizedLine);
-        });
-
-        const L = leafletRef.current!;
-        vehicleLayerRef.current!.clearLayers();
-        stopLayerRef.current!.clearLayers();
-        routeLayerRef.current!.clearLayers();
-
-        if (network.shape) {
-          L.polyline(network.shape.points.map(([longitude, latitude]) => [latitude, longitude] as [number, number]), {
-            color: "#29725a",
-            weight: 5,
-            opacity: 0.8,
-          }).addTo(routeLayerRef.current!);
+        const response = await fetch("/api/zditm/network");
+        if (!response.ok) return;
+        const network = (await response.json()) as { stops: Stop[] };
+        if (active) {
+          stopsCacheRef.current = network.stops;
+          setAllStops(network.stops);
         }
-
-        for (const vehicle of vehicles) {
-          const delayed = (vehicle.delayMinutes ?? 0) > 0;
-          const tram = vehicle.mode === "TRAM";
-          L.marker([vehicle.position.latitude, vehicle.position.longitude], {
-            icon: L.divIcon({
-              className: "",
-              html: `<span class="vehicle-marker ${tram ? "vehicle-marker--tram" : ""} ${delayed ? "vehicle-marker--delayed" : ""}">${vehicle.line}</span>`,
-              iconSize: [32, 32],
-              iconAnchor: [16, 16],
-            }),
-          })
-            .bindTooltip(`<strong>${tram ? "Tramwaj" : "Autobus"} ${vehicle.line}</strong> · ${vehicle.headsign ?? "brak kierunku"}${delayed ? ` · ${vehicle.delayMinutes} min opóźnienia` : ""}`, { direction: "top", offset: [0, -10] })
-            .on("click", () => router.push(`/pojazd/${vehicle.id}`))
-            .addTo(vehicleLayerRef.current!);
-        }
-
-        if (showStops) {
-          for (const stop of network.stops) {
-            L.circleMarker([stop.latitude, stop.longitude], {
-              radius: 5,
-              color: "#164d3c",
-              weight: 2,
-              fillColor: "#ffffff",
-              fillOpacity: 1,
-            })
-              .bindTooltip(stop.name, { direction: "top" })
-              .on("click", () => router.push(`/przystanek/${encodeURIComponent(stop.id)}`))
-              .addTo(stopLayerRef.current!);
-          }
-        }
-
-        if (active) setLayerStatus(`${vehicles.length} pojazdów${showStops ? ` · ${network.stops.length} przystanków` : ""}`);
       } catch {
-        if (active) setLayerStatus("Nie udało się pobrać danych mapy.");
+        // Mapa pojazdów nadal działa niezależnie od przystanków.
       }
     }
 
-    void refresh();
-    const interval = window.setInterval(() => void refresh(), 10_000);
-    return () => { active = false; window.clearInterval(interval); };
-  }, [line, ready, router, showBuses, showStops, showTrams]);
+    void loadStops();
+    return () => {
+      active = false;
+    };
+  }, [showStops]);
+
+  // 3. Pobieranie kształtu trasy tylko przy zmianie filtra linii (z krótkim debounce, bez przystanków!)
+  useEffect(() => {
+    const normalizedLine = line.trim();
+    if (!normalizedLine) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/zditm/network?line=${encodeURIComponent(normalizedLine)}&stops=0`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) return;
+        const network = (await response.json()) as { shape: RouteShape };
+        setShape(network.shape);
+      } catch {
+        // Ignoruj przerwane zapytania
+      }
+    }, 250);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [line]);
+
+  // 4. Rysowanie kształtu trasy (tylko gdy zmieni się shape lub wyczyszczono filtr linii)
+  useEffect(() => {
+    if (!ready || !leafletRef.current || !routeLayerRef.current) return;
+    const L = leafletRef.current;
+    routeLayerRef.current.clearLayers();
+    if (!line.trim() || !shape) return;
+
+    L.polyline(
+      shape.points.map(([longitude, latitude]) => [latitude, longitude] as [number, number]),
+      { color: "#29725a", weight: 5, opacity: 0.8 },
+    ).addTo(routeLayerRef.current);
+  }, [line, ready, shape]);
+
+  // 5. Renderowanie widocznych przystanków (tylko w aktualnym oknie mapy i od zoom >= 14)
+  const renderVisibleStops = useCallback(() => {
+    if (!ready || !mapRef.current || !leafletRef.current || !stopLayerRef.current) return;
+    const map = mapRef.current;
+    const L = leafletRef.current;
+    const layer = stopLayerRef.current;
+    layer.clearLayers();
+
+    if (!showStops || !allStops) {
+      setVisibleStopsCount(null);
+      setZoomTooLowForStops(false);
+      return;
+    }
+
+    if (map.getZoom() < MIN_STOPS_ZOOM) {
+      setVisibleStopsCount(0);
+      setZoomTooLowForStops(true);
+      return;
+    }
+
+    setZoomTooLowForStops(false);
+    const bounds = map.getBounds();
+    let count = 0;
+
+    for (const stop of allStops) {
+      if (!bounds.contains([stop.latitude, stop.longitude])) continue;
+      count += 1;
+      L.circleMarker([stop.latitude, stop.longitude], {
+        radius: 5,
+        color: "#164d3c",
+        weight: 2,
+        fillColor: "#ffffff",
+        fillOpacity: 1,
+      })
+        .bindTooltip(escapeHtml(stop.name), { direction: "top" })
+        .on("click", () => router.push(`/przystanek/${encodeURIComponent(stop.id)}`))
+        .addTo(layer);
+    }
+    setVisibleStopsCount(count);
+  }, [allStops, ready, router, showStops]);
+
+  useEffect(() => {
+    if (!ready || !mapRef.current) return;
+    const map = mapRef.current;
+    const frameId = requestAnimationFrame(() => renderVisibleStops());
+    map.on("moveend zoomend", renderVisibleStops);
+    return () => {
+      cancelAnimationFrame(frameId);
+      map.off("moveend zoomend", renderVisibleStops);
+    };
+  }, [ready, renderVisibleStops]);
+
+  // 6. Aktualizacja wyłącznie warstwy pojazdów po każdym odświeżeniu danych lub zmianie filtrów
+  const normalizedLine = line.trim().toLowerCase();
+  const filteredVehicles = (vehicles ?? []).filter((vehicle) => {
+    const mode = vehicle.mode?.toUpperCase();
+    const modeMatches =
+      (mode === "BUS" && showBuses) ||
+      (mode === "TRAM" && showTrams) ||
+      (mode !== "BUS" && mode !== "TRAM" && (showBuses || showTrams));
+    return modeMatches && (!normalizedLine || vehicle.line.toLowerCase() === normalizedLine);
+  });
+
+  useEffect(() => {
+    if (!ready || !leafletRef.current || !vehicleLayerRef.current) return;
+    const L = leafletRef.current;
+    const layer = vehicleLayerRef.current;
+    layer.clearLayers();
+
+    for (const vehicle of filteredVehicles) {
+      const delayed = (vehicle.delayMinutes ?? 0) > 0;
+      const tram = vehicle.mode === "TRAM";
+      const safeLine = escapeHtml(vehicle.line);
+      const safeHeadsign = escapeHtml(vehicle.headsign ?? "brak kierunku");
+      const safeMode = escapeHtml(formatTransitMode(vehicle.mode));
+      const delaySuffix =
+        vehicle.delayMinutes === null
+          ? " · brak danych o opóźnieniu"
+          : vehicle.delayMinutes > 0
+            ? ` · +${vehicle.delayMinutes} min`
+            : vehicle.delayMinutes < 0
+              ? ` · ${Math.abs(vehicle.delayMinutes)} min przed czasem`
+              : " · na czas";
+
+      L.marker([vehicle.position.latitude, vehicle.position.longitude], {
+        icon: L.divIcon({
+          className: "",
+          html: `<span class="vehicle-marker ${tram ? "vehicle-marker--tram" : ""} ${delayed ? "vehicle-marker--delayed" : ""}">${safeLine}</span>`,
+          iconSize: [32, 32],
+          iconAnchor: [16, 16],
+        }),
+      })
+        .bindTooltip(`<strong>${safeMode} ${safeLine}</strong> · ${safeHeadsign}${delaySuffix}`, {
+          direction: "top",
+          offset: [0, -10],
+        })
+        .on("click", () => router.push(`/pojazd/${vehicle.id}`))
+        .addTo(layer);
+    }
+  }, [filteredVehicles, ready, router]);
+
+  let layerStatus = "Ładowanie mapy…";
+  if (vehiclesError) {
+    layerStatus = "Nie udało się pobrać bieżących pojazdów ZDiTM.";
+  } else if (ready && vehicles) {
+    const stopsHint = !showStops
+      ? ""
+      : zoomTooLowForStops
+        ? " · przybliż mapę, aby zobaczyć przystanki"
+        : visibleStopsCount !== null
+          ? ` · ${visibleStopsCount} przystanków w widoku`
+          : " · ładowanie przystanków…";
+    layerStatus = `${filteredVehicles.length} pojazdów${stopsHint}`;
+  }
 
   return (
     <div className="mt-10 overflow-hidden rounded-3xl border border-[#dce3de] bg-white shadow-[0_12px_35px_rgba(20,33,29,0.08)]">
       <div className="flex flex-col gap-4 px-5 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div><p className="font-semibold">Mapa komunikacji</p><p className="mt-1 text-xs text-[#65736c]">{layerStatus}</p></div>
-          <p className="text-xs text-[#65736c]"><span className="mr-1 inline-block size-2 rounded-full bg-[#29725a]" />na czas <span className="ml-3 mr-1 inline-block size-2 rounded-full bg-[#c85c35]" />opóźnione</p>
+          <div>
+            <p className="font-semibold">Mapa komunikacji</p>
+            <p className="mt-1 text-xs text-[#65736c]">{layerStatus}</p>
+          </div>
+          <p className="text-xs text-[#65736c]">
+            <span className="mr-1 inline-block size-2 rounded-full bg-[#29725a]" />
+            autobus{" "}
+            <span className="ml-3 mr-1 inline-block size-2 rounded-xs bg-[#315fa5]" />
+            tramwaj{" "}
+            <span className="ml-3 mr-1 inline-block size-2 rounded-full bg-[#c85c35]" />
+            opóźnione
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-3 text-sm">
-          <label className="flex items-center gap-2"><input checked={showBuses} onChange={(event) => setShowBuses(event.target.checked)} type="checkbox" />Autobusy</label>
-          <label className="flex items-center gap-2"><input checked={showTrams} onChange={(event) => setShowTrams(event.target.checked)} type="checkbox" />Tramwaje</label>
-          <label className="flex items-center gap-2"><input checked={showStops} onChange={(event) => setShowStops(event.target.checked)} type="checkbox" />Przystanki</label>
-          <label className="flex items-center gap-2">Linia <input className="w-16 rounded-lg border border-[#cfd9d3] px-2 py-1.5 outline-none focus:border-[#29725a]" onChange={(event) => setLine(event.target.value)} placeholder="np. 7" value={line} /></label>
+          <label className="flex items-center gap-2">
+            <input checked={showBuses} onChange={(event) => setShowBuses(event.target.checked)} type="checkbox" />
+            Autobusy
+          </label>
+          <label className="flex items-center gap-2">
+            <input checked={showTrams} onChange={(event) => setShowTrams(event.target.checked)} type="checkbox" />
+            Tramwaje
+          </label>
+          <label className="flex items-center gap-2">
+            <input checked={showStops} onChange={(event) => setShowStops(event.target.checked)} type="checkbox" />
+            Przystanki
+          </label>
+          <label className="flex items-center gap-2">
+            Linia{" "}
+            <input
+              className="w-20 rounded-lg border border-[#cfd9d3] px-2 py-1.5 outline-none focus:border-[#29725a]"
+              onChange={(event) => {
+                setLine(event.target.value);
+                if (!event.target.value.trim()) setShape(null);
+              }}
+              placeholder="np. 7"
+              value={line}
+            />
+          </label>
         </div>
       </div>
-      {mapError ? <p className="border-t border-[#e8c7bb] bg-[#fff7f4] px-5 py-3 text-sm text-[#82371f]">Nie udało się pobrać części tła mapy. Sprawdź połączenie z internetem i odśwież stronę.</p> : null}
-      <div aria-label="Mapa bieżących pojazdów komunikacji miejskiej w Szczecinie" className="h-[500px] w-full" ref={containerRef} />
+      {mapError ? (
+        <p className="border-t border-[#e8c7bb] bg-[#fff7f4] px-5 py-3 text-sm text-[#82371f]">
+          Nie udało się pobrać części tła mapy. Sprawdź połączenie z internetem i odśwież stronę.
+        </p>
+      ) : null}
+      <div
+        aria-label="Mapa bieżących pojazdów komunikacji miejskiej w Szczecinie"
+        className="h-[58vh] min-h-[340px] w-full md:h-[520px]"
+        ref={containerRef}
+      />
     </div>
   );
 }

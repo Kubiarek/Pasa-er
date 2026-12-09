@@ -1,0 +1,211 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+
+import {
+  readFavoriteStops,
+  subscribeFavoriteStops,
+  toggleFavoriteStop,
+  type FavoriteStopItem,
+} from "@/lib/favorites";
+import { VehicleAmenities, type VehicleInfoBadgeData } from "./vehicle-amenities";
+
+type MiniDeparture = {
+  scheduledTime: string;
+  actualTime: string | null;
+  delayMinutes: number | null;
+  cancelled: boolean;
+  line: string;
+  mode: string;
+  headsign: string | null;
+  tripId: string;
+  vehicleInfo?: VehicleInfoBadgeData | null;
+};
+
+type StopBoardState = {
+  stop: FavoriteStopItem;
+  departures: MiniDeparture[];
+  loading: boolean;
+  error: boolean;
+};
+
+export function FavoriteStopsBoard() {
+  const [favorites, setFavorites] = useState<FavoriteStopItem[]>([]);
+  const [boards, setBoards] = useState<Record<string, StopBoardState>>({});
+  const [hydrated, setHydrated] = useState(false);
+
+  const syncFavorites = useCallback(() => {
+    setFavorites(readFavoriteStops());
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setFavorites(readFavoriteStops());
+      setHydrated(true);
+    }, 0);
+    const unsub = subscribeFavoriteStops(syncFavorites);
+    return () => {
+      window.clearTimeout(timer);
+      unsub();
+    };
+  }, [syncFavorites]);
+
+  useEffect(() => {
+    if (favorites.length === 0) return;
+    let active = true;
+
+    async function loadAll() {
+      await Promise.all(
+        favorites.map(async (fav) => {
+          try {
+            const response = await fetch(`/api/zditm/stops/${encodeURIComponent(fav.stopId)}/departures`, {
+              cache: "no-store",
+            });
+            if (!response.ok) throw new Error("Failed");
+            const payload = (await response.json()) as { departures: MiniDeparture[] };
+            if (!active) return;
+            setBoards((prev) => ({
+              ...prev,
+              [fav.stopId]: {
+                stop: fav,
+                departures: payload.departures.slice(0, 4),
+                loading: false,
+                error: false,
+              },
+            }));
+          } catch {
+            if (!active) return;
+            setBoards((prev) => ({
+              ...prev,
+              [fav.stopId]: {
+                stop: fav,
+                departures: prev[fav.stopId]?.departures ?? [],
+                loading: false,
+                error: true,
+              },
+            }));
+          }
+        }),
+      );
+    }
+
+    void loadAll();
+    const interval = window.setInterval(() => void loadAll(), 20_000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [favorites]);
+
+  if (!hydrated) return null;
+
+  return (
+    <section id="ulubione" className="mt-8 scroll-mt-24">
+      <div className="mb-3 flex items-center justify-between gap-2 px-1">
+        <div>
+          <h2 className="text-base font-bold text-[#14211d]">★ Moje przystanki — tablica na żywo</h2>
+          <p className="text-xs text-[#65736c]">
+            {favorites.length > 0
+              ? "Najbliższe realne odjazdy z Twoich przypiętych słupków (odświeżane co 20 s)."
+              : "Przypnij gwiazdką dowolny przystanek, aby mieć tu natychmiastową tablicę odjazdów bez przeklikiwania."}
+          </p>
+        </div>
+      </div>
+
+      {favorites.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed border-[#cfdcd5] bg-white/70 px-4 py-3.5 text-xs text-[#55665e]">
+          <span>Wejdź w dowolny przystanek (z wyszukiwarki, mapy lub wyniku trasy) i kliknij <strong>☆ Przypnij</strong>.</span>
+          <Link
+            href="/na-zywo"
+            className="font-semibold text-[#29725a] hover:underline"
+          >
+            Otwórz mapę przystanków →
+          </Link>
+        </div>
+      ) : (
+        <div className="grid gap-3.5 sm:grid-cols-2">
+          {favorites.map((fav) => {
+            const state = boards[fav.stopId];
+            return (
+              <article
+                key={fav.stopId}
+                className="overflow-hidden rounded-2xl border border-[#dce3de] bg-white shadow-[0_6px_22px_rgba(20,33,29,0.04)]"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[#edf1ee] bg-[#fafcfb] px-4 py-3">
+                  <Link
+                    href={`/przystanek/${encodeURIComponent(fav.stopId)}`}
+                    className="min-w-0 flex-1"
+                  >
+                    <h3 className="truncate text-sm font-bold text-[#14211d] hover:text-[#29725a]">
+                      {fav.name}
+                    </h3>
+                    <span className="text-[11px] text-[#6d7c75]">stanowisko {fav.stopId}</span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => toggleFavoriteStop(fav)}
+                    title="Odepnij przystanek"
+                    className="rounded-lg px-2 py-1 text-xs font-semibold text-[#7b8a83] transition hover:bg-[#f0f4f2] hover:text-[#9c4630]"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="divide-y divide-[#eef2ef] px-4 py-1">
+                  {!state ? (
+                    <p className="py-3 text-xs text-[#6d7c75]">Pobieram najbliższe odjazdy…</p>
+                  ) : state.error ? (
+                    <p className="py-3 text-xs text-[#9c4630]">Nie udało się odświeżyć tablicy.</p>
+                  ) : state.departures.length === 0 ? (
+                    <p className="py-3 text-xs text-[#6d7c75]">Brak kolejnych odjazdów na dziś.</p>
+                  ) : (
+                    state.departures.map((dep, idx) => (
+                      <div key={`${dep.tripId}-${idx}`} className="py-2.5">
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className={`flex h-7 min-w-8 shrink-0 items-center justify-center rounded-lg px-1.5 text-xs font-bold ${
+                                dep.mode === "TRAM"
+                                  ? "bg-[#e3ecf9] text-[#234a85]"
+                                  : "bg-[#e2f0e9] text-[#1f604a]"
+                              }`}
+                            >
+                              {dep.line}
+                            </span>
+                            <span className="truncate text-xs font-semibold text-[#14211d]">
+                              {dep.headsign ?? "Kierunek w aktualizacji"}
+                            </span>
+                          </div>
+                          <div className="shrink-0 text-right tabular-nums">
+                            <span
+                              className={`text-sm font-bold ${
+                                dep.cancelled
+                                  ? "text-[#9c4630] line-through"
+                                  : (dep.delayMinutes ?? 0) > 0
+                                    ? "text-[#a34a31]"
+                                    : "text-[#14211d]"
+                              }`}
+                            >
+                              {dep.actualTime ?? dep.scheduledTime}
+                            </span>
+                            {dep.delayMinutes !== null && dep.delayMinutes > 0 && (
+                              <span className="ml-1 text-[10px] font-bold text-[#a34a31]">
+                                +{dep.delayMinutes}m
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <VehicleAmenities info={dep.vehicleInfo} compact />
+                      </div>
+                    ))
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}

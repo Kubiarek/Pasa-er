@@ -1,36 +1,54 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Pasażer — komunikacja miejska Szczecin
 
-## Getting Started
+Aplikacja pasażerska dla komunikacji miejskiej w Szczecinie, oparta na oficjalnych, otwartych danych **ZDiTM Szczecin** (licencja CC0 1.0).
 
-First, run the development server:
+## Funkcje
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+- **Mapa na żywo (`/na-zywo`)** — pozycje GPS autobusów i tramwajów odświeżane co 10 s, filtrowanie po linii i typie pojazdu, warstwa przystanków.
+- **Karta pojazdu (`/pojazd/[vehicleId]`)** — aktualna lokalizacja, model, niskopodłogowość, przewoźnik, następny przystanek i punktualność.
+- **Tablica odjazdów przystanku (`/przystanek/[stopId]`)** — rzeczywiste czasy odjazdów z GTFS-Realtime (z opóźnieniami, przyspieszeniami i odwołaniami) oraz podgląd na jutro.
+- **Rozkład i mapa linii (`/linia/[line]`)** — wybór kierunku, dokładna trasa wybranego wariantu na mapie, pojazdy na żywo i odjazdy wybranej linii.
+- **Planer podróży (`/plan`)** — wyszukiwanie połączeń bezpośrednich i z przesiadką (w tym przesiadki piesze do 250 m między sąsiednimi słupkami), wyszukiwanie adresów OpenStreetMap i lokalizacja GPS.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Jak działają dane ZDiTM
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- **Dane na żywo** (pozycje pojazdów z `/api/v2/vehicles` oraz opóźnienia z `gtfs-rt-trips.pb`) pobierane są automatycznie przez serwer co ~10 s (z krótkim cache 8 s).
+- **Statyczny rozkład jazdy (`gtfs.zip`)** jest przechowywany w lokalnej bazie PostgreSQL i **automatycznie synchronizowany w tle** po starcie serwera oraz co 6 godzin (`src/instrumentation.ts` → `src/lib/zditm/auto-sync.ts`) przy użyciu nagłówków `ETag` / `Last-Modified`. W dowolnym momencie możesz też wymusić import ręcznie.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Uruchomienie lokalne
 
-## Learn More
+1. Zainstaluj zależności i skonfiguruj plik `.env` na podstawie `.env.example`:
+   ```bash
+   npm install
+   cp .env.example .env
+   ```
+2. Uruchom lokalny serwer **PostgreSQL**, wygeneruj klienta Prismy i uruchom migracje:
+   ```bash
+   npm run db:generate
+   npm run db:migrate
+   ```
+3. (Opcjonalnie — przy pierwszym uruchomieniu automatyczny sync w tle również pobierze dane, ale ręcznie zobaczysz pełny log od razu):
+   ```bash
+   npm run gtfs:import-network
+   ```
+4. Uruchom serwer deweloperski:
+   ```bash
+   npm run dev
+   ```
+   Aplikacja będzie dostępna pod adresem `http://localhost:3000`.
 
-To learn more about Next.js, take a look at the following resources:
+> **Wskazówka dla Windows PowerShell:** jeśli PowerShell blokuje skrypty `.ps1`, użyj `npm.cmd` zamiast `npm` (np. `npm.cmd run dev`).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Komendy
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- `npm run dev` — serwer deweloperski
+- `npm run build` — budowanie wersji produkcyjnej
+- `npm run lint` — sprawdzanie kodu ESLintem
+- `npm run db:generate` — generowanie klienta Prisma
+- `npm run db:migrate` — migracje bazy PostgreSQL
+- `npm run db:studio` — podgląd bazy danych w przeglądarce
+- `npm run gtfs:import-network` — ręczny (wymuszony) import statycznego rozkładu GTFS ZDiTM
 
-## Deploy on Vercel
+## Źródło danych
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Dane: Zarząd Dróg i Transportu Miejskiego w Szczecinie (CC0 1.0) oraz OpenStreetMap / Nominatim. Szczegóły integracji w [docs/data-sources.md](docs/data-sources.md).

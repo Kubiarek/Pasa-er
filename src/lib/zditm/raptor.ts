@@ -1,0 +1,1718 @@
+import { Prisma } from "@/generated/prisma/client";
+import { db } from "@/lib/db";
+import type { TransitAlert } from "./alerts";
+import { matchServiceAlerts } from "./alerts";
+import { getOnDemandInfo, type LineMeta } from "./lines-meta";
+import { resolveStopRealtime, type RealtimeTripUpdate } from "./realtime";
+import { getActiveServiceIds } from "./schedule";
+import { formatGtfsTime, shiftDateKey, type Weekday } from "./service-date";
+import type { LiveVehicleSummary } from "./vehicles";
+
+export type TravelStyle = "optimal" | "rush" | "relaxed";
+export type TimeType = "depart" | "arrive";
+export type TransitMode = "BUS" | "TRAM" | "TRAIN" | "COACH" | "FERRY";
+
+export type PlannerPoint = {
+  label: string;
+  stopName?: string;
+  stopId?: string;
+  latitude?: number;
+  longitude?: number;
+};
+
+export type NearbyStop = {
+  id: string;
+  externalId: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  walkMinutes: number;
+  walkMeters: number;
+};
+
+export type LegStop = {
+  name: string;
+  externalId: string;
+  time: string;
+  scheduledTime: string;
+};
+
+export type PlannedLeg = {
+  line: string;
+  routeExternalId: string;
+  tripExternalId: string;
+  mode: TransitMode;
+  direction: string | null;
+  board: NearbyStop;
+  alight: NearbyStop;
+  stopsCount: number;
+  stops: LegStop[];
+  scheduledDepartureSeconds: number;
+  scheduledArrivalSeconds: number;
+  departureSeconds: number;
+  arrivalSeconds: number;
+  delayMinutes: number | null;
+  realtimeApplied: boolean;
+  transferWalkMinutes?: number;
+  transferWalkMeters?: number;
+  transferWaitMinutes?: number;
+  tightTransfer?: boolean;
+  onDemand?: {
+    phone: string;
+    leadMinutes: number;
+    orderByTime: string;
+    tooLateToOrder: boolean;
+  };
+  vehicleInfo?: LiveVehicleSummary;
+};
+
+export type PlannedJourney = {
+  legs: PlannedLeg[];
+  totalDurationMinutes: number;
+  totalDepartureSeconds: number;
+  totalArrivalSeconds: number;
+  isFastest: boolean;
+  isEarliestArrival: boolean;
+  isBestArriveMatch: boolean;
+  isDirect: boolean;
+  hasTightTransfer: boolean;
+  earlierByMinutes?: number;
+  arriveBeforeMinutes?: number;
+  bunchingNote?: string;
+  alerts: Pick<TransitAlert, "id" | "header" | "description" | "effectLabel" | "severity" | "url">[];
+};
+
+export type WalkingOption = {
+  minutes: number;
+  meters: number;
+};
+
+type CompactStop = {
+  idx: number;
+  id: string;
+  externalId: string;
+  name: string;
+  normalizedName: string;
+  lat: number;
+  lon: number;
+};
+
+type CompactTrip = {
+  tripIdx: number;
+  id: string;
+  externalId: string;
+  routeExternalId: string;
+  line: string;
+  mode: TransitMode;
+  headsign: string | null;
+  stopIndices: number[];
+  arrSec: number[];
+  depSec: number[];
+  pickup: boolean[];
+  dropOff: boolean[];
+  sequences: number[];
+  stopPosMap: Map<number, number>; // stopIdx -> first pos on trip
+};
+
+type StopDepartureRef = {
+  tripIdx: number;
+  pos: number;
+  depSec: number;
+};
+
+type Footpath = {
+  toStopIdx: number;
+  meters: number;
+};
+
+type DayTimetable = {
+  feedId: string;
+  dateKey: string;
+  loadedAt: number;
+  stops: CompactStop[];
+  stopIdxById: Map<string, number>;
+  stopIdxByExternalId: Map<string, number>;
+  stopIndicesByName: Map<string, number[]>;
+  trips: CompactTrip[];
+  departuresByStop: StopDepartureRef[][];
+  footpaths: Footpath[][];
+};
+
+type ModeProfile = {
+  maxRounds: number;
+  walkSpeedMpm: number;
+  minSameStopTransferSec: number;
+  transferBufferSec: number;
+  minDifferentStopTransferSec: number;
+  maxTransferWalkMeters: number;
+  maxTransferWaitSec: number;
+  transferPenaltySec: number;
+  allowTightTransfers: boolean;
+  tightSlackThresholdSec: number;
+};
+
+const MODE_PROFILES: Record<TravelStyle, ModeProfile> = {
+  optimal: {
+    maxRounds: 5, // do 4 przesiadek — zawsze dowiezie nawet z najdalszych dzielnic; zbędne łańcuchy tnie filtr poniżej
+    walkSpeedMpm: 75,
+    minSameStopTransferSec: 210, // 3,5 min — wygodny zapas, bez biegania
+    transferBufferSec: 180, // przejście + 3 min zapasu
+    minDifferentStopTransferSec: 240,
+    maxTransferWalkMeters: 320,
+    maxTransferWaitSec: 30 * 60,
+    transferPenaltySec: 5 * 60,
+    allowTightTransfers: false, // w trybie optymalnym NIGDY nie wciskamy przesiadek na styk!
+    tightSlackThresholdSec: 0,
+  },
+  rush: {
+    maxRounds: 5, // aż do 4 przesiadek (5 odcinków) dla ekstremalnych okazji czasowych!
+    walkSpeedMpm: 95, // szybki krok
+    minSameStopTransferSec: 60, // nawet 1 min na tym samym słupku
+    transferBufferSec: 30, // przejście + 30 s (np. 2 min przejścia i 2 min różnicy!)
+    minDifferentStopTransferSec: 90,
+    maxTransferWalkMeters: 450,
+    maxTransferWaitSec: 25 * 60,
+    transferPenaltySec: 45, // czysta walka o najwcześniejszy przyjazd
+    allowTightTransfers: true,
+    tightSlackThresholdSec: 150,
+  },
+  relaxed: {
+    maxRounds: 4, // do 3 przesiadek jeśli na dalekiej trasie nie da się inaczej
+    walkSpeedMpm: 62, // spokojny spacer
+    minSameStopTransferSec: 360, // min. 6 min zapasu na słupku
+    transferBufferSec: 300, // przejście + 5 min zapasu
+    minDifferentStopTransferSec: 420, // min. 7 min przy przejściu
+    maxTransferWalkMeters: 220,
+    maxTransferWaitSec: 40 * 60,
+    transferPenaltySec: 12 * 60, // bardzo silny priorytet tras bezpośrednich i bezstresowych
+    allowTightTransfers: false,
+    tightSlackThresholdSec: 0,
+  },
+};
+
+const TIMETABLE_CACHE_TTL_MS = 15 * 60_000;
+const MAX_CACHED_DAYS = 3;
+const MAX_FOOTPATH_METERS = 650;
+const MAX_ORIGIN_WALK_METERS = 1_100;
+const MAX_RELAXED_NEARBY_METERS = 520;
+const MAX_SHOW_MORE_NEARBY_METERS = 650;
+const MAX_FALLBACK_NEARBY_METERS = 650;
+const MAX_WALKING_ONLY_METERS = 1_650;
+const REALTIME_LOOKBACK_SEC = 20 * 60;
+const LOOKBACK_WINDOW_SEC = 5 * 60; // do 5 min w tył na jedną "złotą" okazję
+
+const timetableCache = new Map<string, DayTimetable>();
+const timetableInFlight = new Map<string, Promise<DayTimetable>>();
+
+export function invalidateRaptorCache() {
+  timetableCache.clear();
+}
+
+export function normalizePl(value: string): string {
+  return value
+    .trim()
+    .toLocaleLowerCase("pl-PL")
+    .replace(/ł/g, "l")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+export function metersBetween(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+  const radians = Math.PI / 180;
+  const x = (b.lon - a.lon) * radians * Math.cos(((a.lat + b.lat) / 2) * radians);
+  const y = (b.lat - a.lat) * radians;
+  return Math.sqrt(x * x + y * y) * 6_371_000;
+}
+
+type RawStopTimeRow = {
+  tripId: string;
+  stopId: string;
+  sequence: number;
+  arrivalSeconds: number | null;
+  departureSeconds: number | null;
+  pickupAllowed: boolean;
+  dropOffAllowed: boolean;
+};
+
+async function buildDayTimetable(feedId: string, date: Date, dateKey: string, weekday: Weekday): Promise<DayTimetable> {
+  const prevDay = shiftDateKey(dateKey, -1);
+
+  const [stopsRaw, routesRaw, activeServiceIds, prevActiveServiceIds] = await Promise.all([
+    db.stop.findMany({
+      where: { feedId },
+      select: { id: true, externalId: true, name: true, latitude: true, longitude: true },
+    }),
+    db.route.findMany({
+      where: { feedId },
+      select: { id: true, externalId: true, shortName: true, mode: true },
+    }),
+    getActiveServiceIds(feedId, date, weekday),
+    getActiveServiceIds(feedId, prevDay.date, prevDay.weekday),
+  ]);
+
+  const stops: CompactStop[] = stopsRaw.map((stop, idx) => ({
+    idx,
+    id: stop.id,
+    externalId: stop.externalId,
+    name: stop.name,
+    normalizedName: normalizePl(stop.name),
+    lat: Number(stop.latitude),
+    lon: Number(stop.longitude),
+  }));
+
+  const stopIdxById = new Map<string, number>();
+  const stopIdxByExternalId = new Map<string, number>();
+  const stopIndicesByName = new Map<string, number[]>();
+
+  for (const stop of stops) {
+    stopIdxById.set(stop.id, stop.idx);
+    stopIdxByExternalId.set(stop.externalId, stop.idx);
+    let bucket = stopIndicesByName.get(stop.normalizedName);
+    if (!bucket) {
+      bucket = [];
+      stopIndicesByName.set(stop.normalizedName, bucket);
+    }
+    bucket.push(stop.idx);
+  }
+
+  // Prekomputacja przejść pieszych do 450 m (szybki filtr po stopniach -> ~8 ms dla całego Szczecina).
+  const footpaths: Footpath[][] = Array.from({ length: stops.length }, () => []);
+  const maxDegLat = MAX_FOOTPATH_METERS / 111_000 + 0.0004;
+  const maxDegLon = MAX_FOOTPATH_METERS / 65_000 + 0.0006;
+
+  for (let i = 0; i < stops.length; i += 1) {
+    const a = stops[i];
+    for (let j = i + 1; j < stops.length; j += 1) {
+      const b = stops[j];
+      if (Math.abs(a.lat - b.lat) > maxDegLat || Math.abs(a.lon - b.lon) > maxDegLon) continue;
+      const meters = Math.round(metersBetween(a, b));
+      if (meters <= MAX_FOOTPATH_METERS) {
+        footpaths[i].push({ toStopIdx: j, meters });
+        footpaths[j].push({ toStopIdx: i, meters });
+      }
+    }
+    if (footpaths[i].length > 1) {
+      footpaths[i].sort((x, y) => x.meters - y.meters);
+    }
+  }
+
+  const routeById = new Map(routesRaw.map((r) => [r.id, r]));
+
+  const [todayTripsRaw, prevOvernightTripsRaw, nextDayEarlyTripsRaw] = await Promise.all([
+    activeServiceIds.size
+      ? db.trip.findMany({
+          where: { feedId, serviceId: { in: [...activeServiceIds] } },
+          select: { id: true, externalId: true, routeId: true, headsign: true },
+        })
+      : Promise.resolve([]),
+    prevActiveServiceIds.size
+      ? db.trip.findMany({
+          where: {
+            feedId,
+            serviceId: { in: [...prevActiveServiceIds] },
+            stopTimes: { some: { departureSeconds: { gte: 86_400 } } },
+          },
+          select: { id: true, externalId: true, routeId: true, headsign: true },
+        })
+      : Promise.resolve([]),
+    getActiveServiceIds(feedId, shiftDateKey(dateKey, 1).date, shiftDateKey(dateKey, 1).weekday).then((nextIds) =>
+      nextIds.size
+        ? db.trip.findMany({
+            where: {
+              feedId,
+              serviceId: { in: [...nextIds] },
+              stopTimes: { some: { departureSeconds: { lte: 2 * 3600 } } },
+            },
+            select: { id: true, externalId: true, routeId: true, headsign: true },
+          })
+        : [],
+    ),
+  ]);
+
+  const tripMetaMap = new Map<string, { id: string; externalId: string; routeId: string; headsign: string | null; dayOffset: number }>();
+  for (const t of todayTripsRaw) {
+    tripMetaMap.set(t.id, { ...t, dayOffset: 0 });
+  }
+  const prevTripIds: string[] = [];
+  for (const t of prevOvernightTripsRaw) {
+    tripMetaMap.set(`prev:${t.id}`, { ...t, dayOffset: -86_400 });
+    prevTripIds.push(t.id);
+  }
+  const nextTripIds: string[] = [];
+  for (const t of nextDayEarlyTripsRaw) {
+    tripMetaMap.set(`next:${t.id}`, { ...t, dayOffset: 86_400 });
+    nextTripIds.push(t.id);
+  }
+
+  const [todayStopTimes, prevStopTimes, nextStopTimes] = await Promise.all([
+    activeServiceIds.size
+      ? db.$queryRaw<RawStopTimeRow[]>`
+          SELECT st."tripId", st."stopId", st."sequence", st."arrivalSeconds", st."departureSeconds", st."pickupAllowed", st."dropOffAllowed"
+          FROM "StopTime" st
+          JOIN "Trip" t ON t."id" = st."tripId"
+          WHERE t."feedId" = ${feedId}
+            AND t."serviceId" IN (${Prisma.join([...activeServiceIds])})
+          ORDER BY st."tripId" ASC, st."sequence" ASC
+        `
+      : Promise.resolve([]),
+    // Pobieramy CAŁY przebieg wczorajszych kursów nocnych (również przystanki sprzed 00:00!),
+    // dzięki czemu „Przyjazd na 00:15” łapie wsiadanie o 23:45!
+    prevTripIds.length
+      ? db.$queryRaw<RawStopTimeRow[]>`
+          SELECT st."tripId", st."stopId", st."sequence", st."arrivalSeconds", st."departureSeconds", st."pickupAllowed", st."dropOffAllowed"
+          FROM "StopTime" st
+          WHERE st."tripId" IN (${Prisma.join(prevTripIds)})
+          ORDER BY st."tripId" ASC, st."sequence" ASC
+        `
+      : Promise.resolve([]),
+    // Pobieramy wczesnonocne kursy następnego dnia (00:00–02:00), żeby o 23:45 płynnie znajdować kursy po północy!
+    nextTripIds.length
+      ? db.$queryRaw<RawStopTimeRow[]>`
+          SELECT st."tripId", st."stopId", st."sequence", st."arrivalSeconds", st."departureSeconds", st."pickupAllowed", st."dropOffAllowed"
+          FROM "StopTime" st
+          WHERE st."tripId" IN (${Prisma.join(nextTripIds)})
+          ORDER BY st."tripId" ASC, st."sequence" ASC
+        `
+      : Promise.resolve([]),
+  ]);
+
+  const groupedRows = new Map<string, RawStopTimeRow[]>();
+  const appendRows = (rows: RawStopTimeRow[], keyPrefix: string) => {
+    for (const row of rows) {
+      const key = keyPrefix ? `${keyPrefix}${row.tripId}` : row.tripId;
+      let list = groupedRows.get(key);
+      if (!list) {
+        list = [];
+        groupedRows.set(key, list);
+      }
+      list.push(row);
+    }
+  };
+  appendRows(todayStopTimes, "");
+  appendRows(prevStopTimes, "prev:");
+  appendRows(nextStopTimes, "next:");
+
+  const trips: CompactTrip[] = [];
+  const departuresByStop: StopDepartureRef[][] = Array.from({ length: stops.length }, () => []);
+
+  for (const [key, rows] of groupedRows) {
+    if (rows.length < 2) continue;
+    const meta = tripMetaMap.get(key);
+    if (!meta) continue;
+    const route = routeById.get(meta.routeId);
+    if (!route) continue;
+
+    const stopIndices: number[] = [];
+    const arrSec: number[] = [];
+    const depSec: number[] = [];
+    const pickup: boolean[] = [];
+    const dropOff: boolean[] = [];
+    const sequences: number[] = [];
+    const stopPosMap = new Map<number, number>();
+
+    for (const row of rows) {
+      const sIdx = stopIdxById.get(row.stopId);
+      if (sIdx === undefined) continue;
+      const rawDep = row.departureSeconds ?? row.arrivalSeconds;
+      const rawArr = row.arrivalSeconds ?? row.departureSeconds;
+      if (rawDep === null || rawArr === null) continue;
+
+      const pos = stopIndices.length;
+      stopIndices.push(sIdx);
+      arrSec.push(rawArr + meta.dayOffset);
+      depSec.push(rawDep + meta.dayOffset);
+      pickup.push(row.pickupAllowed);
+      dropOff.push(row.dropOffAllowed);
+      sequences.push(row.sequence);
+      if (!stopPosMap.has(sIdx)) stopPosMap.set(sIdx, pos);
+    }
+
+    if (stopIndices.length < 2) continue;
+    const tripIdx = trips.length;
+    trips.push({
+      tripIdx,
+      id: meta.id,
+      externalId: meta.externalId,
+      routeExternalId: route.externalId,
+      line: route.shortName,
+      mode: route.mode as TransitMode,
+      headsign: meta.headsign,
+      stopIndices,
+      arrSec,
+      depSec,
+      pickup,
+      dropOff,
+      sequences,
+      stopPosMap,
+    });
+
+    for (let pos = 0; pos < stopIndices.length - 1; pos += 1) {
+      if (!pickup[pos]) continue;
+      departuresByStop[stopIndices[pos]].push({
+        tripIdx,
+        pos,
+        depSec: depSec[pos],
+      });
+    }
+  }
+
+  for (const bucket of departuresByStop) {
+    bucket.sort((a, b) => a.depSec - b.depSec);
+  }
+
+  return {
+    feedId,
+    dateKey,
+    loadedAt: Date.now(),
+    stops,
+    stopIdxById,
+    stopIdxByExternalId,
+    stopIndicesByName,
+    trips,
+    departuresByStop,
+    footpaths,
+  };
+}
+
+async function getDayTimetable(feedId: string, date: Date, dateKey: string, weekday: Weekday): Promise<DayTimetable> {
+  const key = `${feedId}:${dateKey}`;
+  const cached = timetableCache.get(key);
+  if (cached && Date.now() - cached.loadedAt < TIMETABLE_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  const existingPromise = timetableInFlight.get(key);
+  if (existingPromise) return existingPromise;
+
+  const promise = buildDayTimetable(feedId, date, dateKey, weekday)
+    .then((tt) => {
+      timetableCache.set(key, tt);
+      while (timetableCache.size > MAX_CACHED_DAYS) {
+        const oldest = timetableCache.keys().next().value;
+        if (!oldest) break;
+        timetableCache.delete(oldest);
+      }
+      return tt;
+    })
+    .finally(() => {
+      timetableInFlight.delete(key);
+    });
+
+  timetableInFlight.set(key, promise);
+  return promise;
+}
+
+function lowerBound(arr: StopDepartureRef[], minDepSec: number): number {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid].depSec < minDepSec) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+type RawLegStep = {
+  tripIdx: number;
+  boardPos: number;
+  alightPos: number;
+  boardStopIdx: number;
+  alightStopIdx: number;
+  scheduledDep: number;
+  scheduledArr: number;
+  dep: number;
+  arr: number;
+  delayMinutes: number | null;
+  realtimeApplied: boolean;
+  transferWalkMeters: number;
+  transferWalkMinutes: number;
+  transferWaitSec: number;
+  tightTransfer: boolean;
+};
+
+type CandidatePath = {
+  dedupKey: string;
+  patternKey: string;
+  steps: RawLegStep[];
+  originWalkMin: number;
+  originWalkMeters: number;
+  destWalkMin: number;
+  destWalkMeters: number;
+  totalDep: number;
+  totalArr: number;
+  totalDurationMin: number;
+  transfers: number;
+  totalWalkMeters: number;
+  hasTightTransfer: boolean;
+  hasUnbookableOnDemand: boolean;
+  earlierByMinutes?: number;
+  bunchingNote?: string;
+  score: number;
+};
+
+type RaptorParent = {
+  prevStopIdx: number;
+  transferFromStopIdx: number;
+  transferWalkMeters: number;
+  transferWalkMinutes: number;
+  transferWaitSec: number;
+  tightTransfer: boolean;
+  tripIdx: number;
+  boardPos: number;
+  alightPos: number;
+  scheduledDep: number;
+  scheduledArr: number;
+  dep: number;
+  arr: number;
+  delayMinutes: number | null;
+  realtimeApplied: boolean;
+};
+
+export async function planRaptorJourneys(params: {
+  feedId: string;
+  serviceDate: Date;
+  dateKey: string;
+  weekday: Weekday;
+  afterSeconds: number;
+  nowSeconds: number;
+  isToday: boolean;
+  timeType?: TimeType;
+  direction: "earlier" | "later";
+  mode: TravelStyle;
+  showMore: boolean;
+  forceNearbyRadiusMeters?: number;
+  origin: PlannerPoint;
+  destination: PlannerPoint;
+  realtimeMap: Map<string, RealtimeTripUpdate> | null;
+  vehiclesByTripId?: Map<string, LiveVehicleSummary>;
+  allAlerts: TransitAlert[];
+  linesMeta: Map<string, LineMeta>;
+}): Promise<{
+  journeys: PlannedJourney[];
+  walkingOption: WalkingOption | null;
+  skippedCancelledCount: number;
+  originStopsCount: number;
+  destinationStopsCount: number;
+}> {
+  const {
+    feedId,
+    serviceDate,
+    dateKey,
+    weekday,
+    afterSeconds,
+    nowSeconds,
+    isToday,
+    timeType = "depart",
+    direction,
+    mode,
+    showMore,
+    forceNearbyRadiusMeters,
+    origin,
+    destination,
+    realtimeMap,
+    vehiclesByTripId,
+    allAlerts,
+    linesMeta,
+  } = params;
+
+  const tt = await getDayTimetable(feedId, serviceDate, dateKey, weekday);
+  const profile = MODE_PROFILES[mode];
+
+  // Rozwiązanie przystanków startowych i docelowych z konfigurowalnym promieniem podejścia.
+  const resolveStops = (point: PlannerPoint, nearbyRadiusMeters: number): Map<number, { walkMin: number; walkMeters: number }> => {
+    const result = new Map<number, { walkMin: number; walkMeters: number }>();
+
+    const addGroupWithNearby = (indices: number[]) => {
+      for (const idx of indices) {
+        result.set(idx, { walkMin: 0, walkMeters: 0 });
+      }
+      if (nearbyRadiusMeters > 0) {
+        for (const idx of indices) {
+          for (const fp of tt.footpaths[idx]) {
+            if (fp.meters > nearbyRadiusMeters) break;
+            if (result.has(fp.toStopIdx)) continue;
+            const walkMin = Math.max(1, Math.ceil(fp.meters / profile.walkSpeedMpm));
+            result.set(fp.toStopIdx, { walkMin, walkMeters: fp.meters });
+          }
+        }
+      }
+    };
+
+    if (point.stopName) {
+      const group = tt.stopIndicesByName.get(normalizePl(point.stopName));
+      if (group?.length) {
+        addGroupWithNearby(group);
+        return result;
+      }
+    }
+    if (point.stopId) {
+      const idx = tt.stopIdxByExternalId.get(point.stopId);
+      if (idx !== undefined) {
+        const siblings = tt.stopIndicesByName.get(tt.stops[idx].normalizedName) ?? [idx];
+        addGroupWithNearby(siblings);
+        return result;
+      }
+    }
+    if (Number.isFinite(point.latitude) && Number.isFinite(point.longitude)) {
+      const coord = { lat: point.latitude!, lon: point.longitude! };
+      const ranked = tt.stops
+        .map((stop) => ({ idx: stop.idx, meters: Math.round(metersBetween(coord, stop)) }))
+        .filter((entry) => entry.meters <= MAX_ORIGIN_WALK_METERS)
+        .sort((a, b) => a.meters - b.meters)
+        .slice(0, 10);
+      for (const entry of ranked) {
+        result.set(entry.idx, {
+          walkMin: Math.max(1, Math.ceil(entry.meters / profile.walkSpeedMpm)),
+          walkMeters: entry.meters,
+        });
+      }
+      return result;
+    }
+
+    const byLabel = tt.stopIndicesByName.get(normalizePl(point.label));
+    if (byLabel?.length) addGroupWithNearby(byLabel);
+    return result;
+  };
+
+  // W „Więcej opcji” szukamy aż do 650 m; w „Spokojna podróż” do 520 m (żeby podpowiedzieć np. spokojny tramwaj z krótkim podejściem!).
+  const initialNearbyRadius =
+    forceNearbyRadiusMeters ??
+    (showMore
+      ? MAX_SHOW_MORE_NEARBY_METERS
+      : mode === "relaxed"
+        ? MAX_RELAXED_NEARBY_METERS
+        : 0);
+
+  let originMap = resolveStops(origin, initialNearbyRadius);
+  let destMap = resolveStops(destination, initialNearbyRadius);
+
+  const isArriveBy = timeType === "arrive";
+
+  // Automatyczny fallback: jeśli na wybranym przystanku nic nie odjeżdża w oknie (np. linia B nie kursuje),
+  // automatycznie rozszerzamy szukanie na sąsiednie przystanki do 650 m (np. tramwaj 2)!
+  if (initialNearbyRadius === 0 && originMap.size > 0 && destMap.size > 0) {
+    const checkStart = isArriveBy
+      ? Math.max(0, afterSeconds - 90 * 60)
+      : Math.max(0, afterSeconds - (isToday ? REALTIME_LOOKBACK_SEC : 0));
+    const checkEnd = isArriveBy ? afterSeconds : afterSeconds + 30 * 60;
+    let hasUpcomingPrimaryDep = false;
+    for (const oIdx of originMap.keys()) {
+      const deps = tt.departuresByStop[oIdx];
+      const pos0 = lowerBound(deps, checkStart);
+      if (pos0 < deps.length && deps[pos0].depSec <= checkEnd) {
+        hasUpcomingPrimaryDep = true;
+        break;
+      }
+    }
+    if (!hasUpcomingPrimaryDep) {
+      originMap = resolveStops(origin, MAX_FALLBACK_NEARBY_METERS);
+      destMap = resolveStops(destination, MAX_FALLBACK_NEARBY_METERS);
+    }
+  }
+
+  if (originMap.size === 0 || destMap.size === 0) {
+    return {
+      journeys: [],
+      walkingOption: null,
+      skippedCancelledCount: 0,
+      originStopsCount: originMap.size,
+      destinationStopsCount: destMap.size,
+    };
+  }
+
+  const originPrimaryNames = new Set(
+    [...originMap.entries()].filter(([, w]) => w.walkMeters === 0).map(([idx]) => tt.stops[idx].normalizedName),
+  );
+  const destPrimaryNames = new Set(
+    [...destMap.entries()].filter(([, w]) => w.walkMeters === 0).map(([idx]) => tt.stops[idx].normalizedName),
+  );
+
+  // Ochrona przed nakładaniem się rozszerzonych przystanków (np. gdy start i cel są oddalone o ~500 m):
+  // nigdy nie dodajemy głównego przystanku docelowego jako rozszerzenia startu i odwrotnie.
+  for (const [idx, w] of [...originMap.entries()]) {
+    if (w.walkMeters > 0 && destPrimaryNames.has(tt.stops[idx].normalizedName)) {
+      originMap.delete(idx);
+    }
+  }
+  for (const [idx, w] of [...destMap.entries()]) {
+    if (w.walkMeters > 0 && originPrimaryNames.has(tt.stops[idx].normalizedName)) {
+      destMap.delete(idx);
+    }
+  }
+
+  // Jeśli użytkownik wybrał dokładnie ten sam przystanek albo miejsca oddalone o < 120 m — nie szukaj pętli po mieście.
+  const sameStopGroup =
+    originPrimaryNames.size > 0 &&
+    destPrimaryNames.size > 0 &&
+    [...originPrimaryNames].some((name) => destPrimaryNames.has(name));
+
+  // Opcja piesza (gdy dystans Skąd -> Dokąd <= 1,65 km — np. „jak mam za 8 min autobus to idę na pieszo”)
+  const centerOf = (point: PlannerPoint, map: Map<number, { walkMin: number; walkMeters: number }>) => {
+    if (Number.isFinite(point.latitude) && Number.isFinite(point.longitude)) {
+      return { lat: point.latitude!, lon: point.longitude! };
+    }
+    const zeroWalk = [...map.entries()].filter(([, w]) => w.walkMeters === 0).map(([idx]) => tt.stops[idx]);
+    const list = zeroWalk.length ? zeroWalk : [...map.keys()].map((idx) => tt.stops[idx]);
+    const lat = list.reduce((sum, s) => sum + s.lat, 0) / list.length;
+    const lon = list.reduce((sum, s) => sum + s.lon, 0) / list.length;
+    return { lat, lon };
+  };
+
+  const directWalkMeters = Math.round(metersBetween(centerOf(origin, originMap), centerOf(destination, destMap)) * 1.18);
+  if (sameStopGroup || directWalkMeters < 120) {
+    return {
+      journeys: [],
+      walkingOption: { meters: Math.max(0, directWalkMeters), minutes: Math.max(1, Math.round(directWalkMeters / profile.walkSpeedMpm)) },
+      skippedCancelledCount: 0,
+      originStopsCount: originMap.size,
+      destinationStopsCount: destMap.size,
+    };
+  }
+
+  const walkingOption: WalkingOption | null =
+    directWalkMeters >= 150 && directWalkMeters <= MAX_WALKING_ONLY_METERS
+      ? { meters: directWalkMeters, minutes: Math.max(2, Math.round(directWalkMeters / profile.walkSpeedMpm)) }
+      : null;
+
+  const originStopNames = originPrimaryNames.size
+    ? originPrimaryNames
+    : new Set([...originMap.keys()].map((idx) => tt.stops[idx].normalizedName));
+  const destStopNames = destPrimaryNames.size
+    ? destPrimaryNames
+    : new Set([...destMap.keys()].map((idx) => tt.stops[idx].normalizedName));
+
+  // Szybki resolver realtime z cache w obrębie jednego zapytania
+  let skippedCancelledCount = 0;
+  const countedCancelledTrips = new Set<string>();
+  const rtCache = new Map<string, { cancelled: boolean; delaySec: number | null }>();
+
+  const getStopRealtime = (trip: CompactTrip, pos: number) => {
+    if (!realtimeMap) return { cancelled: false, delaySec: null as number | null };
+    const key = `${trip.tripIdx}:${pos}`;
+    const cached = rtCache.get(key);
+    if (cached) return cached;
+    const update = realtimeMap.get(trip.externalId);
+    const resolved = resolveStopRealtime(update, trip.sequences[pos]);
+    const val = { cancelled: resolved.cancelled, delaySec: resolved.delaySeconds };
+    rtCache.set(key, val);
+    if (val.cancelled && !countedCancelledTrips.has(trip.externalId)) {
+      countedCancelledTrips.add(trip.externalId);
+      skippedCancelledCount += 1;
+    }
+    return val;
+  };
+
+  // Pomocnik: sprawdza, czy dany kurs (tripIdx) sam w sobie już dociera bezpośrednio do celu (po pozycji boardPos)
+  const directDestinationTime = (trip: CompactTrip, boardPos: number): number | null => {
+    for (let p = boardPos + 1; p < trip.stopIndices.length; p += 1) {
+      if (!trip.dropOff[p]) continue;
+      const sIdx = trip.stopIndices[p];
+      const dWalk = destMap.get(sIdx);
+      if (!dWalk) continue;
+      const rt = getStopRealtime(trip, p);
+      if (rt.cancelled) continue;
+      return trip.arrSec[p] + (rt.delaySec ?? 0) + dWalk.walkMin * 60;
+    }
+    return null;
+  };
+
+  // Pomocnik: sprawdza, czy kurs już przejeżdżał przez jeden z przystanków startowych (z walk=0) przed pozycją boardPos
+  const passesThroughOriginBefore = (trip: CompactTrip, boardPos: number): boolean => {
+    for (let p = 0; p < boardPos; p += 1) {
+      if (!trip.pickup[p]) continue;
+      const oWalk = originMap.get(trip.stopIndices[p]);
+      if (oWalk && oWalk.walkMeters === 0) return true;
+    }
+    return false;
+  };
+
+  const computeScore = (
+    totalDep: number,
+    totalArr: number,
+    transfers: number,
+    totalWalkMeters: number,
+    hasTightTransfer: boolean,
+    hasUnbookableOnDemand: boolean,
+  ): number => {
+    const onDemandPenalty = hasUnbookableOnDemand ? 25 * 60 : 0;
+    const walkPenalty = (totalWalkMeters / 100) * (mode === "relaxed" ? 50 : 12);
+    const tightPenalty = hasTightTransfer && mode !== "rush" ? 10 * 60 : 0;
+
+    if (isArriveBy) {
+      // Przy „Przyjazd na godzinę”: cel to wyjść jak najpóźniej, dotrzeć <= afterSeconds,
+      // w trybie spokojnym z lekkim zapasem (5+ min przed czasem), a w trybie szybkim nawet na ostatnią minutę!
+      const earlyBufferSec = Math.max(0, afterSeconds - totalArr);
+      const bufferPenalty =
+        mode === "relaxed"
+          ? earlyBufferSec < 5 * 60
+            ? (5 * 60 - earlyBufferSec) * 2
+            : Math.max(0, earlyBufferSec - 15 * 60) * 0.4
+          : mode === "optimal"
+            ? earlyBufferSec < 2 * 60
+              ? (2 * 60 - earlyBufferSec) * 1.2
+              : earlyBufferSec * 0.25
+            : earlyBufferSec * 0.15;
+      return -totalDep + bufferPenalty + transfers * profile.transferPenaltySec + walkPenalty + tightPenalty + onDemandPenalty;
+    }
+
+    if (direction === "earlier") {
+      return -totalDep + (totalArr - totalDep) * 0.3 + transfers * profile.transferPenaltySec + onDemandPenalty;
+    }
+    return totalArr + transfers * profile.transferPenaltySec + walkPenalty + tightPenalty + onDemandPenalty;
+  };
+
+  // Optymalizator punktów przesiadkowych: dla gotowego łańcucha pojazdów (Trip A -> Trip B)
+  // zawsze wybiera najwygodniejszy przystanek przesiadkowy (najkrótsze przejście piesze, najlepiej 0 m,
+  // bez cofania się o 300 m po to, żeby wsiąść w dokładnie ten sam autobus 1 przystanek wcześniej!).
+  const optimizeStepTransfers = (rawSteps: RawLegStep[]): RawLegStep[] => {
+    if (rawSteps.length < 2) return rawSteps;
+    const steps = rawSteps.map((s) => ({ ...s }));
+
+    for (let i = 0; i < steps.length - 1; i += 1) {
+      const a = steps[i];
+      const b = steps[i + 1];
+      const tripA = tt.trips[a.tripIdx];
+      const tripB = tt.trips[b.tripIdx];
+
+      let bestOption: {
+        pA: number;
+        pB: number;
+        arrA: number;
+        depB: number;
+        walkMeters: number;
+        walkMin: number;
+        waitSec: number;
+        tight: boolean;
+        delayMinB: number | null;
+        rtAppliedA: boolean;
+        rtAppliedB: boolean;
+      } | null = null;
+
+      // Szybka mapa przystanków dostępnych na tripB przed jego wysiadką
+      const bPosByStop = new Map<number, number>();
+      for (let pB = 0; pB < b.alightPos; pB += 1) {
+        if (!tripB.pickup[pB]) continue;
+        const sB = tripB.stopIndices[pB];
+        if (!bPosByStop.has(sB)) bPosByStop.set(sB, pB);
+      }
+
+      const considerPair = (pA: number, pB: number, walkMeters: number) => {
+        const sA = tripA.stopIndices[pA];
+        const sB = tripB.stopIndices[pB];
+        if (originStopNames.has(tt.stops[sA].normalizedName) || destStopNames.has(tt.stops[sB].normalizedName)) {
+          return;
+        }
+        const rtA = getStopRealtime(tripA, pA);
+        const rtB = getStopRealtime(tripB, pB);
+        if (rtA.cancelled || rtB.cancelled) return;
+
+        const boardRtA = getStopRealtime(tripA, a.boardPos);
+        const arrA = Math.max(a.dep + 30, tripA.arrSec[pA] + (rtA.delaySec ?? boardRtA.delaySec ?? 0));
+        const depB = tripB.depSec[pB] + (rtB.delaySec ?? 0);
+        if (depB >= b.arr) return;
+
+        const walkMin = walkMeters === 0 ? 0 : Math.max(1, Math.ceil(walkMeters / profile.walkSpeedMpm));
+        const minTransferSec =
+          walkMeters === 0
+            ? profile.minSameStopTransferSec
+            : Math.max(
+                profile.minDifferentStopTransferSec,
+                Math.ceil((walkMeters / profile.walkSpeedMpm) * 60) + profile.transferBufferSec,
+              );
+        const waitSec = depB - arrA;
+        if (waitSec < minTransferSec || waitSec > profile.maxTransferWaitSec) return;
+
+        const slackSec = waitSec - walkMin * 60;
+        const tight = profile.allowTightTransfers && (slackSec <= profile.tightSlackThresholdSec || waitSec <= 180);
+
+        const candidate = {
+          pA,
+          pB,
+          arrA,
+          depB,
+          walkMeters,
+          walkMin,
+          waitSec,
+          tight,
+          delayMinB: rtB.delaySec === null ? null : Math.round(rtB.delaySec / 60),
+          rtAppliedA: a.realtimeApplied || rtA.delaySec !== null,
+          rtAppliedB: b.realtimeApplied || rtB.delaySec !== null,
+        };
+
+        if (!bestOption) {
+          bestOption = candidate;
+          return;
+        }
+        // Priorytet 1: nie-na-styk > na-styk (przy dokładnie tych samych 2 autobusach!)
+        if (candidate.tight !== bestOption.tight) {
+          if (!candidate.tight) bestOption = candidate;
+          return;
+        }
+        // Priorytet 2: znacznie krótszy spacer (np. 0 m lub 146 m zamiast 307 m!)
+        if (candidate.walkMeters !== bestOption.walkMeters) {
+          if (candidate.walkMeters < bestOption.walkMeters) bestOption = candidate;
+          return;
+        }
+        // Priorytet 3: większy komfortowy zapas czasu na przesiadkę (do 10 min)
+        if (candidate.waitSec > bestOption.waitSec && candidate.waitSec <= 10 * 60) {
+          bestOption = candidate;
+        }
+      };
+
+      for (let pA = a.boardPos + 1; pA < tripA.stopIndices.length; pA += 1) {
+        if (!tripA.dropOff[pA]) continue;
+        const sA = tripA.stopIndices[pA];
+
+        const sameStopPosB = bPosByStop.get(sA);
+        if (sameStopPosB !== undefined) {
+          considerPair(pA, sameStopPosB, 0);
+        }
+
+        for (const fp of tt.footpaths[sA]) {
+          if (fp.meters > profile.maxTransferWalkMeters) break;
+          const posB = bPosByStop.get(fp.toStopIdx);
+          if (posB !== undefined) {
+            considerPair(pA, posB, fp.meters);
+          }
+        }
+      }
+
+      if (bestOption) {
+        const chosen: {
+          pA: number;
+          pB: number;
+          arrA: number;
+          depB: number;
+          walkMeters: number;
+          walkMin: number;
+          waitSec: number;
+          tight: boolean;
+          delayMinB: number | null;
+          rtAppliedA: boolean;
+          rtAppliedB: boolean;
+        } = bestOption;
+        a.alightPos = chosen.pA;
+        a.alightStopIdx = tripA.stopIndices[chosen.pA];
+        a.scheduledArr = tripA.arrSec[chosen.pA];
+        a.arr = chosen.arrA;
+        a.realtimeApplied = chosen.rtAppliedA;
+
+        b.boardPos = chosen.pB;
+        b.boardStopIdx = tripB.stopIndices[chosen.pB];
+        b.scheduledDep = tripB.depSec[chosen.pB];
+        b.dep = chosen.depB;
+        b.delayMinutes = chosen.delayMinB;
+        b.realtimeApplied = chosen.rtAppliedB;
+        b.transferWalkMeters = chosen.walkMeters;
+        b.transferWalkMinutes = chosen.walkMin;
+        b.transferWaitSec = chosen.waitSec;
+        b.tightTransfer = chosen.tight;
+      }
+    }
+
+    return steps;
+  };
+
+  const makeCandidate = (
+    rawSteps: RawLegStep[],
+    originWalkMin: number,
+    originWalkMeters: number,
+    destWalkMin: number,
+    destWalkMeters: number,
+    earlierByMinutes?: number,
+  ): CandidatePath => {
+    const steps = optimizeStepTransfers(rawSteps);
+    const totalDep = steps[0].dep - originWalkMin * 60;
+    const totalArr = steps[steps.length - 1].arr + destWalkMin * 60;
+    const transfers = steps.length - 1;
+    const totalWalkMeters =
+      originWalkMeters + destWalkMeters + steps.reduce((sum, s) => sum + s.transferWalkMeters, 0);
+    const hasTightTransfer = steps.some((s) => s.tightTransfer);
+
+    let hasUnbookableOnDemand = false;
+    for (const s of steps) {
+      const trip = tt.trips[s.tripIdx];
+      const info = getOnDemandInfo(trip.line, s.scheduledDep, isToday, nowSeconds, linesMeta);
+      if (info?.tooLateToOrder) hasUnbookableOnDemand = true;
+    }
+
+    const dedupKey = steps.map((s) => `${tt.trips[s.tripIdx].id}`).join("->");
+    const patternKey = steps.map((s) => tt.trips[s.tripIdx].line).join("->");
+
+    return {
+      dedupKey,
+      patternKey,
+      steps,
+      originWalkMin,
+      originWalkMeters,
+      destWalkMin,
+      destWalkMeters,
+      totalDep,
+      totalArr,
+      totalDurationMin: Math.max(1, Math.round((totalArr - totalDep) / 60)),
+      transfers,
+      totalWalkMeters,
+      hasTightTransfer,
+      hasUnbookableOnDemand,
+      earlierByMinutes,
+      score: computeScore(totalDep, totalArr, transfers, totalWalkMeters, hasTightTransfer, hasUnbookableOnDemand),
+    };
+  };
+
+  // --- JEDNO URUCHOMIENIE WIELORUNDOWEGO RAPTOR DLA DANEJ GODZINY STARTU ---
+  const runRaptorWave = (waveStartSec: number, waveMaxFirstDepSec: number, earlierByMinutes?: number): CandidatePath[] => {
+    const N = tt.stops.length;
+    const maxRounds = profile.maxRounds;
+    const INF = 1e12;
+
+    const bestOverall = new Float64Array(N).fill(INF);
+    const roundArr: Float64Array[] = Array.from({ length: maxRounds + 1 }, () => new Float64Array(N).fill(INF));
+    const parents: (RaptorParent | null)[][] = Array.from({ length: maxRounds + 1 }, () =>
+      Array.from({ length: N }, () => null),
+    );
+
+    // Zestaw przystanków gotowych do wejścia do rundy `r` (po uwzględnieniu dojścia / przesiadki pieszej)
+    type ReadyStop = { arrSec: number; fromStopIdx: number; walkMeters: number; walkMinutes: number; minBoardSec: number };
+    let readyForRound = new Map<number, ReadyStop>();
+
+    for (const [stopIdx, walk] of originMap) {
+      const t = waveStartSec + walk.walkMin * 60;
+      roundArr[0][stopIdx] = t;
+      bestOverall[stopIdx] = t;
+      readyForRound.set(stopIdx, {
+        arrSec: t,
+        fromStopIdx: stopIdx,
+        walkMeters: walk.walkMeters,
+        walkMinutes: walk.walkMin,
+        minBoardSec: t,
+      });
+    }
+
+    const found: CandidatePath[] = [];
+
+    for (let round = 1; round <= maxRounds; round += 1) {
+      if (readyForRound.size === 0) break;
+
+      const curArr = roundArr[round];
+      const prevArr = roundArr[round - 1];
+      for (let i = 0; i < N; i += 1) curArr[i] = prevArr[i];
+
+      const improvedStops = new Set<number>();
+      // Zapamiętujemy najwcześniejszą przeskanowaną pozycję każdego kursu (prawdziwy RAPTOR — nie pomija wcześniejszego wsiadania!).
+      const scannedMinPos = new Map<number, number>();
+
+      // Dla każdego aktywnego przystanku szukamy kursów odjeżdżających w dozwolonym oknie
+      for (const [stopIdx, ready] of readyForRound) {
+        const deps = tt.departuresByStop[stopIdx];
+        if (!deps.length) continue;
+
+        const maxWait = round === 1 ? waveMaxFirstDepSec - ready.minBoardSec : profile.maxTransferWaitSec;
+        if (maxWait < 0) continue;
+        const maxDep = ready.minBoardSec + maxWait;
+        const scanFrom = ready.minBoardSec - (isToday ? REALTIME_LOOKBACK_SEC : 0);
+
+        const startIdx = lowerBound(deps, scanFrom);
+        for (let i = startIdx; i < deps.length; i += 1) {
+          const ref = deps[i];
+          if (ref.depSec > maxDep + (isToday ? REALTIME_LOOKBACK_SEC : 0)) break;
+
+          const trip = tt.trips[ref.tripIdx];
+          const prevScanned = scannedMinPos.get(trip.tripIdx);
+          if (prevScanned !== undefined && prevScanned <= ref.pos) continue;
+
+          // Zasada 2: w rundzie >= 2 nie wsiadaj w kurs, który już przejeżdżał przez przystanek startowy!
+          if (round >= 2 && passesThroughOriginBefore(trip, ref.pos)) continue;
+
+          // Unikaj przesiadki na dokładnie tę samą linię i kierunek co poprzedni odcinek
+          if (round >= 2) {
+            const prevParent = parents[round - 1][ready.fromStopIdx];
+            if (prevParent) {
+              const prevTrip = tt.trips[prevParent.tripIdx];
+              if (prevTrip.line === trip.line && prevTrip.headsign === trip.headsign) continue;
+            }
+          }
+
+          const boardRt = getStopRealtime(trip, ref.pos);
+          if (boardRt.cancelled) continue;
+          const realBoardDep = ref.depSec + (boardRt.delaySec ?? 0);
+
+          if (realBoardDep < ready.minBoardSec || realBoardDep > maxDep) continue;
+
+          scannedMinPos.set(trip.tripIdx, ref.pos);
+
+          const waitSec = round === 1 ? 0 : realBoardDep - ready.arrSec;
+          const slackSec = waitSec - ready.walkMinutes * 60;
+          const tightTransfer =
+            round >= 2 &&
+            profile.allowTightTransfers &&
+            (slackSec <= profile.tightSlackThresholdSec || waitSec <= 180);
+
+          // Idziemy wzdłuż kursu od pozycji wsiadania do końca trasy
+          for (let p2 = ref.pos + 1; p2 < trip.stopIndices.length; p2 += 1) {
+            if (!trip.dropOff[p2]) continue;
+            const s2 = trip.stopIndices[p2];
+
+            // Nie cofaj się na zespół startowy (chyba że s2 jest celem)
+            if (!destMap.has(s2) && originStopNames.has(tt.stops[s2].normalizedName)) continue;
+
+            const alightRt = getStopRealtime(trip, p2);
+            if (alightRt.cancelled) continue;
+            const arrDelay = alightRt.delaySec ?? boardRt.delaySec ?? 0;
+            const realArr = Math.max(realBoardDep + 30, trip.arrSec[p2] + arrDelay);
+
+            if (realArr < bestOverall[s2] && realArr < curArr[s2]) {
+              curArr[s2] = realArr;
+              bestOverall[s2] = realArr;
+              parents[round][s2] = {
+                prevStopIdx: stopIdx,
+                transferFromStopIdx: ready.fromStopIdx,
+                transferWalkMeters: round === 1 ? 0 : ready.walkMeters,
+                transferWalkMinutes: round === 1 ? 0 : ready.walkMinutes,
+                transferWaitSec: waitSec,
+                tightTransfer,
+                tripIdx: trip.tripIdx,
+                boardPos: ref.pos,
+                alightPos: p2,
+                scheduledDep: ref.depSec,
+                scheduledArr: trip.arrSec[p2],
+                dep: realBoardDep,
+                arr: realArr,
+                delayMinutes: boardRt.delaySec === null ? null : Math.round(boardRt.delaySec / 60),
+                realtimeApplied: boardRt.delaySec !== null || alightRt.delaySec !== null,
+              };
+              improvedStops.add(s2);
+            }
+          }
+        }
+      }
+
+      // Odtwórz ścieżki dotarłe do przystanków docelowych w tej rundzie
+      for (const [destStopIdx, destWalk] of destMap) {
+        if (!improvedStops.has(destStopIdx)) continue;
+        const steps: RawLegStep[] = [];
+        let cursorStop = destStopIdx;
+        let valid = true;
+        const visitedNames = new Set<string>();
+
+        for (let r = round; r >= 1; r -= 1) {
+          const p = parents[r][cursorStop];
+          if (!p) {
+            valid = false;
+            break;
+          }
+          const alightName = tt.stops[cursorStop].normalizedName;
+          if (visitedNames.has(alightName)) {
+            valid = false;
+            break;
+          }
+          visitedNames.add(alightName);
+
+          steps.push({
+            tripIdx: p.tripIdx,
+            boardPos: p.boardPos,
+            alightPos: p.alightPos,
+            boardStopIdx: p.prevStopIdx,
+            alightStopIdx: cursorStop,
+            scheduledDep: p.scheduledDep,
+            scheduledArr: p.scheduledArr,
+            dep: p.dep,
+            arr: p.arr,
+            delayMinutes: p.delayMinutes,
+            realtimeApplied: p.realtimeApplied,
+            transferWalkMeters: p.transferWalkMeters,
+            transferWalkMinutes: p.transferWalkMinutes,
+            transferWaitSec: p.transferWaitSec,
+            tightTransfer: p.tightTransfer,
+          });
+          cursorStop = p.transferFromStopIdx;
+        }
+
+        if (!valid || steps.length !== round) continue;
+        steps.reverse();
+
+        // Zasada 1: Jeśli PIERWSZY autobus sam jedzie bezpośrednio do celu, nigdy nie wysiadaj wcześniej, żeby dojechać później!
+        if (steps.length > 1) {
+          const firstStep = steps[0];
+          const directArr = directDestinationTime(tt.trips[firstStep.tripIdx], firstStep.boardPos);
+          const totalArr = steps[steps.length - 1].arr + destWalk.walkMin * 60;
+          if (directArr !== null && totalArr > directArr - 180) continue;
+        }
+
+        const originWalk = originMap.get(steps[0].boardStopIdx) ?? { walkMin: 0, walkMeters: 0 };
+
+        // W trybie „Spokojna podróż” (bez włączonego „Więcej opcji”) nie dokładaj długiego spaceru
+        // na koniec/początek wieloprzesiadkowej trasy — podejście do 520 m ma sens dla spokojnego bezpośredniego tramwaju!
+        if (!showMore && mode === "relaxed" && steps.length > 1 && (originWalk.walkMeters > 0 || destWalk.walkMeters > 0)) {
+          continue;
+        }
+
+        found.push(makeCandidate(steps, originWalk.walkMin, originWalk.walkMeters, destWalk.walkMin, destWalk.walkMeters, earlierByMinutes));
+      }
+
+      // Przygotuj przystanki przesiadkowe na kolejną rundę (ten sam słupek + przejścia piesze do maxTransferWalkMeters)
+      const nextReady = new Map<number, ReadyStop>();
+      const registerReady = (targetStopIdx: number, entry: ReadyStop) => {
+        const existing = nextReady.get(targetStopIdx);
+        if (!existing || entry.minBoardSec < existing.minBoardSec) {
+          nextReady.set(targetStopIdx, entry);
+        }
+      };
+
+      for (const sIdx of improvedStops) {
+        if (destStopNames.has(tt.stops[sIdx].normalizedName)) continue;
+        const arr = curArr[sIdx];
+
+        // Przesiadka na tym samym słupku
+        registerReady(sIdx, {
+          arrSec: arr,
+          fromStopIdx: sIdx,
+          walkMeters: 0,
+          walkMinutes: 0,
+          minBoardSec: arr + profile.minSameStopTransferSec,
+        });
+
+        // Przesiadka piesza na sąsiedni słupek
+        for (const fp of tt.footpaths[sIdx]) {
+          if (fp.meters > profile.maxTransferWalkMeters) break;
+          if (originStopNames.has(tt.stops[fp.toStopIdx].normalizedName)) continue;
+          const walkMin = Math.max(1, Math.ceil(fp.meters / profile.walkSpeedMpm));
+          const minTransferSec = Math.max(
+            profile.minDifferentStopTransferSec,
+            Math.ceil((fp.meters / profile.walkSpeedMpm) * 60) + profile.transferBufferSec,
+          );
+          registerReady(fp.toStopIdx, {
+            arrSec: arr,
+            fromStopIdx: sIdx,
+            walkMeters: fp.meters,
+            walkMinutes: walkMin,
+            minBoardSec: arr + minTransferSec,
+          });
+        }
+      }
+      readyForRound = nextReady;
+    }
+
+    return found;
+  };
+
+  // --- ZBIERANIE KANDYDATÓW: BEZPOŚREDNIE + FALE WIELOPRZESIADKOWE RAPTOR ---
+  const allCandidates: CandidatePath[] = [];
+
+  // Nie ucinamy na 0 przy szukaniu tuż po północy (np. Przyjazd na 00:15 -> wsiadanie o 23:45 = -900 s!).
+  const mainWindowStart = isArriveBy
+    ? afterSeconds - 135 * 60
+    : direction === "earlier"
+      ? afterSeconds - 95 * 60
+      : afterSeconds;
+  const mainWindowEnd = isArriveBy
+    ? afterSeconds - 60
+    : direction === "earlier"
+      ? afterSeconds
+      : afterSeconds + 95 * 60;
+  const lookbackStart = !isArriveBy && direction === "later" ? afterSeconds - LOOKBACK_WINDOW_SEC : mainWindowStart;
+
+  // W trybie „Przyjazd na” na dziś (gdy cel jest w przyszłości) nie proponuj kursów, które już uciekły!
+  const minCatchableOriginDep = isArriveBy && isToday && afterSeconds > nowSeconds ? nowSeconds - 60 : -86_400;
+
+  // 1. Zbierz WSZYSTKIE kursy bezpośrednie w oknie (gwarantuje złapanie np. 2 autobusów B pod rząd!)
+  //    oraz unikalne minuty startowe fal dla RAPTOR.
+  const waveStartTimes = new Set<number>();
+  const lookbackWaveTimes = new Set<number>();
+
+  for (const [originIdx, originWalk] of originMap) {
+    const deps = tt.departuresByStop[originIdx];
+    const scanStart = lookbackStart - (isToday ? REALTIME_LOOKBACK_SEC : 0);
+    const idx0 = lowerBound(deps, scanStart);
+
+    for (let i = idx0; i < deps.length; i += 1) {
+      const ref = deps[i];
+      if (ref.depSec > mainWindowEnd + (isToday ? REALTIME_LOOKBACK_SEC : 0)) break;
+      const trip = tt.trips[ref.tripIdx];
+      const boardRt = getStopRealtime(trip, ref.pos);
+      if (boardRt.cancelled) continue;
+      const realDep = ref.depSec + (boardRt.delaySec ?? 0);
+
+      if (realDep < lookbackStart || realDep > mainWindowEnd) continue;
+
+      const startAtOriginSec = realDep - originWalk.walkMin * 60;
+      if (startAtOriginSec < minCatchableOriginDep) continue;
+
+      const isLookback = !isArriveBy && direction === "later" && startAtOriginSec < afterSeconds;
+      if (!isArriveBy && direction === "later" && startAtOriginSec < lookbackStart) continue;
+      if (!isArriveBy && direction === "earlier" && startAtOriginSec > afterSeconds) continue;
+
+      if (isLookback) {
+        lookbackWaveTimes.add(startAtOriginSec);
+      } else {
+        // Kwantyzujemy fale co 1 min dla szybkości
+        waveStartTimes.add(Math.floor(startAtOriginSec / 60) * 60);
+      }
+
+      // Sprawdź czy ten kurs jest bezpośredni do celu
+      for (let p2 = ref.pos + 1; p2 < trip.stopIndices.length; p2 += 1) {
+        if (!trip.dropOff[p2]) continue;
+        const destWalk = destMap.get(trip.stopIndices[p2]);
+        if (!destWalk) continue;
+        const alightRt = getStopRealtime(trip, p2);
+        if (alightRt.cancelled) continue;
+        const arrDelay = alightRt.delaySec ?? boardRt.delaySec ?? 0;
+        const realArr = Math.max(realDep + 30, trip.arrSec[p2] + arrDelay);
+        if (isArriveBy && realArr + destWalk.walkMin * 60 > afterSeconds) continue;
+
+        const step: RawLegStep = {
+          tripIdx: trip.tripIdx,
+          boardPos: ref.pos,
+          alightPos: p2,
+          boardStopIdx: originIdx,
+          alightStopIdx: trip.stopIndices[p2],
+          scheduledDep: ref.depSec,
+          scheduledArr: trip.arrSec[p2],
+          dep: realDep,
+          arr: realArr,
+          delayMinutes: boardRt.delaySec === null ? null : Math.round(boardRt.delaySec / 60),
+          realtimeApplied: boardRt.delaySec !== null || alightRt.delaySec !== null,
+          transferWalkMeters: 0,
+          transferWalkMinutes: 0,
+          transferWaitSec: 0,
+          tightTransfer: false,
+        };
+        allCandidates.push(
+          makeCandidate(
+            [step],
+            originWalk.walkMin,
+            originWalk.walkMeters,
+            destWalk.walkMin,
+            destWalk.walkMeters,
+            isLookback ? Math.max(1, Math.round((afterSeconds - startAtOriginSec) / 60)) : undefined,
+          ),
+        );
+      }
+    }
+  }
+
+  // 2. Odpal wielorundowy RAPTOR na dobrze rozłożonych falach czasowych (dla „Przyjazd na” idziemy wstecz od najpóźniejszych!).
+  const sortedMainWaves = [...waveStartTimes].sort((a, b) => (isArriveBy || direction === "earlier" ? b - a : a - b));
+  const maxWaves = isArriveBy ? 28 : 22;
+  const pickedWaves: number[] = [];
+  for (const t of sortedMainWaves) {
+    if (pickedWaves.length === 0 || Math.abs(t - pickedWaves[pickedWaves.length - 1]) >= 120) {
+      pickedWaves.push(t);
+      if (pickedWaves.length >= maxWaves) break;
+    }
+  }
+  if (pickedWaves.length === 0 && !isArriveBy) pickedWaves.push(afterSeconds);
+
+  for (const waveTime of pickedWaves) {
+    const waveResults = runRaptorWave(waveTime, Math.min(mainWindowEnd, waveTime + 35 * 60));
+    for (const cand of waveResults) {
+      if (isArriveBy) {
+        if (cand.totalArr > afterSeconds || cand.totalDep < minCatchableOriginDep) continue;
+      } else {
+        if (direction === "later" && cand.totalDep < afterSeconds) continue;
+        if (direction === "earlier" && cand.totalDep > afterSeconds) continue;
+      }
+      allCandidates.push(cand);
+    }
+  }
+
+  // 3. Fala "do 5 min w tył" (wyłącznie w trybie „Odjazd” — w „Przyjazd na” szukamy zawsze wstecz do zadanej godziny)
+  if (!isArriveBy) {
+    const sortedLookback = [...lookbackWaveTimes].sort((a, b) => b - a).slice(0, 2);
+    for (const lbTime of sortedLookback) {
+      const lbResults = runRaptorWave(lbTime, afterSeconds - 1, Math.max(1, Math.round((afterSeconds - lbTime) / 60)));
+      for (const cand of lbResults) {
+        if (cand.steps[0].dep < afterSeconds) allCandidates.push(cand);
+      }
+    }
+  }
+
+  // --- DEDUPLIKACJA PO PARZE/ŁAŃCUCHU KURSÓW ---
+  const bestByTripChain = new Map<string, CandidatePath>();
+  for (const cand of allCandidates) {
+    const existing = bestByTripChain.get(cand.dedupKey);
+    if (
+      !existing ||
+      cand.totalArr < existing.totalArr ||
+      (cand.totalArr === existing.totalArr && cand.totalWalkMeters < existing.totalWalkMeters)
+    ) {
+      bestByTripChain.set(cand.dedupKey, cand);
+    }
+  }
+
+  const uniqueCandidates = Array.from(bestByTripChain.values());
+  const mainPool = uniqueCandidates.filter((c) => c.earlierByMinutes === undefined);
+  const lookbackPool = uniqueCandidates.filter((c) => c.earlierByMinutes !== undefined);
+
+  // --- WYKRYWANIE „2 AUTOBUSÓW POD RZĄD” (BUNCHING / LUŹNIEJSZY KURS ZA OPÓŹNIONYM!) ---
+  const protectedBunchingKeys = new Set<string>();
+  const directByLine = new Map<string, CandidatePath[]>();
+  for (const c of mainPool) {
+    if (c.transfers !== 0) continue;
+    const line = tt.trips[c.steps[0].tripIdx].line;
+    let bucket = directByLine.get(line);
+    if (!bucket) {
+      bucket = [];
+      directByLine.set(line, bucket);
+    }
+    bucket.push(c);
+  }
+  for (const bucket of directByLine.values()) {
+    bucket.sort((a, b) => a.steps[0].dep - b.steps[0].dep);
+    for (let i = 0; i < bucket.length - 1; i += 1) {
+      const first = bucket[i];
+      const second = bucket[i + 1];
+      const firstDelay = first.steps[0].delayMinutes ?? 0;
+      const gapSec = second.steps[0].dep - first.steps[0].dep;
+      if (firstDelay >= 3 && gapSec >= 60 && gapSec <= 5 * 60) {
+        const gapMin = Math.max(1, Math.round(gapSec / 60));
+        second.bunchingNote = `Jedzie ${gapMin} min za opóźnionym kursem — prawdopodobnie luźniejszy`;
+        protectedBunchingKeys.add(second.dedupKey);
+      }
+    }
+  }
+
+  // --- ŚCISŁA DOMINACJA PARETO (usuwa WSZYSTKIE nielogiczne przesiadki!) ---
+  const paretoMain = mainPool.filter((cand) => {
+    if (protectedBunchingKeys.has(cand.dedupKey)) return true;
+
+    const candIsDirectTram = cand.transfers === 0 && tt.trips[cand.steps[0].tripIdx].mode === "TRAM";
+
+    for (const other of mainPool) {
+      if (other.dedupKey === cand.dedupKey) continue;
+
+      const otherIsDirectBus = other.transfers === 0 && tt.trips[other.steps[0].tripIdx].mode !== "TRAM";
+
+      // W trybie „Spokojna podróż” lub „Więcej opcji” pozwól zachować bezpośredni tramwaj z krótkim podejściem,
+      // nawet jeśli autobus B rusza chwilę później (pasażer może woleć spokojny tramwaj!).
+      if ((mode === "relaxed" || showMore) && candIsDirectTram && otherIsDirectBus && cand.originWalkMeters <= 520) {
+        continue;
+      }
+
+      // Dominacja ścisła: `other` rusza później lub równo, dociera wcześniej lub równo i ma <= przesiadek!
+      const strictlyDominates =
+        other.totalDep >= cand.totalDep &&
+        other.totalArr <= cand.totalArr &&
+        other.transfers <= cand.transfers &&
+        (other.totalDep > cand.totalDep ||
+          other.totalArr < cand.totalArr ||
+          other.transfers < cand.transfers ||
+          other.totalWalkMeters < cand.totalWalkMeters);
+
+      if (strictlyDominates) return false;
+
+      // Dominacja praktyczna (poza trybem "rush" i "showMore"):
+      // 1) Jeśli istnieje połączenie bezpośrednie jadące w tym samym czasie albo później, które dociera
+      //    najwyżej 2 min później niż przesiadka — przesiadka nie ma sensu!
+      if (!showMore && mode !== "rush" && other.transfers === 0 && cand.transfers > 0) {
+        if (other.totalDep >= cand.totalDep && other.totalArr <= cand.totalArr + 120) return false;
+      }
+
+      // 2) Jeśli istnieje znacznie prostsza trasa (o min. 2 przesiadki mniej!), która dociera podobnie (<= 6 min różnicy)
+      //    i rusza najwyżej 10 min wcześniej — nie proponuj 3-4 przesiadkowego łańcucha.
+      //    Jeśli jednak prostszej trasy NIE MA (np. dalekie osiedla), trasa z 3-4 przesiadkami normalnie przechodzi!
+      if (!showMore && mode !== "rush" && cand.transfers >= other.transfers + 2) {
+        if (other.totalArr <= cand.totalArr + 6 * 60 && other.totalDep >= cand.totalDep - 10 * 60) {
+          return false;
+        }
+      }
+
+      // W trybie "Spokojna podróż": jeśli istnieje bezpośredni kurs docierający w ciągu 10 min od przesiadki, odrzuć przesiadkę!
+      if (!showMore && mode === "relaxed" && other.transfers === 0 && cand.transfers > 0) {
+        if (other.totalArr <= cand.totalArr + 10 * 60) return false;
+      }
+    }
+    return true;
+  });
+
+  paretoMain.sort((a, b) => {
+    if (a.score !== b.score) return a.score - b.score;
+    if (a.totalArr !== b.totalArr) return a.totalArr - b.totalArr;
+    return b.totalDep - a.totalDep;
+  });
+
+  // --- WYBÓR FINALNY: 3 CZYSTE, LOGICZNE OPCJE DOMYŚLNIE (ALBO DO 10 PRZY `showMore`) ---
+  const targetCount = showMore ? 10 : 3;
+  const chosenMain: CandidatePath[] = [];
+  const chosenKeys = new Set<string>();
+  const patternCounts = new Map<string, number>();
+
+  const bestArrivalOverall = paretoMain.reduce((min, c) => Math.min(min, c.totalArr), Number.MAX_SAFE_INTEGER);
+
+  const pushChosen = (item: CandidatePath, maxPerPattern: number) => {
+    if (chosenKeys.has(item.dedupKey)) return false;
+    const pCount = patternCounts.get(item.patternKey) ?? 0;
+    if (pCount >= maxPerPattern && !protectedBunchingKeys.has(item.dedupKey)) return false;
+    chosenKeys.add(item.dedupKey);
+    patternCounts.set(item.patternKey, pCount + 1);
+    chosenMain.push(item);
+    return true;
+  };
+
+  // Faza 1: Po jednym najlepszym połączeniu z różnych strategii (różnorodność tras bez zaśmiecania!)
+  for (const item of paretoMain) {
+    if (chosenMain.length >= targetCount) break;
+    if (!showMore && !isArriveBy && direction === "later" && chosenMain.length >= 1 && item.totalArr > bestArrivalOverall + 22 * 60) {
+      continue;
+    }
+    pushChosen(item, 1);
+  }
+
+  // Faza 2: Uwzględnij chronione kursy „luźniejszy tuż za opóźnionym” (jeśli jeszcze nie wpadły)
+  for (const item of paretoMain) {
+    if (chosenMain.length >= targetCount + 1) break;
+    if (protectedBunchingKeys.has(item.dedupKey)) pushChosen(item, 2);
+  }
+
+  // Faza 3: Dopełnij kolejnymi najlepszymi odjazdami (np. wcześniejszy zapasowy kurs w trybie „Przyjazd na”)
+  for (const item of paretoMain) {
+    if (chosenMain.length >= targetCount) break;
+    pushChosen(item, showMore ? 3 : 2);
+  }
+
+  // Sortowanie końcowe głównych wyników
+  chosenMain.sort((a, b) => {
+    if (isArriveBy) {
+      if (a.score !== b.score) return a.score - b.score;
+      return b.totalDep - a.totalDep;
+    }
+    if (direction === "earlier") return b.totalDep - a.totalDep;
+    if (mode === "rush") {
+      if (a.totalArr !== b.totalArr) return a.totalArr - b.totalArr;
+      return b.totalDep - a.totalDep;
+    }
+    if (a.score !== b.score) return a.score - b.score;
+    return a.totalArr - b.totalArr;
+  });
+
+  // --- OPCJA „DO 5 MIN W TYŁ” NA SAMEJ GÓRZE (TYLKO W TRYBIE ODJAZD!) ---
+  const finalList: CandidatePath[] = [];
+  if (!isArriveBy && direction === "later" && lookbackPool.length > 0) {
+    lookbackPool.sort((a, b) => a.totalArr - b.totalArr || a.transfers - b.transfers);
+    const bestLookback = lookbackPool[0];
+    const earliestMainArr = chosenMain.reduce((min, c) => Math.min(min, c.totalArr), Number.MAX_SAFE_INTEGER);
+    // Pokaż tę 1 opcję w tył tylko gdy dociera min. 2 min szybciej niż pierwsza opcja >= afterSeconds!
+    if (bestLookback && bestLookback.totalArr <= earliestMainArr - 120) {
+      finalList.push(bestLookback);
+    }
+  }
+  finalList.push(...chosenMain);
+
+  const fastestMainArrival = chosenMain.reduce((min, c) => Math.min(min, c.totalArr), Number.MAX_SAFE_INTEGER);
+  const shortestMainDuration = chosenMain.reduce((min, c) => Math.min(min, c.totalDurationMin), Number.MAX_SAFE_INTEGER);
+  const bestArriveByKey = isArriveBy && chosenMain.length > 0 ? chosenMain[0].dedupKey : null;
+
+  const toNearbyStop = (stopIdx: number, walkMinutes: number, walkMeters: number): NearbyStop => {
+    const s = tt.stops[stopIdx];
+    return {
+      id: s.id,
+      externalId: s.externalId,
+      name: s.name,
+      latitude: s.lat,
+      longitude: s.lon,
+      walkMinutes,
+      walkMeters,
+    };
+  };
+
+  const journeys: PlannedJourney[] = finalList.map((cand) => {
+    const legs: PlannedLeg[] = cand.steps.map((step, idx) => {
+      const trip = tt.trips[step.tripIdx];
+      const onDemandRaw = getOnDemandInfo(trip.line, step.scheduledDep, isToday, nowSeconds, linesMeta);
+      const isFirst = idx === 0;
+      const isLast = idx === cand.steps.length - 1;
+
+      const boardRt = getStopRealtime(trip, step.boardPos);
+      const legStops: LegStop[] = [];
+      for (let p = step.boardPos; p <= step.alightPos; p += 1) {
+        const stopObj = tt.stops[trip.stopIndices[p]];
+        const stopRt = getStopRealtime(trip, p);
+        const schedSec = p === step.alightPos ? trip.arrSec[p] : trip.depSec[p];
+        const delaySec = stopRt.delaySec ?? boardRt.delaySec ?? 0;
+        legStops.push({
+          name: stopObj.name,
+          externalId: stopObj.externalId,
+          scheduledTime: formatGtfsTime(schedSec),
+          time: formatGtfsTime(schedSec + delaySec),
+        });
+      }
+
+      return {
+        line: trip.line,
+        routeExternalId: trip.routeExternalId,
+        tripExternalId: trip.externalId,
+        mode: trip.mode,
+        direction: trip.headsign,
+        board: toNearbyStop(
+          step.boardStopIdx,
+          isFirst ? cand.originWalkMin : step.transferWalkMinutes,
+          isFirst ? cand.originWalkMeters : step.transferWalkMeters,
+        ),
+        alight: toNearbyStop(
+          step.alightStopIdx,
+          isLast ? cand.destWalkMin : 0,
+          isLast ? cand.destWalkMeters : 0,
+        ),
+        stopsCount: Math.max(1, step.alightPos - step.boardPos),
+        stops: legStops,
+        scheduledDepartureSeconds: step.scheduledDep,
+        scheduledArrivalSeconds: step.scheduledArr,
+        departureSeconds: step.dep,
+        arrivalSeconds: step.arr,
+        delayMinutes: step.delayMinutes,
+        realtimeApplied: step.realtimeApplied,
+        transferWalkMinutes: idx > 0 ? step.transferWalkMinutes : undefined,
+        transferWalkMeters: idx > 0 ? step.transferWalkMeters : undefined,
+        transferWaitMinutes: idx > 0 ? Math.max(1, Math.round(step.transferWaitSec / 60)) : undefined,
+        tightTransfer: idx > 0 ? step.tightTransfer : undefined,
+        onDemand: onDemandRaw
+          ? {
+              phone: onDemandRaw.phone,
+              leadMinutes: onDemandRaw.leadMinutes,
+              orderByTime: formatGtfsTime(onDemandRaw.orderBySeconds),
+              tooLateToOrder: onDemandRaw.tooLateToOrder,
+            }
+          : undefined,
+        vehicleInfo: vehiclesByTripId?.get(trip.externalId),
+      };
+    });
+
+    const matchedAlerts = matchServiceAlerts(allAlerts, {
+      routeExternalIds: legs.map((l) => l.routeExternalId),
+      lineNumbers: legs.map((l) => l.line),
+      stopExternalIds: legs.flatMap((l) => [l.board.externalId, l.alight.externalId]),
+      tripExternalIds: legs.map((l) => l.tripExternalId),
+    }).map((alert) => ({
+      id: alert.id,
+      header: alert.header,
+      description: alert.description,
+      effectLabel: alert.effectLabel,
+      severity: alert.severity,
+      url: alert.url,
+    }));
+
+    return {
+      legs,
+      totalDurationMinutes: cand.totalDurationMin,
+      totalDepartureSeconds: cand.totalDep,
+      totalArrivalSeconds: cand.totalArr,
+      isFastest: cand.earlierByMinutes === undefined && cand.totalDurationMin === shortestMainDuration,
+      isEarliestArrival: !isArriveBy && cand.earlierByMinutes === undefined && cand.totalArr === fastestMainArrival,
+      isBestArriveMatch: isArriveBy && cand.dedupKey === bestArriveByKey,
+      isDirect: legs.length === 1,
+      hasTightTransfer: cand.hasTightTransfer,
+      earlierByMinutes: cand.earlierByMinutes,
+      arriveBeforeMinutes: isArriveBy ? Math.max(0, Math.round((afterSeconds - cand.totalArr) / 60)) : undefined,
+      bunchingNote: cand.bunchingNote,
+      alerts: matchedAlerts,
+    };
+  });
+
+  return {
+    journeys,
+    walkingOption,
+    skippedCancelledCount,
+    originStopsCount: originMap.size,
+    destinationStopsCount: destMap.size,
+  };
+}

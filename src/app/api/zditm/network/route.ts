@@ -1,26 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { getTransitNetwork } from "@/lib/zditm/gtfs";
-import { zditm } from "@/lib/zditm/config";
 import { db } from "@/lib/db";
+import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
+import { zditm } from "@/lib/zditm/config";
+import { getRouteShape } from "@/lib/zditm/gtfs";
 
 export async function GET(request: NextRequest) {
   try {
-    const line = request.nextUrl.searchParams.get("line");
-    const [stops, routes, network] = await Promise.all([
-      db.stop.findMany({
-        where: { feed: { provider: zditm.agency, city: "Szczecin" } },
-        select: { externalId: true, name: true, latitude: true, longitude: true },
-        orderBy: { name: "asc" },
-      }),
-      db.route.findMany({
-        where: { feed: { provider: zditm.agency, city: "Szczecin" } },
-        select: { shortName: true, mode: true },
-        orderBy: { shortName: "asc" },
-      }),
-      line ? getTransitNetwork() : Promise.resolve(null),
+    const line = request.nextUrl.searchParams.get("line")?.trim() || null;
+    const tripId = request.nextUrl.searchParams.get("trip")?.trim() || null;
+    const shapeId = request.nextUrl.searchParams.get("shape")?.trim() || null;
+    const includeStops = request.nextUrl.searchParams.get("stops") !== "0";
+
+    const [stops, routes, shape] = await Promise.all([
+      includeStops
+        ? db.stop.findMany({
+            where: { feed: { provider: zditm.agency, city: "Szczecin" } },
+            select: { externalId: true, name: true, latitude: true, longitude: true },
+            orderBy: { name: "asc" },
+          })
+        : Promise.resolve([]),
+      includeStops
+        ? db.route.findMany({
+            where: { feed: { provider: zditm.agency, city: "Szczecin" } },
+            select: { shortName: true, mode: true },
+            orderBy: { shortName: "asc" },
+          })
+        : Promise.resolve([]),
+      line ? getRouteShape({ line, tripId, shapeId }).catch(() => null) : Promise.resolve(null),
     ]);
-    const shape = line && network ? network.shapesByLine.get(line) ?? null : null;
+
+    if (includeStops && stops.length === 0) {
+      triggerZditmAutoSyncIfStale();
+    }
 
     return NextResponse.json(
       {
