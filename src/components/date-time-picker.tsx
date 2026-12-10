@@ -649,8 +649,8 @@ export function DateTimePicker({
         </div>
       </div>
 
-      {/* Szybkie skróty godzinowe */}
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#e8eeea] pt-2.5 text-[11px] font-semibold">
+      {/* Szybkie skróty godzinowe — na telefonach ukryte, aby cały formularz + „Szukaj trasy” mieściły się na 1 ekranie */}
+      <div className="mt-2.5 hidden flex-wrap items-center gap-1.5 border-t border-[#e8eeea] pt-2.5 text-[11px] font-semibold md:flex">
         <span className="mr-1 text-[#718079]">{timeType === "arrive" ? "Dotrzeć na:" : "Szybko:"}</span>
         {quickPresets.map((preset) => (
           <button

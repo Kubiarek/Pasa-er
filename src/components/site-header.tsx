@@ -55,6 +55,7 @@ export function SiteHeader() {
 
   const isPlanner = pathname === "/" || pathname === "/plan";
   const isLive = pathname.startsWith("/na-zywo");
+  const isFavorites = pathname.startsWith("/ulubione");
 
   return (
     <header className="sticky top-0 z-40 border-b border-[#e2e8e4] bg-[#f7f8f6]/90 pt-[env(safe-area-inset-top)] backdrop-blur-md">
@@ -88,6 +89,14 @@ export function SiteHeader() {
               }`}
             >
               Mapa na żywo
+            </Link>
+            <Link
+              href="/ulubione"
+              className={`rounded-full px-3.5 py-1.5 transition ${
+                isFavorites ? "bg-white text-[#14211d] shadow-xs" : "text-[#52615b] hover:text-[#14211d]"
+              }`}
+            >
+              ★ Ulubione
             </Link>
           </nav>
         </div>

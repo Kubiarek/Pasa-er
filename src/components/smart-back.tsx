@@ -19,6 +19,9 @@ function classifyPath(pathname: string): { group: string; label: string } {
   if (pathname.startsWith("/na-zywo")) {
     return { group: "live", label: "mapy na żywo" };
   }
+  if (pathname.startsWith("/ulubione")) {
+    return { group: "favorites", label: "ulubionych" };
+  }
   if (pathname.startsWith("/linia/")) {
     const line = decodeURIComponent(pathname.slice("/linia/".length).split("/")[0] ?? "");
     return { group: `line:${line.toUpperCase()}`, label: line ? `linii ${line}` : "linii" };

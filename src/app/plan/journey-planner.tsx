@@ -1094,18 +1094,23 @@ export function JourneyPlanner() {
 
   return (
     <section className="min-w-0">
-      {/* Kompaktowy pasek podsumowania na telefonie po wyszukaniu (oszczędza pół ekranu!) */}
+      {/* Kompaktowy pasek podsumowania na telefonie po wyszukaniu (2 linijki: Skąd i Dokąd zawsze w całości widoczne!) */}
       {formCollapsedMobile && data && origin && destination && (
-        <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-[#cde0d6] bg-white px-3.5 py-3 shadow-[0_8px_24px_rgba(20,33,29,0.06)] md:hidden">
+        <div className="mb-3 flex items-center justify-between gap-2.5 rounded-2xl border border-[#cde0d6] bg-white px-3.5 py-2.5 shadow-[0_8px_24px_rgba(20,33,29,0.06)] md:hidden">
           <button
             type="button"
             onClick={() => setFormCollapsedMobile(false)}
-            className="min-w-0 flex-1 text-left"
+            className="min-w-0 flex-1 space-y-0.5 text-left"
           >
-            <p className="truncate text-sm font-bold text-[#14211d]">
-              {origin.label} → {destination.label}
+            <p className="truncate text-[13px] font-bold leading-snug text-[#14211d]">
+              <span className="mr-1.5 text-[10px] text-[#29725a]" aria-hidden="true">●</span>
+              {origin.label}
             </p>
-            <p className="mt-0.5 truncate text-xs text-[#55665e]">
+            <p className="truncate text-[13px] font-bold leading-snug text-[#14211d]">
+              <span className="mr-1.5 text-xs text-[#64756d]" aria-hidden="true">→</span>
+              {destination.label}
+            </p>
+            <p className="pt-0.5 truncate text-[11px] font-medium text-[#55665e]">
               {timeType === "arrive" ? `Przyjazd na ${time}` : isLiveNow ? `Odjazd teraz (${time})` : `Odjazd ${time}`}
               {date && todayKey && date !== todayKey ? ` · ${date}` : ""}
             </p>
@@ -1135,8 +1140,8 @@ export function JourneyPlanner() {
           formCollapsedMobile && data ? "hidden md:block" : "block"
         }`}
       >
-        {/* Skąd ↔ Dokąd — minmax(0, 1fr) gwarantuje brak rozpychania przy długich adresach OSM */}
-        <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-end">
+        {/* Skąd ↔ Dokąd — na telefonach zwarty układ, żeby cały formularz + Szukaj trasy mieściły się na 1 ekranie */}
+        <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-end md:gap-3">
           <PlaceField
             id="planner-origin"
             label="Skąd ruszasz?"
@@ -1153,7 +1158,7 @@ export function JourneyPlanner() {
             onClick={swapEndpoints}
             title="Zamień kierunek podróży"
             aria-label="Zamień początek z celem"
-            className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-[#d6e0da] bg-[#f7f9f8] text-base font-bold text-[#29725a] transition hover:border-[#29725a] hover:bg-[#e8f4ee] md:mb-1.5"
+            className="mx-auto -my-1 flex h-8 w-8 items-center justify-center rounded-full border border-[#d6e0da] bg-[#f7f9f8] text-sm font-bold text-[#29725a] transition hover:border-[#29725a] hover:bg-[#e8f4ee] md:my-0 md:mb-1.5 md:h-10 md:w-10 md:text-base"
           >
             ⇄
           </button>
@@ -1182,13 +1187,40 @@ export function JourneyPlanner() {
           onChange={handleDateTimeChange}
         />
 
-        {/* Kafelki trybu podróży + przycisk szukania */}
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-stretch">
+        {/* Kompaktowy przełącznik trybu na telefonach (bez zbędnych opisów, mieści przycisk „Szukaj trasy” od razu na ekranie!) */}
+        <div className="mt-3 grid grid-cols-3 gap-1 rounded-2xl border border-[#dce3de] bg-[#f7f9f8] p-1 md:hidden">
+          {(
+            [
+              { id: "optimal", label: "✨ Optymalny" },
+              { id: "rush", label: "⚡ Szybko" },
+              { id: "relaxed", label: "☕ Spokojnie" },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={travelStyle === opt.id}
+              onClick={() => selectStyle(opt.id)}
+              className={`rounded-xl py-2 text-xs font-bold transition ${
+                travelStyle === opt.id
+                  ? opt.id === "rush"
+                    ? "bg-[#c85c35] text-white shadow-2xs"
+                    : "bg-[#29725a] text-white shadow-2xs"
+                  : "text-[#4c5d56] hover:bg-white/70"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Kafelki trybu podróży (desktop/tablet) + przycisk szukania (zawsze) */}
+        <div className="mt-3 grid gap-3 md:mt-4 md:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-stretch">
           <button
             type="button"
             aria-pressed={travelStyle === "rush"}
             onClick={() => toggleStyle("rush")}
-            className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition ${
+            className={`hidden items-start gap-3 rounded-2xl border p-3.5 text-left transition md:flex ${
               travelStyle === "rush"
                 ? "border-[#c85c35] bg-[#fff5f0] ring-2 ring-[#c85c35]/20"
                 : "border-[#e1e7e3] bg-[#fafbfa] hover:border-[#c9d6cf]"
@@ -1209,7 +1241,7 @@ export function JourneyPlanner() {
             type="button"
             aria-pressed={travelStyle === "relaxed"}
             onClick={() => toggleStyle("relaxed")}
-            className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition ${
+            className={`hidden items-start gap-3 rounded-2xl border p-3.5 text-left transition md:flex ${
               travelStyle === "relaxed"
                 ? "border-[#29725a] bg-[#edf7f2] ring-2 ring-[#29725a]/20"
                 : "border-[#e1e7e3] bg-[#fafbfa] hover:border-[#c9d6cf]"
@@ -1230,14 +1262,14 @@ export function JourneyPlanner() {
             type="button"
             disabled={planning}
             onClick={() => void plan()}
-            className="flex min-h-[56px] items-center justify-center gap-2.5 rounded-2xl bg-[#29725a] px-7 py-3.5 text-base font-semibold text-white shadow-[0_12px_28px_rgba(41,114,90,0.28)] transition hover:bg-[#1f5d49] disabled:cursor-wait disabled:opacity-70 sm:col-span-2 lg:col-span-1"
+            className="flex min-h-[50px] items-center justify-center gap-2.5 rounded-2xl bg-[#29725a] px-7 py-3 text-base font-semibold text-white shadow-[0_12px_28px_rgba(41,114,90,0.28)] transition hover:bg-[#1f5d49] disabled:cursor-wait disabled:opacity-70 md:col-span-2 md:min-h-[56px] md:py-3.5 lg:col-span-1"
           >
             <span>{planning ? "Przeliczam…" : "Szukaj trasy"}</span>
             <span aria-hidden="true">→</span>
           </button>
         </div>
 
-        <p className="mt-3 text-xs text-[#65736c]">
+        <p className="mt-3 hidden text-xs text-[#65736c] md:block">
           <strong className="text-[#2e3e38]">{modeBadge.label}:</strong> {modeBadge.desc}
         </p>
       </div>

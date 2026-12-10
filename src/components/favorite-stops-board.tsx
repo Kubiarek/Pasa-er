@@ -33,7 +33,7 @@ type StopBoardState = {
   error: boolean;
 };
 
-export function FavoriteStopsBoard() {
+export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?: boolean }) {
   const [favorites, setFavorites] = useState<FavoriteStopItem[]>([]);
   const [boards, setBoards] = useState<Record<string, StopBoardState>>({});
   const [hydrated, setHydrated] = useState(false);
@@ -109,7 +109,7 @@ export function FavoriteStopsBoard() {
 
   return (
     <section id="ulubione" className="mt-8 scroll-mt-24">
-      <div className="mb-3 flex items-center justify-between gap-2 px-1">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
         <div>
           <h2 className="text-base font-bold text-[#14211d]">★ Moje przystanki — tablica na żywo</h2>
           <p className="text-xs text-[#65736c]">
@@ -118,17 +118,26 @@ export function FavoriteStopsBoard() {
               : "Przypnij gwiazdką dowolny przystanek, aby mieć tu natychmiastową tablicę odjazdów bez przeklikiwania."}
           </p>
         </div>
+        {showManageLink && (
+          <Link
+            href="/ulubione"
+            className="rounded-full border border-[#cfe0d7] bg-white px-3 py-1.5 text-xs font-bold text-[#1f5c48] transition hover:border-[#29725a] hover:bg-[#edf6f1]"
+          >
+            + Dodaj przystanek
+          </Link>
+        )}
       </div>
 
       {favorites.length === 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-dashed border-[#cfdcd5] bg-white/70 px-4 py-3.5 text-xs text-[#55665e]">
-          <span>Wejdź w dowolny przystanek (z wyszukiwarki, mapy lub wyniku trasy) i kliknij <strong>☆ Przypnij</strong>.</span>
-          <Link
-            href="/na-zywo"
-            className="font-semibold text-[#29725a] hover:underline"
-          >
-            Otwórz mapę przystanków →
-          </Link>
+          <span>Nie masz jeszcze przypiętych przystanków — dodaj swoje codzienne słupki jednym kliknięciem.</span>
+          {showManageLink ? (
+            <Link href="/ulubione" className="font-bold text-[#29725a] hover:underline">
+              Dodaj ulubiony przystanek →
+            </Link>
+          ) : (
+            <span className="font-semibold text-[#29725a]">Wpisz nazwę przystanku powyżej ↑</span>
+          )}
         </div>
       ) : (
         <div className="grid gap-3.5 sm:grid-cols-2">

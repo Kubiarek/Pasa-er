@@ -8,6 +8,7 @@ export function MobileBottomNav() {
 
   const isPlanner = pathname === "/" || pathname === "/plan";
   const isLive = pathname.startsWith("/na-zywo") || pathname.startsWith("/pojazd");
+  const isFavorites = pathname.startsWith("/ulubione");
 
   return (
     <nav
@@ -40,8 +41,10 @@ export function MobileBottomNav() {
         </Link>
 
         <Link
-          href="/#ulubione"
-          className="flex min-h-[48px] flex-col items-center justify-center rounded-xl text-[11px] font-bold text-[#5b6b64] transition active:bg-[#ebf5f0] active:text-[#1f5c48]"
+          href="/ulubione"
+          className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl text-[11px] font-bold transition ${
+            isFavorites ? "bg-[#ebf5f0] text-[#1f5c48]" : "text-[#5b6b64]"
+          }`}
         >
           <span className="text-base leading-none" aria-hidden="true">
             ★

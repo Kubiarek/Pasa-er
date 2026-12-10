@@ -10,13 +10,13 @@ export default function Home() {
     <div className="flex min-h-screen flex-col bg-[#f7f8f6] text-[#14211d]">
       <SiteHeader />
 
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 pb-12 pt-6 sm:px-6 sm:pt-8 lg:px-8">
-        <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 pb-12 pt-3 sm:px-6 sm:pt-8 lg:px-8">
+        <div className="mb-3 flex flex-wrap items-end justify-between gap-3 sm:mb-5">
           <div>
-            <h1 className="text-2xl font-bold tracking-[-0.035em] text-[#14211d] sm:text-4xl">
+            <h1 className="text-xl font-bold tracking-[-0.035em] text-[#14211d] sm:text-4xl">
               Dokąd jedziesz?
             </h1>
-            <p className="mt-1 text-xs text-[#56665f] sm:text-sm">
+            <p className="mt-1 hidden text-xs text-[#56665f] sm:block sm:text-sm">
               Przystanek, adres lub GPS — dobieramy stanowiska, przesiadki, zatłoczenie i czasy na żywo.
             </p>
           </div>
