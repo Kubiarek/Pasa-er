@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import AdmZip from "adm-zip";
 
+import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { zditm } from "./config";
 import { parseCsv } from "./csv";
@@ -150,19 +152,27 @@ async function runSync(options: { force?: boolean }): Promise<SyncResult> {
     },
   });
 
-  const stops = stopRows.flatMap((stop) => {
-    const latitude = Number(stop.stop_lat);
-    const longitude = Number(stop.stop_lon);
-    if (!stop.stop_id || !stop.stop_name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) return [];
-    return [{
-      feedId: feed.id,
-      externalId: stop.stop_id,
-      name: stop.stop_name,
-      latitude: latitude.toFixed(6),
-      longitude: longitude.toFixed(6),
-      parentExternalId: stop.parent_station || null,
-    }];
-  });
+  // Deduplikacja po externalId (PostgreSQL ON CONFLICT wymaga unikalnych kluczy w jednym batchu)
+  const stops = Array.from(
+    new Map(
+      stopRows.flatMap((stop) => {
+        const latitude = Number(stop.stop_lat);
+        const longitude = Number(stop.stop_lon);
+        if (!stop.stop_id || !stop.stop_name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) return [];
+        return [[
+          stop.stop_id,
+          {
+            feedId: feed.id,
+            externalId: stop.stop_id,
+            name: stop.stop_name,
+            latitude: latitude.toFixed(6),
+            longitude: longitude.toFixed(6),
+            parentExternalId: stop.parent_station || null,
+          },
+        ] as const];
+      }),
+    ).values(),
+  );
 
   const typeByGtfsCode: Record<string, "BUS" | "TRAM" | "TRAIN" | "COACH" | "FERRY"> = {
     "0": "TRAM",
@@ -171,51 +181,57 @@ async function runSync(options: { force?: boolean }): Promise<SyncResult> {
     "4": "FERRY",
   };
 
-  const routes = routeRows.flatMap((route) => {
-    const mode = typeByGtfsCode[route.route_type];
-    if (!route.route_id || !route.route_short_name || !mode) return [];
-    return [{
-      feedId: feed.id,
-      externalId: route.route_id,
-      shortName: route.route_short_name,
-      longName: route.route_long_name || null,
-      mode,
-      color: route.route_color || null,
-    }];
-  });
-
-  for (const batch of chunks(stops, 100)) {
-    await db.$transaction(
-      batch.map((stop) =>
-        db.stop.upsert({
-          where: { feedId_externalId: { feedId: stop.feedId, externalId: stop.externalId } },
-          create: stop,
-          update: {
-            name: stop.name,
-            latitude: stop.latitude,
-            longitude: stop.longitude,
-            parentExternalId: stop.parentExternalId,
+  const routes = Array.from(
+    new Map(
+      routeRows.flatMap((route) => {
+        const mode = typeByGtfsCode[route.route_type];
+        if (!route.route_id || !route.route_short_name || !mode) return [];
+        return [[
+          route.route_id,
+          {
+            feedId: feed.id,
+            externalId: route.route_id,
+            shortName: route.route_short_name,
+            longName: route.route_long_name || null,
+            mode,
+            color: route.route_color || null,
           },
-        }),
-      ),
+        ] as const];
+      }),
+    ).values(),
+  );
+
+  // Masowy UPSERT przystanków i linii (4 zapytania zamiast 1700 — działa błyskawicznie nawet przez WAN Neon/CI!)
+  for (const batch of chunks(stops, 500)) {
+    const values = batch.map(
+      (stop) =>
+        Prisma.sql`(${randomUUID()}, ${stop.feedId}, ${stop.externalId}, ${stop.name}, CAST(${stop.latitude} AS DECIMAL(9,6)), CAST(${stop.longitude} AS DECIMAL(9,6)), ${stop.parentExternalId})`,
     );
+    await db.$executeRaw`
+      INSERT INTO "Stop" ("id", "feedId", "externalId", "name", "latitude", "longitude", "parentExternalId")
+      VALUES ${Prisma.join(values)}
+      ON CONFLICT ("feedId", "externalId") DO UPDATE SET
+        "name" = EXCLUDED."name",
+        "latitude" = EXCLUDED."latitude",
+        "longitude" = EXCLUDED."longitude",
+        "parentExternalId" = EXCLUDED."parentExternalId"
+    `;
   }
 
-  for (const batch of chunks(routes, 100)) {
-    await db.$transaction(
-      batch.map((route) =>
-        db.route.upsert({
-          where: { feedId_externalId: { feedId: route.feedId, externalId: route.externalId } },
-          create: route,
-          update: {
-            shortName: route.shortName,
-            longName: route.longName,
-            mode: route.mode,
-            color: route.color,
-          },
-        }),
-      ),
+  for (const batch of chunks(routes, 500)) {
+    const values = batch.map(
+      (route) =>
+        Prisma.sql`(${randomUUID()}, ${route.feedId}, ${route.externalId}, ${route.shortName}, ${route.longName}, CAST(${route.mode} AS "TransitMode"), ${route.color})`,
     );
+    await db.$executeRaw`
+      INSERT INTO "Route" ("id", "feedId", "externalId", "shortName", "longName", "mode", "color")
+      VALUES ${Prisma.join(values)}
+      ON CONFLICT ("feedId", "externalId") DO UPDATE SET
+        "shortName" = EXCLUDED."shortName",
+        "longName" = EXCLUDED."longName",
+        "mode" = EXCLUDED."mode",
+        "color" = EXCLUDED."color"
+    `;
   }
 
   const [storedRoutes, storedStops] = await Promise.all([
@@ -264,7 +280,7 @@ async function runSync(options: { force?: boolean }): Promise<SyncResult> {
       }
 
       await tx.trip.deleteMany({ where: { feedId: feed.id } });
-      for (const batch of chunks(trips, 1_000)) {
+      for (const batch of chunks(trips, 3_000)) {
         await tx.trip.createMany({ data: batch });
       }
 
@@ -291,7 +307,7 @@ async function runSync(options: { force?: boolean }): Promise<SyncResult> {
       });
 
       insertedStopTimesCount = stopTimes.length;
-      for (const batch of chunks(stopTimes, 2_000)) {
+      for (const batch of chunks(stopTimes, 5_000)) {
         await tx.stopTime.createMany({ data: batch });
       }
 
@@ -304,7 +320,7 @@ async function runSync(options: { force?: boolean }): Promise<SyncResult> {
         },
       });
     },
-    { maxWait: 15_000, timeout: 180_000 },
+    { maxWait: 20_000, timeout: 300_000 },
   );
 
   globalForSync.__pasazerLastKnownEtag = response.headers.get("etag");
