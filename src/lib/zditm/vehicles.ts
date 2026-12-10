@@ -42,9 +42,9 @@ export type LiveVehiclesSnapshot = {
 };
 
 const FETCH_TIMEOUT_MS = 2_800;
-const CACHE_TTL_MS = 10_000;
+const CACHE_TTL_MS = 6_000;
 const STALE_TTL_MS = 3 * 60_000;
-const FAIL_BACKOFF_MS = 30_000;
+const FAIL_BACKOFF_MS = 20_000;
 
 type RecordValue = Record<string, unknown>;
 
@@ -157,8 +157,11 @@ async function fetchLiveVehicles(): Promise<LiveVehiclesSnapshot> {
 }
 
 /**
- * Pobiera znormalizowaną listę pojazdów ZDiTM API v2 z serwerowym cache (8 s)
- * i deduplikacją równoległych żądań (chroni limit 100 zapytań/min ZDiTM).
+ * Pobiera znormalizowaną listę pojazdów ZDiTM API v2 z krótkim serwerowym cache (6 s)
+ * i deduplikacją równoległych żądań.
+ * UWAGA (Vercel Serverless): po upływie CACHE_TTL_MS zawsze `await`ujemy świeże pobranie
+ * (nie używamy `void refresh()` w tle, bo Lambda zamraża CPU natychmiast po zwróceniu HTTP!).
+ * Stary cache służy wyłącznie jako bezpieczny fallback, jeśli ZDiTM chwilowo nie odpowie.
  */
 export async function getLiveVehicles(): Promise<LiveVehiclesSnapshot> {
   const now = Date.now();
@@ -171,31 +174,26 @@ export async function getLiveVehicles(): Promise<LiveVehiclesSnapshot> {
     throw new Error("ZDiTM vehicles API chwilowo niedostępne (backoff).");
   }
 
-  const refresh = () => {
-    if (!state.inFlight) {
-      state.inFlight = fetchLiveVehicles()
-        .then((data) => {
-          state.cached = { data, savedAt: Date.now() };
-          state.failedAt = 0;
-          return data;
-        })
-        .catch((err: unknown) => {
-          state.failedAt = Date.now();
-          throw err;
-        })
-        .finally(() => {
-          state.inFlight = null;
-        });
-    }
-    return state.inFlight;
-  };
-
-  if (state.cached && now - state.cached.savedAt < STALE_TTL_MS) {
-    void refresh().catch(() => undefined);
-    return state.cached.data;
+  if (!state.inFlight) {
+    state.inFlight = fetchLiveVehicles()
+      .then((data) => {
+        state.cached = { data, savedAt: Date.now() };
+        state.failedAt = 0;
+        return data;
+      })
+      .catch((err: unknown) => {
+        state.failedAt = Date.now();
+        if (state.cached && Date.now() - state.cached.savedAt < STALE_TTL_MS) {
+          return state.cached.data;
+        }
+        throw err;
+      })
+      .finally(() => {
+        state.inFlight = null;
+      });
   }
 
-  return refresh();
+  return state.inFlight;
 }
 
 /**

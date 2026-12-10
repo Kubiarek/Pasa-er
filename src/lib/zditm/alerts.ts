@@ -204,33 +204,26 @@ export async function getServiceAlerts(): Promise<AlertsSnapshot> {
     return { source: zditm.agency, fetchedAt: new Date(state.failedAt).toISOString(), alerts: [] };
   }
 
-  const refresh = () => {
-    if (!state.inFlight) {
-      state.inFlight = fetchAlerts()
-        .then((data) => {
-          state.cached = { data, savedAt: Date.now() };
-          state.failedAt = 0;
-          return data;
-        })
-        .catch((err: unknown) => {
-          state.failedAt = Date.now();
-          if (state.cached) return state.cached.data;
-          throw err;
-        })
-        .finally(() => {
-          state.inFlight = null;
-        });
-    }
-    return state.inFlight;
-  };
-
-  // Stale-while-revalidate: oddaj ostatni znany wynik w 0 ms, odśwież w tle
-  if (state.cached && now - state.cached.savedAt < STALE_TTL_MS) {
-    void refresh().catch(() => undefined);
-    return state.cached.data;
+  if (!state.inFlight) {
+    state.inFlight = fetchAlerts()
+      .then((data) => {
+        state.cached = { data, savedAt: Date.now() };
+        state.failedAt = 0;
+        return data;
+      })
+      .catch((err: unknown) => {
+        state.failedAt = Date.now();
+        if (state.cached && Date.now() - state.cached.savedAt < STALE_TTL_MS) {
+          return state.cached.data;
+        }
+        throw err;
+      })
+      .finally(() => {
+        state.inFlight = null;
+      });
   }
 
-  return refresh();
+  return state.inFlight;
 }
 
 /**

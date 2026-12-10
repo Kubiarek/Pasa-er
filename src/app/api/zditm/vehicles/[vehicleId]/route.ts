@@ -8,6 +8,8 @@ import { formatGtfsTime, warsawClock } from "@/lib/zditm/service-date";
 import { sliceGtfsShape, type LatLngPoint } from "@/lib/zditm/shape-slice";
 import { getLiveVehicles } from "@/lib/zditm/vehicles";
 
+export const dynamic = "force-dynamic";
+
 type RouteContext = { params: Promise<{ vehicleId: string }> };
 
 export async function GET(_request: NextRequest, { params }: RouteContext) {
@@ -168,7 +170,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
           source: shapeSource,
         },
       },
-      { headers: { "Cache-Control": "public, s-maxage=8, stale-while-revalidate=20" } },
+      { headers: { "Cache-Control": "no-store, max-age=0" } },
     );
   } catch {
     return NextResponse.json({ error: "Nie udało się pobrać danych trasy pojazdu." }, { status: 502 });

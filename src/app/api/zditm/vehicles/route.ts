@@ -3,9 +3,11 @@ import { NextResponse } from "next/server";
 import { zditm } from "@/lib/zditm/config";
 import { getLiveVehicles } from "@/lib/zditm/vehicles";
 
+export const dynamic = "force-dynamic";
+
 /**
  * Publiczny, znormalizowany widok bieżących pojazdów ZDiTM (API v2).
- * Korzysta z serwerowego cache (8 s) i deduplikacji żądań.
+ * Korzysta z krótkiego serwerowego cache (6 s) i deduplikacji żądań.
  */
 export async function GET() {
   try {
@@ -13,8 +15,8 @@ export async function GET() {
 
     return NextResponse.json(snapshot, {
       headers: {
-        // ZDiTM odświeża pozycje mniej więcej co 10 sekund.
-        "Cache-Control": "public, s-maxage=8, stale-while-revalidate=20",
+        // ZDiTM odświeża pozycje co ~10 s; nie buforujemy na CDN, żeby na mapie nigdy nie było zastoju!
+        "Cache-Control": "no-store, max-age=0",
       },
     });
   } catch {

@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { getServiceAlerts } from "@/lib/zditm/alerts";
 import { zditm } from "@/lib/zditm/config";
 
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   try {
     const snapshot = await getServiceAlerts();

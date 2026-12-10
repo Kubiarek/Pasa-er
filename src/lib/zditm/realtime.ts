@@ -23,9 +23,9 @@ export type RealtimeTripSnapshot = {
   fetchedAt: string;
 };
 
-const CACHE_TTL_MS = 10_000;
+const CACHE_TTL_MS = 8_000;
 const STALE_TTL_MS = 3 * 60_000;
-const FAIL_BACKOFF_MS = 30_000;
+const FAIL_BACKOFF_MS = 20_000;
 const FETCH_TIMEOUT_MS = 2_800;
 
 type RealtimeCacheState = {
@@ -105,31 +105,26 @@ export async function getRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
     throw new Error("GTFS-Realtime chwilowo niedostępny (backoff).");
   }
 
-  const refresh = () => {
-    if (!state.inFlight) {
-      state.inFlight = fetchRealtimeTripUpdates()
-        .then((data) => {
-          state.cached = { data, savedAt: Date.now() };
-          state.failedAt = 0;
-          return data;
-        })
-        .catch((err: unknown) => {
-          state.failedAt = Date.now();
-          throw err;
-        })
-        .finally(() => {
-          state.inFlight = null;
-        });
-    }
-    return state.inFlight;
-  };
-
-  if (state.cached && now - state.cached.savedAt < STALE_TTL_MS) {
-    void refresh().catch(() => undefined);
-    return state.cached.data;
+  if (!state.inFlight) {
+    state.inFlight = fetchRealtimeTripUpdates()
+      .then((data) => {
+        state.cached = { data, savedAt: Date.now() };
+        state.failedAt = 0;
+        return data;
+      })
+      .catch((err: unknown) => {
+        state.failedAt = Date.now();
+        if (state.cached && Date.now() - state.cached.savedAt < STALE_TTL_MS) {
+          return state.cached.data;
+        }
+        throw err;
+      })
+      .finally(() => {
+        state.inFlight = null;
+      });
   }
 
-  return refresh();
+  return state.inFlight;
 }
 
 /**
