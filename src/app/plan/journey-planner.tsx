@@ -2015,8 +2015,20 @@ export function JourneyPlanner() {
                         </div>
                       )}
 
-                      {/* Nagłówek karty połączenia */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3">
+                      {/* Nagłówek karty połączenia — kliknięcie od razu otwiera mapę i szczegóły (jak w Jakdojade) */}
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedModal({ journey, tab: "stops" })}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedModal({ journey, tab: "stops" });
+                          }
+                        }}
+                        title="Kliknij, aby otworzyć mapę trasy i szczegóły"
+                        className="flex cursor-pointer flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3 transition hover:bg-[var(--bg-hover)]"
+                      >
                         <div className="flex flex-wrap items-center gap-2">
                           <div className="inline-flex items-center gap-1 text-lg font-bold tracking-tight text-[var(--text-primary)] tabular-nums sm:text-xl">
                             {firstLeg && firstLeg.board.walkMinutes > 0 && (

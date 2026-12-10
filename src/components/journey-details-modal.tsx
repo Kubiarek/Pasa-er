@@ -9,8 +9,8 @@ import {
   Clock,
   Compass,
   Footprints,
-  List,
-  Map as MapIcon,
+  Maximize2,
+  Minimize2,
   PhoneCall,
   RefreshCw,
   ShieldAlert,
@@ -139,7 +139,7 @@ export function JourneyDetailsModal({
   mode: "optimal" | "rush" | "relaxed";
   onClose: () => void;
 }) {
-  const [activeTab, setActiveTab] = useState<"stops" | "map">(initialTab);
+  const [mapExpanded, setMapExpanded] = useState(initialTab === "map");
   const [ticketOpen, setTicketOpen] = useState(false);
   const [planBState, setPlanBState] = useState<
     Record<number, { loading: boolean; items: PlanBAlternative[]; error?: string }>
@@ -210,7 +210,7 @@ export function JourneyDetailsModal({
       >
         <div className="flex h-[92dvh] max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-2xl sm:h-[86dvh] sm:max-h-[86dvh] sm:rounded-2xl lg:max-w-5xl">
           {/* Nagłówek szczegółów + przycisk Jaki bilet? */}
-          <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3.5 sm:px-5">
+          <div className="flex shrink-0 items-start justify-between gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 sm:px-5 sm:py-3.5">
             <div className="min-w-0">
               <p className="truncate text-xs font-medium text-[var(--text-secondary)]">
                 {originLabel} → {destinationLabel}
@@ -263,40 +263,12 @@ export function JourneyDetailsModal({
             </div>
           </div>
 
-          {/* Zakładki na mobile (< lg) */}
-          <div className="grid shrink-0 grid-cols-2 gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-2 lg:hidden">
-            <button
-              type="button"
-              onClick={() => setActiveTab("stops")}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition ${
-                activeTab === "stops"
-                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <List className="size-3.5" strokeWidth={2} />
-              <span>Przystanki</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("map")}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition ${
-                activeTab === "map"
-                  ? "bg-[var(--accent)] text-white"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <MapIcon className="size-3.5" strokeWidth={2} />
-              <span>Mapa i GPS</span>
-            </button>
-          </div>
-
-          {/* Główna treść: desktop side-by-side, mobile zakładki */}
-          <div className="min-h-0 flex-1 overflow-hidden lg:grid lg:grid-cols-[1fr_1.05fr]">
-            {/* Panel 1: Lista odcinków i przystanków */}
+          {/* Główna treść: od razu mapa + przystanki naraz! Na mobile mapa u góry (z opcją pełnego ekranu), na desktopie obok siebie */}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-[1fr_1.05fr]">
+            {/* Panel 1: Lista odcinków i przystanków (na mobile pod mapą, na desktopie po lewej) */}
             <div
-              className={`h-full space-y-3.5 overflow-y-auto px-4 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-5 lg:border-r lg:border-[var(--border-subtle)] ${
-                activeTab === "stops" ? "block" : "hidden lg:block"
+              className={`order-2 min-h-0 flex-1 space-y-3.5 overflow-y-auto px-3.5 py-3.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-4 lg:order-1 lg:h-full lg:border-r lg:border-[var(--border-subtle)] ${
+                mapExpanded ? "hidden lg:block" : "block"
               }`}
             >
               {journey.bunchingNote && (
@@ -632,10 +604,12 @@ export function JourneyDetailsModal({
               </div>
             </div>
 
-            {/* Panel 2: Zachowana interaktywna mapa trasy i GPS */}
+            {/* Panel 2: Interaktywna mapa trasy i GPS — na mobile widoczna od razu u góry (jak w Jakdojade), z przyciskiem powiększenia */}
             <div
-              className={`h-full flex-col bg-[var(--bg-app)] p-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-4 ${
-                activeTab === "map" ? "flex" : "hidden lg:flex"
+              className={`relative order-1 flex flex-col border-b border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 sm:p-4 lg:order-2 lg:h-full lg:border-b-0 ${
+                mapExpanded
+                  ? "min-h-0 flex-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+                  : "h-[38dvh] min-h-56 shrink-0 lg:h-full lg:min-h-0"
               }`}
             >
               <JourneyRouteMap
@@ -647,6 +621,24 @@ export function JourneyDetailsModal({
                 onNavigate={onClose}
                 fillHeight
               />
+              <button
+                type="button"
+                onClick={() => setMapExpanded((prev) => !prev)}
+                aria-label={mapExpanded ? "Pokaż listę przystanków" : "Powiększ mapę na cały ekran"}
+                className="absolute right-4 bottom-11 z-400 inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)]/95 px-2.5 py-1.5 text-[11px] font-bold text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] lg:hidden"
+              >
+                {mapExpanded ? (
+                  <>
+                    <Minimize2 className="size-3.5" strokeWidth={2} />
+                    <span>Lista przystanków</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="size-3.5" strokeWidth={2} />
+                    <span>Pełna mapa</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
         </div>

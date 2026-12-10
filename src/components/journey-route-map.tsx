@@ -480,15 +480,15 @@ export function JourneyRouteMap({
   const hasOnDemand = journey.legs.some((l) => Boolean(l.onDemand));
 
   return (
-    <div className={fillHeight ? "flex h-full flex-col gap-2.5" : "space-y-3"}>
+    <div className={fillHeight ? "flex h-full min-h-0 flex-col gap-1.5 sm:gap-2.5" : "space-y-3"}>
       <div
         className={`relative overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] ${
-          fillHeight ? "min-h-85 flex-1" : ""
+          fillHeight ? "min-h-0 flex-1" : ""
         }`}
       >
         <div
           ref={containerRef}
-          className={fillHeight ? "h-full min-h-85 w-full" : "h-95 w-full sm:h-110"}
+          className={fillHeight ? "h-full w-full" : "h-95 w-full sm:h-110"}
           aria-label={`Mapa trasy ${originLabel} – ${destinationLabel}`}
         />
         <div className="pointer-events-none absolute top-3 left-3 z-400 flex flex-wrap gap-1.5">
