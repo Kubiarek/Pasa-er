@@ -2,8 +2,26 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  ChevronRight,
+  Clock,
+  Compass,
+  Footprints,
+  List,
+  Map as MapIcon,
+  PhoneCall,
+  RefreshCw,
+  ShieldAlert,
+  Ticket,
+  Users,
+  X,
+} from "lucide-react";
 
+import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
 import { JourneyRouteMap } from "./journey-route-map";
+import { TicketAssistantModal } from "./ticket-assistant-modal";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "./vehicle-amenities";
 
 export type DetailLegStop = {
@@ -41,7 +59,10 @@ export type DetailLeg = {
   realtimeApplied: boolean;
   transferWalkMinutes?: number;
   transferWalkMeters?: number;
+  transferWalkDirection?: string;
   transferWaitMinutes?: number;
+  scheduledTransferWaitMinutes?: number;
+  transferRisk?: "ok" | "tight" | "threatened";
   tightTransfer?: boolean;
   onDemand?: {
     phone: string;
@@ -53,6 +74,7 @@ export type DetailLeg = {
 };
 
 export type DetailJourney = {
+  serviceDate?: string;
   legs: DetailLeg[];
   totalDurationMinutes: number;
   totalDepartureSeconds: number;
@@ -62,6 +84,8 @@ export type DetailJourney = {
   isBestArriveMatch?: boolean;
   isDirect: boolean;
   hasTightTransfer: boolean;
+  hasTransferRisk?: boolean;
+  lowArriveMargin?: boolean;
   earlierByMinutes?: number;
   arriveBeforeMinutes?: number;
   arriveLateByMinutes?: number;
@@ -76,6 +100,19 @@ export type DetailJourney = {
   }[];
 };
 
+type PlanBAlternative = {
+  journeyKey: string;
+  departureTime: string;
+  arrivalTime: string;
+  durationMinutes: number;
+  lines: { line: string; mode: string; onDemand: boolean }[];
+  boardStopName: string;
+  boardStopId: string;
+  direction: string | null;
+  delayMinutes: number | null;
+  transfers: number;
+};
+
 const toClock = (seconds: number) => {
   const normalized = ((Math.round(seconds) % 86_400) + 86_400) % 86_400;
   return `${String(Math.floor(normalized / 3600)).padStart(2, "0")}:${String(Math.floor((normalized % 3600) / 60)).padStart(2, "0")}`;
@@ -85,6 +122,7 @@ export function JourneyDetailsModal({
   journey,
   originLabel,
   destinationLabel,
+  destinationPoint,
   originCoord,
   destCoord,
   initialTab = "stops",
@@ -94,327 +132,527 @@ export function JourneyDetailsModal({
   journey: DetailJourney;
   originLabel: string;
   destinationLabel: string;
+  destinationPoint?: { label: string; stopName?: string; stopId?: string; latitude?: number; longitude?: number };
   originCoord?: [number, number] | null;
   destCoord?: [number, number] | null;
   initialTab?: "stops" | "map";
   mode: "optimal" | "rush" | "relaxed";
   onClose: () => void;
 }) {
-  // Na telefonach (< lg) przełączamy zakładki; na tabletach/desktopie (>= lg) lista i mapa są OBOK SIEBIE!
   const [activeTab, setActiveTab] = useState<"stops" | "map">(initialTab);
+  const [ticketOpen, setTicketOpen] = useState(false);
+  const [planBState, setPlanBState] = useState<
+    Record<number, { loading: boolean; items: PlanBAlternative[]; error?: string }>
+  >({});
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !ticketOpen) onClose();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, ticketOpen]);
+
+  const loadPlanB = async (legIndex: number, leg: DetailLeg) => {
+    const prevLeg = journey.legs[legIndex - 1];
+    if (!prevLeg) return;
+    setPlanBState((prev) => ({ ...prev, [legIndex]: { loading: true, items: [] } }));
+    try {
+      const res = await fetch("/api/plan/plan-b", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          transferStopName: leg.board.name,
+          transferStopId: leg.board.externalId,
+          destination: destinationPoint ?? {
+            label: destinationLabel,
+            latitude: destCoord?.[0],
+            longitude: destCoord?.[1],
+          },
+          date: journey.serviceDate,
+          earliestDepartureSeconds: prevLeg.arrivalSeconds + Math.max(1, leg.transferWalkMinutes ?? 0) * 60 + 60,
+          excludeTripId: leg.tripExternalId,
+          mode,
+        }),
+      });
+      if (!res.ok) throw new Error("Plan B failed");
+      const payload = (await res.json()) as { alternatives?: PlanBAlternative[] };
+      setPlanBState((prev) => ({
+        ...prev,
+        [legIndex]: { loading: false, items: payload.alternatives ?? [] },
+      }));
+    } catch {
+      setPlanBState((prev) => ({
+        ...prev,
+        [legIndex]: { loading: false, items: [], error: "Nie udało się pobrać Planu B." },
+      }));
+    }
+  };
 
   const firstLeg = journey.legs[0];
   const lastLeg = journey.legs[journey.legs.length - 1];
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Szczegóły połączenia ${originLabel} – ${destinationLabel}`}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#14211d]/55 p-0 backdrop-blur-xs sm:items-center sm:p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div className="flex h-[92dvh] max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-[0_28px_70px_rgba(20,33,29,0.3)] sm:h-[86dvh] sm:max-h-[86dvh] sm:rounded-3xl lg:max-w-5xl">
-        {/* Przyklejony nagłówek */}
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#e4ebe7] bg-[#f9fbfa] px-4 py-3.5 sm:px-5 sm:py-4">
-          <div className="min-w-0">
-            <p className="truncate text-xs font-semibold text-[#5a6a63]">
-              {originLabel} → {destinationLabel}
-            </p>
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <span className="text-xl font-bold tracking-tight text-[#14211d] tabular-nums sm:text-2xl">
-                {toClock(journey.totalDepartureSeconds)} → {toClock(journey.totalArrivalSeconds)}
-              </span>
-              <span className="rounded-xl bg-[#e8f3ed] px-2.5 py-0.5 text-xs font-bold text-[#1f5c48] sm:text-sm">
-                {journey.totalDurationMinutes} min
-              </span>
-              {typeof journey.arriveLateByMinutes === "number" && journey.arriveLateByMinutes > 0 && (
-                <span className="rounded-xl bg-[#fff1e6] px-2.5 py-0.5 text-xs font-bold text-[#9c461f]">
-                  ⏱ +{journey.arriveLateByMinutes} min po czasie
+    <>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Szczegóły połączenia ${originLabel} – ${destinationLabel}`}
+        className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
+        <div className="flex h-[92dvh] max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-2xl sm:h-[86dvh] sm:max-h-[86dvh] sm:rounded-2xl lg:max-w-5xl">
+          {/* Nagłówek szczegółów + przycisk Jaki bilet? */}
+          <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3.5 sm:px-5">
+            <div className="min-w-0">
+              <p className="truncate text-xs font-medium text-[var(--text-secondary)]">
+                {originLabel} → {destinationLabel}
+              </p>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <span className="text-xl font-bold tracking-tight text-[var(--text-primary)] tabular-nums sm:text-2xl">
+                  {toClock(journey.totalDepartureSeconds)} → {toClock(journey.totalArrivalSeconds)}
                 </span>
-              )}
-              {typeof journey.arriveBeforeMinutes === "number" && (
-                <span className="rounded-xl bg-[#eef2f6] px-2.5 py-0.5 text-xs font-semibold text-[#2c4356]">
-                  {journey.arriveBeforeMinutes === 0 ? "🎯 Punktualnie" : `🎯 ${journey.arriveBeforeMinutes} min zapasu`}
+                <span className="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-bold text-[var(--accent-text)] tabular-nums">
+                  {journey.totalDurationMinutes} min
                 </span>
-              )}
+                {typeof journey.arriveLateByMinutes === "number" && journey.arriveLateByMinutes > 0 && (
+                  <span className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-0.5 text-xs font-bold text-[var(--danger-text)] tabular-nums">
+                    +{journey.arriveLateByMinutes} min po czasie
+                  </span>
+                )}
+                {typeof journey.arriveBeforeMinutes === "number" && (
+                  <span
+                    className={`rounded-lg border px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                      journey.lowArriveMargin
+                        ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn-text)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {journey.arriveBeforeMinutes === 0
+                      ? "Punktualnie"
+                      : `${journey.arriveBeforeMinutes} min zapasu`}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTicketOpen(true)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
+              >
+                <Ticket className="size-3.5 text-[var(--accent)]" strokeWidth={2} />
+                <span>Jaki bilet?</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Zamknij szczegóły połączenia"
+                className="flex size-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <X className="size-4" strokeWidth={2} />
+              </button>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Zamknij szczegóły połączenia"
-            className="flex size-9 shrink-0 items-center justify-center rounded-full border border-[#d6e0da] bg-white text-sm font-bold text-[#4a5b54] transition hover:border-[#29725a] hover:bg-[#edf6f1] hover:text-[#14211d]"
-          >
-            ✕
-          </button>
-        </div>
 
-        {/* Zakładki wyłącznie na telefonach / mniejszych ekranach (< lg) */}
-        <div className="flex shrink-0 items-center gap-1 border-b border-[#e4ebe7] bg-white px-4 py-2 lg:hidden">
-          <button
-            type="button"
-            onClick={() => setActiveTab("stops")}
-            className={`flex-1 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-              activeTab === "stops"
-                ? "bg-[#14211d] text-white shadow-2xs"
-                : "text-[#54645d] hover:bg-[#edf2ef] hover:text-[#14211d]"
-            }`}
-          >
-            Lista przystanków
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("map")}
-            className={`flex-1 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-              activeTab === "map"
-                ? "bg-[#29725a] text-white shadow-2xs"
-                : "text-[#54645d] hover:bg-[#edf2ef] hover:text-[#14211d]"
-            }`}
-          >
-            🗺️ Mapa trasy i GPS
-          </button>
-        </div>
+          {/* Zakładki na mobile (< lg) */}
+          <div className="grid shrink-0 grid-cols-2 gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-2 lg:hidden">
+            <button
+              type="button"
+              onClick={() => setActiveTab("stops")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition ${
+                activeTab === "stops"
+                  ? "bg-[var(--bg-elevated)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <List className="size-3.5" strokeWidth={2} />
+              <span>Przystanki</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("map")}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition ${
+                activeTab === "map"
+                  ? "bg-[var(--accent)] text-white"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <MapIcon className="size-3.5" strokeWidth={2} />
+              <span>Mapa i GPS</span>
+            </button>
+          </div>
 
-        {/* Główny obszar: na desktopie/tablecie side-by-side (lista po lewej, mapa po prawej!), na telefonie aktywna zakładka */}
-        <div className="min-h-0 flex-1 overflow-hidden lg:grid lg:grid-cols-[1fr_1.05fr]">
-          {/* Panel 1: Pełna lista przystanków i przesiadek */}
-          <div
-            className={`h-full space-y-4 overflow-y-auto px-4 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-5 lg:border-r lg:border-[#e4ebe7] ${
-              activeTab === "stops" ? "block" : "hidden lg:block"
-            }`}
-          >
-            {journey.bunchingNote && (
-              <div className="rounded-2xl border border-[#cde6d9] bg-[#eef8f3] px-4 py-2.5 text-xs font-semibold text-[#1d5a44]">
-                💺 {journey.bunchingNote}
-              </div>
-            )}
+          {/* Główna treść: desktop side-by-side, mobile zakładki */}
+          <div className="min-h-0 flex-1 overflow-hidden lg:grid lg:grid-cols-[1fr_1.05fr]">
+            {/* Panel 1: Lista odcinków i przystanków */}
+            <div
+              className={`h-full space-y-3.5 overflow-y-auto px-4 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-5 lg:border-r lg:border-[var(--border-subtle)] ${
+                activeTab === "stops" ? "block" : "hidden lg:block"
+              }`}
+            >
+              {journey.bunchingNote && (
+                <div className="flex items-center gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-xs font-semibold text-[var(--accent-text)]">
+                  <Users className="size-4 shrink-0" strokeWidth={2} />
+                  <span>{journey.bunchingNote}</span>
+                </div>
+              )}
 
-            {journey.alerts.length > 0 && (
-              <div className="space-y-1.5 rounded-2xl border border-[#ebd0b8] bg-[#fff7f0] px-4 py-3 text-xs text-[#7c3b1c]">
-                {journey.alerts.map((alert) => (
-                  <div key={alert.id}>
-                    <p className="font-bold">⚠️ {alert.effectLabel}: {alert.header}</p>
-                    {alert.description && <p className="mt-0.5 leading-5 text-[#5e3a2d]">{alert.description}</p>}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {firstLeg && firstLeg.board.walkMinutes > 0 && (
-              <div className="rounded-2xl border border-[#dce6e0] bg-[#f3f7f5] px-4 py-3 text-xs font-medium text-[#3b4d46]">
-                <span className="mr-1.5 font-bold text-[#14211d] tabular-nums">
-                  {toClock(journey.totalDepartureSeconds)}
-                </span>
-                🚶 <strong>Wyjdź pieszo</strong> (ok. {firstLeg.board.walkMinutes} min
-                {firstLeg.board.walkMeters > 0 ? ` · ${firstLeg.board.walkMeters} m` : ""}) →{" "}
-                <span className="font-bold text-[#14211d] tabular-nums">{toClock(firstLeg.departureSeconds)}</span>{" "}
-                przystanek{" "}
-                <Link
-                  href={`/przystanek/${encodeURIComponent(firstLeg.board.externalId)}`}
-                  onClick={onClose}
-                  className="font-bold text-[#1f5c48] underline underline-offset-2"
-                >
-                  {firstLeg.board.name}
-                </Link>
-              </div>
-            )}
-
-            {journey.legs.map((leg, legIndex) => {
-              const stops = leg.stops ?? [];
-              const railColor = leg.onDemand
-                ? "border-[#b5a3e3]"
-                : leg.mode === "TRAM"
-                  ? "border-[#93b4f5]"
-                  : "border-[#8dc9ae]";
-              const solidDot = leg.onDemand
-                ? "bg-[#5b3ca8]"
-                : leg.mode === "TRAM"
-                  ? "bg-[#2563eb]"
-                  : "bg-[#1f7a5a]";
-              const hollowDot = leg.onDemand
-                ? "border-[#9982d4] bg-white"
-                : leg.mode === "TRAM"
-                  ? "border-[#6091f2] bg-white"
-                  : "border-[#6bb494] bg-white";
-
-              return (
-                <div key={`${leg.tripExternalId}-${legIndex}`} className="space-y-3.5">
-                  {legIndex > 0 && (
-                    <div
-                      className={`rounded-2xl px-4 py-3 text-xs font-medium ${
-                        leg.tightTransfer
-                          ? "border border-[#efc8b9] bg-[#fff4ee] text-[#8d371c]"
-                          : mode === "relaxed"
-                            ? "border border-[#d1e7db] bg-[#eef8f3] text-[#1e5742]"
-                            : "border border-[#f2d6a8] bg-[#fffaf0] text-[#7c450d]"
-                      }`}
-                    >
-                      <span className="mr-1 font-bold">⇄</span>
-                      {leg.tightTransfer
-                        ? "Przesiadka na styk: "
-                        : mode === "relaxed"
-                          ? "Spokojna przesiadka: "
-                          : "Przesiadka: "}
-                      <strong>{leg.transferWaitMinutes ?? 3} min</strong>
-                      {leg.transferWalkMinutes && leg.transferWalkMinutes > 0
-                        ? ` · przejście ok. ${leg.transferWalkMinutes} min (${leg.transferWalkMeters ?? 0} m) na ${leg.board.name} (stan. ${leg.board.externalId})`
-                        : " · z tego samego słupka"}
-                    </div>
-                  )}
-
-                  <section className="rounded-2xl border border-[#e3eae6] bg-[#fbfcfb] p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Link
-                          href={`/linia/${encodeURIComponent(leg.line)}`}
-                          onClick={onClose}
-                          className={`rounded-lg px-2.5 py-1 text-sm font-bold text-white transition ${
-                            leg.onDemand
-                              ? "bg-[#5b3ca8] hover:bg-[#492e8a]"
-                              : leg.mode === "TRAM"
-                                ? "bg-[#2563eb] hover:bg-[#1d4ed8]"
-                                : "bg-[#1f7a5a] hover:bg-[#186047]"
-                          }`}
-                        >
-                          Linia {leg.line}
-                        </Link>
-                        <span className="text-sm font-bold text-[#14211d]">
-                          {leg.direction ?? "kierunek w aktualizacji"}
+              {journey.alerts.length > 0 && (
+                <div className="space-y-1.5 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-3 text-xs text-[var(--warn-text)]">
+                  {journey.alerts.map((alert) => (
+                    <div key={alert.id}>
+                      <p className="flex items-center gap-1.5 font-bold">
+                        <AlertTriangle className="size-3.5 shrink-0" strokeWidth={2} />
+                        <span>
+                          {alert.effectLabel}: {alert.header}
                         </span>
-                      </div>
-                      <span className="text-xs font-semibold text-[#5b6c65]">
-                        {leg.stopsCount}{" "}
-                        {leg.stopsCount === 1 ? "przystanek" : leg.stopsCount < 5 ? "przystanki" : "przystanków"}
-                      </span>
+                      </p>
+                      {alert.description && (
+                        <p className="mt-1 leading-5 text-[var(--text-secondary)]">{alert.description}</p>
+                      )}
                     </div>
+                  ))}
+                </div>
+              )}
 
-                    <VehicleAmenities info={leg.vehicleInfo} />
+              {firstLeg && firstLeg.board.walkMinutes > 0 && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+                  <Footprints className="mt-0.5 size-4 shrink-0 text-[var(--accent)]" strokeWidth={1.9} />
+                  <div>
+                    <span className="font-bold text-[var(--text-primary)] tabular-nums">
+                      {toClock(journey.totalDepartureSeconds)}
+                    </span>{" "}
+                    Wyjdź pieszo ({firstLeg.board.walkMinutes} min
+                    {firstLeg.board.walkMeters > 0 ? ` · ${firstLeg.board.walkMeters} m` : ""}) →{" "}
+                    <span className="font-bold text-[var(--text-primary)] tabular-nums">
+                      {toClock(firstLeg.departureSeconds)}
+                    </span>{" "}
+                    <Link
+                      href={`/przystanek/${encodeURIComponent(firstLeg.board.externalId)}`}
+                      onClick={onClose}
+                      className="font-semibold text-[var(--accent-text)] hover:underline"
+                    >
+                      {firstLeg.board.name}
+                    </Link>{" "}
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                      (stan. {firstLeg.board.externalId})
+                    </span>
+                  </div>
+                </div>
+              )}
 
-                    {leg.onDemand && (
+              {journey.legs.map((leg, legIndex) => {
+                const stops = leg.stops ?? [];
+                const accentHex = lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
+                const isThreatened = leg.transferRisk === "threatened";
+                const isTight = leg.transferRisk === "tight" || leg.tightTransfer;
+                const planB = planBState[legIndex];
+
+                return (
+                  <div key={`${leg.tripExternalId}-${legIndex}`} className="space-y-3">
+                    {legIndex > 0 && (
                       <div
-                        className={`mt-2.5 rounded-xl px-3 py-2 text-xs ${
-                          leg.onDemand.tooLateToOrder
-                            ? "border border-[#ebc8b8] bg-[#fff5f0] text-[#8d371c]"
-                            : "border border-[#d8cef2] bg-[#f5f2fc] text-[#442a80]"
+                        className={`rounded-xl border px-3.5 py-3 text-xs ${
+                          isThreatened
+                            ? "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-text)]"
+                            : isTight
+                              ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn-text)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
                         }`}
                       >
-                        {leg.onDemand.tooLateToOrder ? (
-                          <span>
-                            <strong>📞 Linia na żądanie:</strong> za mało czasu na zamówienie (&lt;{" "}
-                            {leg.onDemand.leadMinutes} min).
-                          </span>
-                        ) : (
-                          <span>
-                            <strong>📞 Linia na żądanie:</strong> zamów do <strong>{leg.onDemand.orderByTime}</strong> ·{" "}
-                            <a
-                              href={`tel:+48${leg.onDemand.phone.replace(/\s+/g, "")}`}
-                              className="font-bold underline underline-offset-2"
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-start gap-2">
+                            {isThreatened ? (
+                              <ShieldAlert className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
+                            ) : (
+                              <ArrowRightLeft className="mt-0.5 size-3.5 shrink-0" strokeWidth={2} />
+                            )}
+                            <div>
+                              <p className="font-semibold">
+                                {isThreatened
+                                  ? "Przesiadka zagrożona"
+                                  : isTight
+                                    ? "Przesiadka na styk"
+                                    : mode === "relaxed"
+                                      ? "Spokojna przesiadka"
+                                      : "Przesiadka"}
+                                :{" "}
+                                <strong className="tabular-nums">{leg.transferWaitMinutes ?? 0} min</strong>
+                                {typeof leg.scheduledTransferWaitMinutes === "number" &&
+                                  leg.scheduledTransferWaitMinutes !== leg.transferWaitMinutes && (
+                                    <span className="ml-1 opacity-75 tabular-nums">
+                                      (planowo {leg.scheduledTransferWaitMinutes} min)
+                                    </span>
+                                  )}
+                              </p>
+                              <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] opacity-90">
+                                {leg.transferWalkMinutes && leg.transferWalkMinutes > 0 ? (
+                                  <>
+                                    <span>
+                                      Przejście {leg.transferWalkMinutes} min ({leg.transferWalkMeters ?? 0} m)
+                                    </span>
+                                    {leg.transferWalkDirection && (
+                                      <span className="inline-flex items-center gap-1 font-semibold">
+                                        <Compass className="size-3" strokeWidth={2} />
+                                        {leg.transferWalkDirection}
+                                      </span>
+                                    )}
+                                    <span>
+                                      → <strong className="text-[var(--text-primary)]">{leg.board.name}</strong> (stan.{" "}
+                                      <strong className="font-mono">{leg.board.externalId}</strong>)
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span>
+                                    Z tego samego słupka (stan.{" "}
+                                    <strong className="font-mono">{leg.board.externalId}</strong>)
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                          </div>
+
+                          {(isThreatened || isTight) && (
+                            <button
+                              type="button"
+                              disabled={planB?.loading}
+                              onClick={() => void loadPlanB(legIndex, leg)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-current/30 bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--text-primary)] transition hover:border-[var(--accent-border)]"
                             >
-                              tel. {leg.onDemand.phone}
-                            </a>
-                          </span>
+                              <RefreshCw className={`size-3 ${planB?.loading ? "animate-spin" : ""}`} strokeWidth={2} />
+                              <span>{planB?.loading ? "Szukam…" : "Pokaż Plan B"}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {planB && !planB.loading && (
+                          <div className="mt-2.5 space-y-1.5 border-t border-current/15 pt-2.5">
+                            <p className="text-[11px] font-bold text-[var(--text-primary)]">
+                              Plan B z węzła {leg.board.name}:
+                            </p>
+                            {planB.error ? (
+                              <p className="text-[11px]">{planB.error}</p>
+                            ) : planB.items.length === 0 ? (
+                              <p className="text-[11px] text-[var(--text-secondary)]">
+                                Brak szybszych zapasowych odjazdów w najbliższych 90 min.
+                              </p>
+                            ) : (
+                              planB.items.map((alt) => (
+                                <div
+                                  key={alt.journeyKey}
+                                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2 text-xs text-[var(--text-primary)]"
+                                >
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <div className="flex items-center gap-1">
+                                      {alt.lines.map((l, i) => (
+                                        <span
+                                          key={`${l.line}-${i}`}
+                                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${lineSolidBadgeClass(l.line, l.mode, l.onDemand)}`}
+                                        >
+                                          {l.line}
+                                        </span>
+                                      ))}
+                                    </div>
+                                    <span className="truncate text-[11px] text-[var(--text-secondary)]">
+                                      stan. {alt.boardStopId} · {alt.direction ?? "do celu"}
+                                    </span>
+                                  </div>
+                                  <span className="shrink-0 font-bold tabular-nums">
+                                    {alt.departureTime} → {alt.arrivalTime}
+                                  </span>
+                                </div>
+                              ))
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
 
-                    {/* Klikalna oś wszystkich przystanków tego odcinka */}
-                    <ol className={`mt-4 ml-1 space-y-2 border-l-2 pl-4 ${railColor}`}>
-                      {stops.map((stop, stopIdx) => {
-                        const isFirst = stopIdx === 0;
-                        const isLast = stopIdx === stops.length - 1;
-                        const isEdge = isFirst || isLast;
-                        return (
-                          <li
-                            key={`${stop.externalId}-${stopIdx}`}
-                            className="relative flex items-center justify-between gap-2 text-xs"
+                    <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            href={`/linia/${encodeURIComponent(leg.line)}`}
+                            onClick={onClose}
+                            className={`rounded-lg px-2.5 py-0.5 text-sm font-bold tabular-nums transition ${lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))}`}
                           >
-                            <span
-                              aria-hidden="true"
-                              className={`absolute -left-[21px] size-2.5 rounded-full ${
-                                isEdge ? solidDot : `border-2 ${hollowDot}`
-                              }`}
-                            />
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <span className="w-11 shrink-0 font-bold text-[#52625b] tabular-nums">{stop.time}</span>
+                            {leg.line}
+                          </Link>
+                          <span className="text-sm font-bold text-[var(--text-primary)]">
+                            {leg.direction ?? "kierunek w aktualizacji"}
+                          </span>
+                        </div>
+                        <span className="text-xs font-medium text-[var(--text-secondary)] tabular-nums">
+                          {leg.stopsCount}{" "}
+                          {leg.stopsCount === 1 ? "przystanek" : leg.stopsCount < 5 ? "przystanki" : "przystanków"}
+                        </span>
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 font-mono font-semibold text-[var(--text-primary)]">
+                          Wsiadasz: stan. {leg.board.externalId}
+                        </span>
+                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 font-mono text-[var(--text-secondary)]">
+                          Wysiadasz: stan. {leg.alight.externalId}
+                        </span>
+                      </div>
+
+                      <VehicleAmenities info={leg.vehicleInfo} />
+
+                      {leg.onDemand && (
+                        <div
+                          className={`mt-2.5 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+                            leg.onDemand.tooLateToOrder
+                              ? "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-text)]"
+                              : "border-[#7C3AED]/35 bg-[#7C3AED]/12 text-[#C4B5FD] light:text-[#5B21B6]"
+                          }`}
+                        >
+                          <PhoneCall className="mt-0.5 size-3.5 shrink-0" strokeWidth={2} />
+                          {leg.onDemand.tooLateToOrder ? (
+                            <span>
+                              <strong>Linia na żądanie:</strong> mniej niż {leg.onDemand.leadMinutes} min do odjazdu.
+                            </span>
+                          ) : (
+                            <span>
+                              <strong>Linia na żądanie:</strong> zamów do{" "}
+                              <strong className="tabular-nums">{leg.onDemand.orderByTime}</strong> ·{" "}
+                              <a
+                                href={`tel:+48${leg.onDemand.phone.replace(/\s+/g, "")}`}
+                                className="font-bold underline underline-offset-2 tabular-nums"
+                              >
+                                {leg.onDemand.phone}
+                              </a>
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Klikalna oś przystanków odcinka */}
+                      <ol
+                        className="mt-3.5 ml-1.5 space-y-2 border-l-2 pl-4"
+                        style={{ borderColor: `${accentHex}66` }}
+                      >
+                        {stops.map((stop, stopIdx) => {
+                          const isFirst = stopIdx === 0;
+                          const isLast = stopIdx === stops.length - 1;
+                          const isEdge = isFirst || isLast;
+                          return (
+                            <li
+                              key={`${stop.externalId}-${stopIdx}`}
+                              className="relative flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="absolute -left-[21px] size-2.5 rounded-full"
+                                style={
+                                  isEdge
+                                    ? { backgroundColor: accentHex }
+                                    : {
+                                        backgroundColor: "var(--bg-elevated)",
+                                        border: `2px solid ${accentHex}`,
+                                      }
+                                }
+                              />
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <span className="w-11 shrink-0 font-bold text-[var(--text-secondary)] tabular-nums">
+                                  {stop.time}
+                                </span>
+                                <Link
+                                  href={`/przystanek/${encodeURIComponent(stop.externalId)}`}
+                                  onClick={onClose}
+                                  className={`truncate transition hover:text-[var(--accent-text)] hover:underline ${
+                                    isEdge ? "text-sm font-bold text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
+                                  }`}
+                                >
+                                  {stop.name}
+                                </Link>
+                              </div>
                               <Link
                                 href={`/przystanek/${encodeURIComponent(stop.externalId)}`}
                                 onClick={onClose}
-                                className={`truncate transition hover:text-[#29725a] hover:underline ${
-                                  isEdge ? "text-sm font-bold text-[#14211d]" : "text-[#42524b]"
-                                }`}
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent-text)]"
                               >
-                                {stop.name}
+                                <span>{isEdge ? `stan. ${stop.externalId}` : "odjazdy"}</span>
+                                <ChevronRight className="size-3" strokeWidth={2} />
                               </Link>
-                            </div>
-                            <Link
-                              href={`/przystanek/${encodeURIComponent(stop.externalId)}`}
-                              onClick={onClose}
-                              className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[#6e7d76] transition hover:bg-[#e8f3ed] hover:text-[#1f5c48]"
-                            >
-                              {isEdge ? `stan. ${stop.externalId} →` : "odjazdy →"}
-                            </Link>
-                          </li>
-                        );
-                      })}
-                    </ol>
-                  </section>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    </section>
+                  </div>
+                );
+              })}
+
+              {lastLeg && lastLeg.alight.walkMinutes > 0 && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+                  <Footprints className="mt-0.5 size-4 shrink-0 text-[var(--accent)]" strokeWidth={1.9} />
+                  <div>
+                    <span className="font-bold text-[var(--text-primary)] tabular-nums">
+                      {toClock(lastLeg.arrivalSeconds)}
+                    </span>{" "}
+                    Dojście pieszo do celu ({lastLeg.alight.walkMinutes} min
+                    {lastLeg.alight.walkMeters > 0 ? ` · ${lastLeg.alight.walkMeters} m` : ""}) z{" "}
+                    <Link
+                      href={`/przystanek/${encodeURIComponent(lastLeg.alight.externalId)}`}
+                      onClick={onClose}
+                      className="font-semibold text-[var(--accent-text)] hover:underline"
+                    >
+                      {lastLeg.alight.name}
+                    </Link>{" "}
+                    →{" "}
+                    <span className="font-bold text-[var(--text-primary)] tabular-nums">
+                      {toClock(journey.totalArrivalSeconds)}
+                    </span>
+                  </div>
                 </div>
-              );
-            })}
+              )}
 
-            {lastLeg && lastLeg.alight.walkMinutes > 0 && (
-              <div className="rounded-2xl border border-[#dce6e0] bg-[#f3f7f5] px-4 py-3 text-xs font-medium text-[#3b4d46]">
-                <span className="mr-1.5 font-bold text-[#14211d] tabular-nums">
-                  {toClock(lastLeg.arrivalSeconds)}
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs">
+                <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <Clock className="size-3.5 text-[var(--accent)]" strokeWidth={2} />
+                  <span>Nie wiesz jaki bilet ZDiTM skasować?</span>
                 </span>
-                🚶 <strong>Dojście pieszo do celu</strong> (ok. {lastLeg.alight.walkMinutes} min
-                {lastLeg.alight.walkMeters > 0 ? ` · ${lastLeg.alight.walkMeters} m` : ""}) z przystanku{" "}
-                <Link
-                  href={`/przystanek/${encodeURIComponent(lastLeg.alight.externalId)}`}
-                  onClick={onClose}
-                  className="font-bold text-[#1f5c48] underline underline-offset-2"
+                <button
+                  type="button"
+                  onClick={() => setTicketOpen(true)}
+                  className="font-bold text-[var(--accent-text)] hover:underline"
                 >
-                  {lastLeg.alight.name}
-                </Link>{" "}
-                → <span className="font-bold text-[#14211d] tabular-nums">{toClock(journey.totalArrivalSeconds)}</span>
+                  Sprawdź bilet
+                </button>
               </div>
-            )}
-          </div>
+            </div>
 
-          {/* Panel 2 (Side panel na desktop/tablet, pełna zakładka na telefonie): Interaktywna mapa trasy i GPS */}
-          <div
-            className={`h-full flex-col bg-[#f9fbfa] p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-5 ${
-              activeTab === "map" ? "flex" : "hidden lg:flex"
-            }`}
-          >
-            <JourneyRouteMap
-              journey={journey}
-              originCoord={originCoord}
-              destCoord={destCoord}
-              originLabel={originLabel}
-              destinationLabel={destinationLabel}
-              onNavigate={onClose}
-              fillHeight
-            />
+            {/* Panel 2: Zachowana interaktywna mapa trasy i GPS */}
+            <div
+              className={`h-full flex-col bg-[var(--bg-app)] p-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-4 ${
+                activeTab === "map" ? "flex" : "hidden lg:flex"
+              }`}
+            >
+              <JourneyRouteMap
+                journey={journey}
+                originCoord={originCoord}
+                destCoord={destCoord}
+                originLabel={originLabel}
+                destinationLabel={destinationLabel}
+                onNavigate={onClose}
+                fillHeight
+              />
+            </div>
           </div>
         </div>
       </div>
-    </div>
+
+      {ticketOpen && <TicketAssistantModal legs={journey.legs} onClose={() => setTicketOpen(false)} />}
+    </>
   );
 }

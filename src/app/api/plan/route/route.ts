@@ -11,6 +11,7 @@ import {
   type PlanCursor,
   type PlannedJourney,
   type PlannerPoint,
+  type RouteFilters,
   type TimeType,
   type TravelStyle,
 } from "@/lib/zditm/raptor";
@@ -38,6 +39,7 @@ type Body = {
   direction?: "earlier" | "later";
   mode?: TravelStyle;
   showMore?: boolean;
+  filters?: RouteFilters;
   cursor?: CursorBody | null;
 };
 
@@ -76,6 +78,11 @@ export async function POST(request: NextRequest) {
     const travelStyle: TravelStyle =
       body.mode === "rush" || body.mode === "relaxed" ? body.mode : "optimal";
     const showMore = body.showMore === true;
+    const filters: RouteFilters = {
+      directOnly: body.filters?.directOnly === true,
+      tramsOnly: body.filters?.tramsOnly === true,
+      excludeFast: body.filters?.excludeFast === true,
+    };
 
     const clock = warsawClock();
     const parsedDate = body.date ? parseDateKey(body.date) : null;
@@ -165,6 +172,7 @@ export async function POST(request: NextRequest) {
         direction: cursor.kind.startsWith("before") ? ("earlier" as const) : ("later" as const),
         mode: travelStyle,
         showMore,
+        filters,
       };
 
       const MAX_PAST_LOOKBACK_SEC = 2 * 3600; // Maksymalnie 2 godz. w tył przy podglądzie „co już odjechało”
@@ -295,6 +303,7 @@ export async function POST(request: NextRequest) {
       vehiclesByTripId,
       allAlerts: alertsSnapshot?.alerts ?? [],
       linesMeta,
+      filters,
     };
 
     let result = await planRaptorJourneys({
@@ -441,6 +450,7 @@ export async function POST(request: NextRequest) {
           isBestArriveMatch: false,
           isEarliestArrival: idx === 0,
           isFastest: hasSpread && j.totalDurationMinutes === shortestDuration,
+          lowArriveMargin: false,
           arriveBeforeMinutes: undefined,
           arriveLateByMinutes: Math.max(1, Math.round((j.totalArrivalSeconds - afterSeconds) / 60)),
         }));
@@ -468,6 +478,7 @@ export async function POST(request: NextRequest) {
       direction,
       mode: travelStyle,
       showMore,
+      filters,
       isToday,
       nowRelativeToServiceDate: nowRelative,
       nowSeconds: clock.secondsSinceMidnight,

@@ -20,17 +20,20 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#29725a",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#0B0D10" },
+    { media: "(prefers-color-scheme: light)", color: "#0B0D10" },
+  ],
 };
 
 export const metadata: Metadata = {
   title: "Pasażer — komunikacja Szczecin",
   description:
-    "Błyskawiczny planer podróży, mapa pojazdów GPS na żywo, zatłoczenie, biletomaty i realne odjazdy ZDiTM Szczecin.",
+    "Superszybki planer podróży, mapa pojazdów GPS na żywo, radar przesiadek i realne odjazdy ZDiTM Szczecin.",
   applicationName: "Pasażer",
   appleWebApp: {
     capable: true,
-    statusBarStyle: "default",
+    statusBarStyle: "black-translucent",
     title: "Pasażer",
   },
   formatDetection: {
@@ -45,13 +48,23 @@ export const metadata: Metadata = {
   },
 };
 
+/**
+ * Synchroniczny skrypt inicjalizacji motywu uruchamiany przed pierwszym malowaniem (zero FOUC).
+ * Domyślny motyw to zawsze Dark Mode (`dark`), dopóki użytkownik jawnie nie przełączy na `light`.
+ */
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('pasazer-theme');var r=document.documentElement;if(t==='light'){r.classList.remove('dark');r.classList.add('light');}else{r.classList.remove('light');r.classList.add('dark');}}catch(e){document.documentElement.classList.add('dark');}})();`;
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="pl"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      suppressHydrationWarning
+      className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="flex min-h-full flex-col bg-[var(--bg-app)] text-[var(--text-primary)] pb-[calc(4.25rem+env(safe-area-inset-bottom))] md:pb-0">
         <NavigationTracker />
         {children}
         <MobileBottomNav />

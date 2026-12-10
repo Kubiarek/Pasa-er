@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
 
 import { escapeHtml, formatTransitMode } from "@/lib/format";
-import { addDirectionArrows, routeColorForMode } from "@/lib/map-arrows";
+import { classifyZditmLine, lineColorHex } from "@/lib/line-style";
+import { addDirectionArrows } from "@/lib/map-arrows";
 import type { LiveVehicleItem } from "./live-dashboard";
 
 type Stop = { id: string; name: string; latitude: number; longitude: number };
@@ -40,7 +41,6 @@ export function LiveMap({
   const [visibleStopsCount, setVisibleStopsCount] = useState<number | null>(null);
   const [zoomTooLowForStops, setZoomTooLowForStops] = useState(false);
 
-  // 1. Jednorazowe utworzenie mapy Leaflet
   useEffect(() => {
     let active = true;
     let rafId: number | null = null;
@@ -87,7 +87,6 @@ export function LiveMap({
     };
   }, []);
 
-  // 2. Jednorazowe pobranie listy przystanków dopiero wtedy, gdy użytkownik włączy warstwę "Przystanki"
   useEffect(() => {
     if (!showStops || stopsCacheRef.current) return;
     let active = true;
@@ -112,12 +111,9 @@ export function LiveMap({
     };
   }, [showStops]);
 
-  // 3. Pobieranie kształtu trasy tylko przy zmianie filtra linii (z krótkim debounce, bez przystanków!)
   useEffect(() => {
     const normalizedLine = line.trim();
-    if (!normalizedLine) {
-      return;
-    }
+    if (!normalizedLine) return;
 
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
@@ -139,7 +135,6 @@ export function LiveMap({
     };
   }, [line]);
 
-  // 6. Aktualizacja wyłącznie warstwy pojazdów po każdym odświeżeniu danych lub zmianie filtrów
   const normalizedLine = line.trim().toLowerCase();
   const filteredVehicles = useMemo(
     () =>
@@ -154,7 +149,6 @@ export function LiveMap({
     [normalizedLine, showBuses, showTrams, vehicles],
   );
 
-  // 4. Rysowanie kształtu trasy (z kolorem odpowiednim dla trybu i strzałkami kierunku!)
   useEffect(() => {
     if (!ready || !leafletRef.current || !routeLayerRef.current) return;
     const L = leafletRef.current;
@@ -162,7 +156,7 @@ export function LiveMap({
     if (!normalizedLine || !shape) return;
 
     const lineVehicle = filteredVehicles.find((v) => v.line.toLowerCase() === normalizedLine);
-    const color = routeColorForMode(lineVehicle?.mode ?? null);
+    const color = lineColorHex(shape.line, lineVehicle?.mode ?? null);
     const latLngs = shape.points.map(([longitude, latitude]) => [latitude, longitude] as [number, number]);
 
     L.polyline(latLngs, { color: "#ffffff", weight: 8, opacity: 0.85, lineCap: "round", lineJoin: "round" }).addTo(
@@ -174,7 +168,6 @@ export function LiveMap({
     addDirectionArrows(L, routeLayerRef.current, latLngs, color, { stepMeters: 600, maxArrows: 14 });
   }, [filteredVehicles, normalizedLine, ready, shape]);
 
-  // 5. Renderowanie widocznych przystanków (tylko w aktualnym oknie mapy i od zoom >= 14)
   const renderVisibleStops = useCallback(() => {
     if (!ready || !mapRef.current || !leafletRef.current || !stopLayerRef.current) return;
     const map = mapRef.current;
@@ -203,7 +196,7 @@ export function LiveMap({
       count += 1;
       L.circleMarker([stop.latitude, stop.longitude], {
         radius: 5,
-        color: "#164d3c",
+        color: "#059669",
         weight: 2,
         fillColor: "#ffffff",
         fillOpacity: 1,
@@ -233,8 +226,18 @@ export function LiveMap({
     layer.clearLayers();
 
     for (const vehicle of filteredVehicles) {
-      const delayed = (vehicle.delayMinutes ?? 0) > 0;
-      const tram = vehicle.mode === "TRAM";
+      const delay = vehicle.delayMinutes ?? 0;
+      const cat = classifyZditmLine(vehicle.line, vehicle.mode);
+      const cls = [
+        "vehicle-marker",
+        cat === "tram" ? "vehicle-marker--tram" : "",
+        cat === "fast" ? "vehicle-marker--fast" : "",
+        cat === "night" ? "vehicle-marker--night" : "",
+        delay >= 5 ? "vehicle-marker--severe-delay" : delay > 0 ? "vehicle-marker--delayed" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+
       const safeLine = escapeHtml(vehicle.line);
       const safeHeadsign = escapeHtml(vehicle.headsign ?? "brak kierunku");
       const safeMode = escapeHtml(formatTransitMode(vehicle.mode));
@@ -250,7 +253,7 @@ export function LiveMap({
       L.marker([vehicle.position.latitude, vehicle.position.longitude], {
         icon: L.divIcon({
           className: "",
-          html: `<span class="vehicle-marker ${tram ? "vehicle-marker--tram" : ""} ${delayed ? "vehicle-marker--delayed" : ""}">${safeLine}</span>`,
+          html: `<span class="${cls}">${safeLine}</span>`,
           iconSize: [32, 32],
           iconAnchor: [16, 16],
         }),
@@ -264,7 +267,7 @@ export function LiveMap({
     }
   }, [filteredVehicles, ready, router]);
 
-  let layerStatus = "Ładowanie mapy…";
+  let layerStatus = "Ładowanie mapy...";
   if (vehiclesError) {
     layerStatus = "Nie udało się pobrać bieżących pojazdów ZDiTM.";
   } else if (ready && vehicles) {
@@ -274,44 +277,70 @@ export function LiveMap({
         ? " · przybliż mapę, aby zobaczyć przystanki"
         : visibleStopsCount !== null
           ? ` · ${visibleStopsCount} przystanków w widoku`
-          : " · ładowanie przystanków…";
+          : " · ładowanie przystanków...";
     layerStatus = `${filteredVehicles.length} pojazdów${stopsHint}`;
   }
 
   return (
-    <div className="mt-10 overflow-hidden rounded-3xl border border-[#dce3de] bg-white shadow-[0_12px_35px_rgba(20,33,29,0.08)]">
-      <div className="flex flex-col gap-4 px-5 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="mt-5 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)]">
+      <div className="flex flex-col gap-3 px-4 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="font-semibold">Mapa komunikacji</p>
-            <p className="mt-1 text-xs text-[#65736c]">{layerStatus}</p>
+            <p className="text-sm font-bold text-[var(--text-primary)]">Mapa komunikacji</p>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)] tabular-nums">{layerStatus}</p>
           </div>
-          <p className="text-xs text-[#65736c]">
-            <span className="mr-1 inline-block size-2 rounded-full bg-[#29725a]" />
-            autobus{" "}
-            <span className="ml-3 mr-1 inline-block size-2 rounded-xs bg-[#2563eb]" />
-            tramwaj{" "}
-            <span className="ml-3 mr-1 inline-block size-2 rounded-full bg-[#c85c35]" />
-            opóźnione
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-1">
+              <span className="inline-block size-2 rounded-full bg-[#059669]" />
+              autobus
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="inline-block size-2 rounded-xs bg-[#2563EB]" />
+              tramwaj
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="inline-block size-2 rounded-full bg-[#DC2626]" />
+              pospieszna
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="inline-block size-2 rounded-full bg-[#D97706]" />
+              opóźnione
+            </span>
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-3 text-sm">
-          <label className="flex items-center gap-2">
-            <input checked={showBuses} onChange={(event) => setShowBuses(event.target.checked)} type="checkbox" />
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--text-primary)]">
+          <label className="flex items-center gap-1.5 font-medium">
+            <input
+              checked={showBuses}
+              onChange={(event) => setShowBuses(event.target.checked)}
+              type="checkbox"
+              className="accent-[var(--accent)]"
+            />
             Autobusy
           </label>
-          <label className="flex items-center gap-2">
-            <input checked={showTrams} onChange={(event) => setShowTrams(event.target.checked)} type="checkbox" />
+          <label className="flex items-center gap-1.5 font-medium">
+            <input
+              checked={showTrams}
+              onChange={(event) => setShowTrams(event.target.checked)}
+              type="checkbox"
+              className="accent-[var(--accent)]"
+            />
             Tramwaje
           </label>
-          <label className="flex items-center gap-2">
-            <input checked={showStops} onChange={(event) => setShowStops(event.target.checked)} type="checkbox" />
+          <label className="flex items-center gap-1.5 font-medium">
+            <input
+              checked={showStops}
+              onChange={(event) => setShowStops(event.target.checked)}
+              type="checkbox"
+              className="accent-[var(--accent)]"
+            />
             Przystanki
           </label>
-          <label className="flex items-center gap-2">
-            Linia{" "}
+          <label className="flex items-center gap-2 font-medium">
+            Linia
             <input
-              className="w-20 rounded-lg border border-[#cfd9d3] px-2 py-1.5 text-base outline-none focus:border-[#29725a] sm:text-sm"
+              className="w-20 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-base text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] sm:text-xs"
               onChange={(event) => {
                 setLine(event.target.value);
                 if (!event.target.value.trim()) setShape(null);
@@ -322,14 +351,16 @@ export function LiveMap({
           </label>
         </div>
       </div>
+
       {mapError ? (
-        <p className="border-t border-[#e8c7bb] bg-[#fff7f4] px-5 py-3 text-sm text-[#82371f]">
+        <p className="border-t border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2.5 text-xs text-[var(--danger-text)]">
           Nie udało się pobrać części tła mapy. Sprawdź połączenie z internetem i odśwież stronę.
         </p>
       ) : null}
+
       <div
         aria-label="Mapa bieżących pojazdów komunikacji miejskiej w Szczecinie"
-        className="h-[58vh] min-h-[340px] w-full md:h-[520px]"
+        className="h-[56vh] min-h-85 w-full md:h-130"
         ref={containerRef}
       />
     </div>

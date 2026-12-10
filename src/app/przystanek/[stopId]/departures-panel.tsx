@@ -3,11 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { AlertTriangle, ArrowDown, Star } from "lucide-react";
 
 import { StopPlatformsMap, type StopPlatformInfo } from "@/components/stop-platforms-map";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "@/components/vehicle-amenities";
 import { isFavoriteStop, subscribeFavoriteStops, toggleFavoriteStop } from "@/lib/favorites";
 import { currentWarsawSeconds, formatCountdownSeconds, formatTransitMode } from "@/lib/format";
+import { lineSoftBadgeClass, lineSolidBadgeClass } from "@/lib/line-style";
 
 type Departure = {
   platformId?: string;
@@ -137,12 +139,12 @@ export function DeparturesPanel({
 
   if (error) {
     return (
-      <p className="mt-8 rounded-2xl border border-[#e8c7bb] bg-[#fff7f4] p-5 text-sm text-[#82371f]">
+      <p className="mt-6 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger-text)]">
         Nie udało się pobrać odjazdów. Spróbuj odświeżyć stronę.
       </p>
     );
   }
-  if (!data) return <p className="mt-8 text-[#65736c]">Szukamy najbliższych odjazdów…</p>;
+  if (!data) return <p className="mt-6 text-sm text-[var(--text-secondary)]">Pobieranie najbliższych odjazdów...</p>;
 
   const fetchedTime = data.realtimeFetchedAt
     ? new Intl.DateTimeFormat("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(
@@ -154,77 +156,76 @@ export function DeparturesPanel({
   const effectiveScope = platformsCount > 1 ? scope : "single";
 
   return (
-    <section className="mt-5">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#dce3de] pb-5">
+    <section className="mt-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
         <div>
-          <p className="text-sm font-medium text-[#29725a]">
-            Najbliższe odjazdy (kolejne 24 h) ·{" "}
+          <p className="text-xs font-semibold text-[var(--accent-text)] tabular-nums">
+            Najbliższe odjazdy (24 h) ·{" "}
             {effectiveScope === "all" ? `wszystkie stanowiska (${platformsCount})` : `stan. ${stopId}`}
           </p>
-          <div className="mt-1 flex flex-wrap items-center gap-3">
-            <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{data.stop.name}</h1>
+          <div className="mt-1 flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+              {data.stop.name}
+            </h1>
             <button
               type="button"
               onClick={() => {
                 toggleFavoriteStop({ stopId, name: data.stop.name });
                 setPinned(isFavoriteStop(stopId));
               }}
-              className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 pinned
-                  ? "bg-[#29725a] text-white"
-                  : "border border-[#cfd9d3] bg-white text-[#29725a] hover:border-[#29725a] hover:bg-[#edf6f1]"
+                  ? "bg-[var(--accent)] text-white"
+                  : "border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
               }`}
             >
-              {pinned
-                ? "★ Przypięty"
-                : effectiveScope === "all"
-                  ? `☆ Przypnij stan. ${stopId}`
-                  : "☆ Przypnij do startu"}
+              <Star className={`size-3.5 ${pinned ? "fill-current" : ""}`} strokeWidth={1.9} />
+              <span>
+                {pinned
+                  ? "Przypięty"
+                  : effectiveScope === "all"
+                    ? `Przypnij stan. ${stopId}`
+                    : "Przypnij do tablicy"}
+              </span>
             </button>
           </div>
         </div>
-        <p className="text-xs text-[#65736c]">
+        <p className="text-xs text-[var(--text-secondary)] tabular-nums">
           {data.realtimeAvailable
-            ? `dane na żywo ZDiTM${fetchedTime ? ` · ${fetchedTime}` : ""}`
+            ? `GPS ZDiTM${fetchedTime ? ` · ${fetchedTime}` : ""}`
             : "rozkład ZDiTM · odświeżane co 15 s"}
         </p>
       </div>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-[1.25fr_0.9fr] lg:items-start">
+      <div className="mt-5 grid gap-5 lg:grid-cols-[1.25fr_0.9fr] lg:items-start">
         <div className="min-w-0">
-          {/* Filtr linii (wybór konkretnego stanowiska znajduje się w jednym miejscu: na mapie i liście stanowisk) */}
           {(availableLines.length > 1 || platformsCount > 1) && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#dce3de] bg-white p-3">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3">
               {availableLines.length > 1 ? (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="mr-1 text-xs font-semibold text-[#5b6b64]">Filtr linii:</span>
+                  <span className="mr-1 text-xs font-semibold text-[var(--text-secondary)]">Filtr linii:</span>
                   <button
                     type="button"
                     onClick={() => setSelectedLine(null)}
-                    className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
                       selectedLine === null
-                        ? "bg-[#14211d] text-white shadow-2xs"
-                        : "bg-[#f1f5f3] text-[#45564f] hover:bg-[#e3eee8]"
+                        ? "bg-[var(--text-primary)] text-[var(--bg-app)]"
+                        : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     Wszystkie
                   </button>
                   {availableLines.map((item) => {
                     const active = selectedLine === item.line;
-                    const isTram = item.mode === "TRAM";
                     return (
                       <button
                         key={item.line}
                         type="button"
                         onClick={() => setSelectedLine(active ? null : item.line)}
-                        className={`rounded-xl px-2.5 py-1.5 text-xs font-bold transition ${
+                        className={`rounded-lg px-2.5 py-1 text-xs font-bold tabular-nums transition ${
                           active
-                            ? isTram
-                              ? "bg-[#2563eb] text-white shadow-2xs"
-                              : "bg-[#1f7a5a] text-white shadow-2xs"
-                            : isTram
-                              ? "bg-[#e3ecf9] text-[#234a85] hover:bg-[#d2e2f7]"
-                              : "bg-[#e2f0e9] text-[#1f604a] hover:bg-[#cfe7db]"
+                            ? lineSolidBadgeClass(item.line, item.mode)
+                            : lineSoftBadgeClass(item.line, item.mode)
                         }`}
                       >
                         {item.line}
@@ -233,7 +234,7 @@ export function DeparturesPanel({
                   })}
                 </div>
               ) : (
-                <span className="text-xs font-medium text-[#5b6b64]">
+                <span className="text-xs font-medium text-[var(--text-secondary)] tabular-nums">
                   {effectiveScope === "all" ? `Wszystkie stanowiska (${platformsCount})` : `Stanowisko ${stopId}`}
                 </span>
               )}
@@ -241,29 +242,36 @@ export function DeparturesPanel({
               {platformsCount > 1 && (
                 <a
                   href="#stanowiska-mapa"
-                  className="inline-flex items-center gap-1 rounded-xl bg-[#edf6f1] px-2.5 py-1.5 text-xs font-bold text-[#1f5c48] transition hover:bg-[#dceee4] lg:hidden"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-text)] transition hover:opacity-90 lg:hidden"
                 >
                   <span>Stanowiska ({platformsCount})</span>
-                  <span aria-hidden="true">↓</span>
+                  <ArrowDown className="size-3.5" strokeWidth={2} />
                 </a>
               )}
             </div>
           )}
 
           {data.alerts && data.alerts.length > 0 && (
-            <div className="mb-3 space-y-2 rounded-2xl border border-[#ebc9b9] bg-[#fff5f0] p-4 text-xs text-[#7c321c]">
+            <div className="mb-3 space-y-2 rounded-2xl border border-[var(--warn-border)] bg-[var(--warn-soft)] p-3.5 text-xs text-[var(--warn-text)]">
               {data.alerts.map((alert) => (
-                <div key={alert.id}>
-                  <p className="font-bold">⚠️ {alert.effectLabel}: {alert.header}</p>
-                  {alert.description && <p className="mt-1 leading-5 text-[#5e3a2d]">{alert.description}</p>}
+                <div key={alert.id} className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={1.9} />
+                  <div>
+                    <p className="font-bold">
+                      {alert.effectLabel}: {alert.header}
+                    </p>
+                    {alert.description && (
+                      <p className="mt-1 leading-5 text-[var(--text-secondary)]">{alert.description}</p>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
           )}
 
-          <div className="divide-y divide-[#e4e9e6]">
+          <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)]">
             {data.departures.length === 0 ? (
-              <p className="py-8 text-sm text-[#65736c]">
+              <p className="px-4 py-8 text-sm text-[var(--text-secondary)]">
                 {selectedLine
                   ? `Brak odjazdów linii ${selectedLine} z tego stanowiska w najbliższych 24 godzinach.`
                   : "Brak odjazdów z tego stanowiska w najbliższych 24 godzinach."}
@@ -273,82 +281,92 @@ export function DeparturesPanel({
                 const countdown = !departure.cancelled
                   ? formatCountdownSeconds(departure.effectiveSeconds, nowSec, true)
                   : null;
+                const delay = departure.delayMinutes;
+                const statusColor = departure.cancelled
+                  ? "text-[var(--danger-text)] font-semibold"
+                  : delay !== null && delay >= 4
+                    ? "text-[var(--danger-text)] font-medium"
+                    : delay !== null && delay > 0
+                      ? "text-[var(--warn-text)] font-medium"
+                      : delay !== null && delay <= 0
+                        ? "text-[var(--accent-text)]"
+                        : "text-[var(--text-secondary)]";
+
                 return (
                   <article
-                    className="grid grid-cols-[auto_auto_1fr] items-center gap-4 py-4 sm:py-5"
+                    className="grid grid-cols-[auto_auto_1fr] items-center gap-3.5 px-4 py-3.5"
                     key={`${departure.tripId}-${departure.scheduledTime}-${index}`}
                   >
-                    <div className="min-w-[70px] text-lg font-semibold tabular-nums">
-                      <div className="flex items-center gap-1.5">
-                        <time className={departure.cancelled ? "text-[#9c4630] line-through" : ""}>
-                          {departure.actualTime ?? departure.scheduledTime}
-                        </time>
-                      </div>
+                    <div className="min-w-16 text-base font-bold tabular-nums">
+                      <time className={departure.cancelled ? "text-[var(--danger-text)] line-through" : "text-[var(--text-primary)]"}>
+                        {departure.actualTime ?? departure.scheduledTime}
+                      </time>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1">
                         {countdown && (
                           <span
-                            className={`inline-block rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
-                              countdown === "teraz" ? "bg-[#29725a] text-white" : "bg-[#e7f3ed] text-[#1f604a]"
+                            className={`inline-block rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                              countdown === "teraz"
+                                ? "bg-[var(--accent)] text-white"
+                                : "bg-[var(--accent-soft)] text-[var(--accent-text)]"
                             }`}
                           >
                             {countdown}
                           </span>
                         )}
                         {departure.isNextDay && (
-                          <span className="inline-block rounded-md bg-[#eef2f0] px-1.5 py-0.5 text-[10px] font-semibold text-[#56665f]">
+                          <span className="inline-block rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
                             jutro
                           </span>
                         )}
                       </div>
                       {departure.actualTime && departure.actualTime !== departure.scheduledTime ? (
-                        <p className="mt-0.5 text-xs font-medium text-[#65736c]">plan {departure.scheduledTime}</p>
+                        <p className="mt-0.5 text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                          plan {departure.scheduledTime}
+                        </p>
                       ) : null}
                     </div>
+
                     <Link
                       href={`/linia/${encodeURIComponent(departure.line)}`}
                       title={`Zobacz trasę linii ${departure.line}`}
-                      className={`flex h-10 min-w-10 items-center justify-center rounded-xl px-2 text-sm font-bold transition ${
-                        departure.mode === "TRAM"
-                          ? "bg-[#e3ecf9] text-[#234a85] hover:bg-[#d2e2f7]"
-                          : "bg-[#e2f0e9] text-[#1f604a] hover:bg-[#cfe7db]"
-                      }`}
+                      className={`flex h-9 min-w-10 items-center justify-center rounded-xl px-2 text-sm font-bold tabular-nums transition ${lineSolidBadgeClass(
+                        departure.line,
+                        departure.mode,
+                      )}`}
                     >
                       {departure.line}
                     </Link>
+
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         {departure.vehicleInfo?.id ? (
                           <Link
                             href={`/pojazd/${departure.vehicleInfo.id}`}
                             title={`Śledź ten pojazd linii ${departure.line} na żywo`}
-                            className="truncate font-semibold text-[#14211d] transition hover:text-[#29725a] hover:underline"
+                            className="truncate text-sm font-semibold text-[var(--text-primary)] transition hover:text-[var(--accent-text)] hover:underline"
                           >
                             {departure.headsign ?? "Kierunek w trakcie aktualizacji"}
                           </Link>
                         ) : (
-                          <h2 className="truncate font-semibold">{departure.headsign ?? "Kierunek w trakcie aktualizacji"}</h2>
+                          <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                            {departure.headsign ?? "Kierunek w trakcie aktualizacji"}
+                          </h2>
                         )}
                         {effectiveScope === "all" && departure.platformId && (
                           <button
                             type="button"
                             onClick={() => switchToPlatform(departure.platformId!)}
                             title={`Pokaż odjazdy tylko ze stanowiska ${departure.platformId}`}
-                            className="shrink-0 rounded-md bg-[#eef3f0] px-1.5 py-0.5 text-[11px] font-semibold text-[#2d5646] transition hover:bg-[#dceee4]"
+                            className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums transition hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
                           >
                             stan. {departure.platformId}
                           </button>
                         )}
                       </div>
-                      <p
-                        className={`mt-1 text-sm ${
-                          departure.cancelled || (departure.delayMinutes !== null && departure.delayMinutes > 0)
-                            ? "font-medium text-[#9c4630]"
-                            : "text-[#65736c]"
-                        }`}
-                      >
+                      <p className={`mt-0.5 text-xs ${statusColor}`}>
                         {formatTransitMode(departure.mode)} · {statusLabel(departure)}
                       </p>
-                      <VehicleAmenities info={departure.vehicleInfo} />
+                      <VehicleAmenities info={departure.vehicleInfo} compact />
                     </div>
                   </article>
                 );
@@ -357,7 +375,6 @@ export function DeparturesPanel({
           </div>
         </div>
 
-        {/* Prawa kolumna (sticky na desktop/tablet): mini-mapa wszystkich stanowisk tego przystanku */}
         {data.platforms && data.platforms.length > 0 && (
           <aside id="stanowiska-mapa" className="scroll-mt-24 lg:sticky lg:top-20">
             <StopPlatformsMap

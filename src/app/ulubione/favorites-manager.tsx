@@ -2,9 +2,21 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { ArrowLeft, ChevronRight, Plus, Search, Star, Trash2, X } from "lucide-react";
 
 import { FavoriteStopsBoard } from "@/components/favorite-stops-board";
-import { readFavoriteStops, subscribeFavoriteStops, toggleFavoriteStop, type FavoriteStopItem } from "@/lib/favorites";
+import { AddPinnedPlaceModal, PinnedIcon } from "@/components/pinned-places-bar";
+import {
+  readFavoriteStops,
+  readPinnedPlaces,
+  removePinnedPlace,
+  subscribeFavoriteStops,
+  subscribePinnedPlaces,
+  toggleFavoriteStop,
+  type FavoriteStopItem,
+  type PinnedPlaceItem,
+} from "@/lib/favorites";
+import { lineSoftBadgeClass } from "@/lib/line-style";
 
 type SearchStopResult = {
   type: "line" | "stop";
@@ -33,13 +45,20 @@ export function FavoritesManager() {
   const [platforms, setPlatforms] = useState<PlatformItem[]>([]);
   const [loadingPlatforms, setLoadingPlatforms] = useState(false);
   const [favorites, setFavorites] = useState<FavoriteStopItem[]>([]);
+  const [pinnedPlaces, setPinnedPlaces] = useState<PinnedPlaceItem[]>([]);
+  const [addPlaceOpen, setAddPlaceOpen] = useState(false);
 
   useEffect(() => {
-    const t = window.setTimeout(() => setFavorites(readFavoriteStops()), 0);
-    const unsub = subscribeFavoriteStops(() => setFavorites(readFavoriteStops()));
+    const t = window.setTimeout(() => {
+      setFavorites(readFavoriteStops());
+      setPinnedPlaces(readPinnedPlaces());
+    }, 0);
+    const unsubStops = subscribeFavoriteStops(() => setFavorites(readFavoriteStops()));
+    const unsubPlaces = subscribePinnedPlaces(() => setPinnedPlaces(readPinnedPlaces()));
     return () => {
       window.clearTimeout(t);
-      unsub();
+      unsubStops();
+      unsubPlaces();
     };
   }, []);
 
@@ -91,16 +110,67 @@ export function FavoritesManager() {
   const pinnedIds = new Set(favorites.map((f) => f.stopId));
 
   return (
-    <div className="space-y-6">
-      {/* Sekcja dodawania przystanku do ulubionych */}
-      <section className="rounded-3xl border border-[#dce3de] bg-white p-4 shadow-[0_12px_36px_rgba(20,33,29,0.05)] sm:p-5">
-        <label htmlFor="favorites-stop-search" className="block text-xs font-bold uppercase tracking-wider text-[#5b6b64]">
-          Dodaj przystanek do ulubionych
+    <div className="space-y-5">
+      {/* Sekcja 1: Przypięte miejsca (1-klik do celu na ekranie głównym) */}
+      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-[var(--text-primary)]">Przypięte miejsca (1 klik do celu)</h2>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              Dowolny adres, punkt na mapie lub przystanek — wyświetlane na pasku startowym.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAddPlaceOpen(true)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--accent-hover)]"
+          >
+            <Plus className="size-3.5" strokeWidth={2.2} />
+            <span>Dodaj</span>
+          </button>
+        </div>
+
+        {pinnedPlaces.length === 0 ? (
+          <p className="mt-3 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-3 text-xs text-[var(--text-secondary)]">
+            Brak przypiętych miejsc. Dodaj np. Dom, Szkołę lub Pracę, aby uruchamiać trasę jednym kliknięciem.
+          </p>
+        ) : (
+          <ul className="mt-3 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+            {pinnedPlaces.map((item) => (
+              <li key={item.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                    <PinnedIcon icon={item.icon} className="size-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-[var(--text-primary)]">{item.name}</p>
+                    <p className="truncate text-xs text-[var(--text-secondary)]">{item.place.label}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removePinnedPlace(item.id)}
+                  aria-label={`Usuń ${item.name}`}
+                  className="flex size-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)]"
+                >
+                  <Trash2 className="size-4" strokeWidth={1.8} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Sekcja 2: Dodawanie przystanku do tablicy na żywo */}
+      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
+        <label
+          htmlFor="favorites-stop-search"
+          className="block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]"
+        >
+          Dodaj przystanek do tablicy na żywo
         </label>
-        <div className="mt-2 flex items-center rounded-2xl border border-[#cfd9d3] bg-[#fafcfb] px-3.5 py-2.5 transition focus-within:border-[#29725a] focus-within:bg-white focus-within:ring-4 focus-within:ring-[#29725a]/10">
-          <span className="mr-2.5 text-[#29725a]" aria-hidden="true">
-            ⌕
-          </span>
+        <div className="mt-2 flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5 transition focus-within:border-[var(--accent-border)]">
+          <Search className="mr-2.5 size-4 shrink-0 text-[var(--text-muted)]" strokeWidth={1.9} />
           <input
             id="favorites-stop-search"
             type="text"
@@ -117,9 +187,9 @@ export function FavoritesManager() {
                 setPlatforms([]);
               }
             }}
-            placeholder="Wpisz nazwę przystanku lub numer słupka (np. Plac Rodła, 80211)…"
+            placeholder="Nazwa przystanku lub numer słupka (np. Plac Rodła, 80211)..."
             autoComplete="off"
-            className="min-w-0 flex-1 bg-transparent text-base text-[#14211d] outline-none placeholder:text-[#7e8c85] sm:text-sm"
+            className="min-w-0 flex-1 bg-transparent text-base text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] sm:text-sm"
           />
           {query && (
             <button
@@ -131,57 +201,58 @@ export function FavoritesManager() {
                 setPlatforms([]);
               }}
               aria-label="Wyczyść"
-              className="ml-2 rounded-lg px-2 py-1 text-xs font-semibold text-[#6e7d76] hover:bg-[#eef2ef] hover:text-[#14211d]"
+              className="ml-2 flex size-6 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
-              ✕
+              <X className="size-3.5" strokeWidth={2} />
             </button>
           )}
         </div>
 
-        {/* Lista wyników wyszukiwania przystanków */}
         {!selectedStop && trimmed.length >= 2 && (
-          <div className="mt-3 overflow-hidden rounded-2xl border border-[#e3eae6] bg-[#fbfcfb]">
+          <div className="mt-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
             {searching && results.length === 0 ? (
-              <p className="px-4 py-3 text-xs text-[#65736c]">Szukam przystanków…</p>
+              <p className="px-3.5 py-3 text-xs text-[var(--text-secondary)]">Szukam przystanków...</p>
             ) : results.length === 0 ? (
-              <p className="px-4 py-3 text-xs text-[#65736c]">Brak przystanków pasujących do „{trimmed}”.</p>
+              <p className="px-3.5 py-3 text-xs text-[var(--text-secondary)]">Brak przystanków pasujących do „{trimmed}”.</p>
             ) : (
-              <ul className="divide-y divide-[#eaf0ec]">
+              <ul className="divide-y divide-[var(--border-subtle)]">
                 {results.map((item) => {
                   const stopId = extractStopIdFromHref(item.href);
                   if (!stopId) return null;
                   const isSinglePole = !item.href.includes("scope=all");
                   const isPinned = pinnedIds.has(stopId);
                   return (
-                    <li key={item.href} className="flex items-center justify-between gap-3 px-4 py-3">
+                    <li key={item.href} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                       <button
                         type="button"
                         onClick={() => void openStopPlatforms(item.label, stopId)}
                         className="min-w-0 flex-1 text-left"
                       >
-                        <p className="truncate text-sm font-bold text-[#14211d]">{item.label}</p>
-                        {item.detail && <p className="mt-0.5 truncate text-xs text-[#607069]">{item.detail}</p>}
+                        <p className="truncate text-sm font-semibold text-[var(--text-primary)]">{item.label}</p>
+                        {item.detail && <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">{item.detail}</p>}
                       </button>
 
                       {isSinglePole ? (
                         <button
                           type="button"
                           onClick={() => toggleFavoriteStop({ stopId, name: item.label })}
-                          className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                             isPinned
-                              ? "bg-[#29725a] text-white"
-                              : "border border-[#cfd9d3] bg-white text-[#1f5c48] hover:border-[#29725a] hover:bg-[#edf6f1]"
+                              ? "bg-[var(--accent)] text-white"
+                              : "border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
                           }`}
                         >
-                          {isPinned ? "★ Przypięty" : "☆ Przypnij"}
+                          <Star className={`size-3.5 ${isPinned ? "fill-current" : ""}`} strokeWidth={1.9} />
+                          <span>{isPinned ? "Przypięty" : "Przypnij"}</span>
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={() => void openStopPlatforms(item.label, stopId)}
-                          className="shrink-0 rounded-xl bg-[#edf6f1] px-3 py-1.5 text-xs font-bold text-[#1f5c48] transition hover:bg-[#dceee4]"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-text)] transition hover:opacity-90"
                         >
-                          Wybierz słupek →
+                          <span>Wybierz słupek</span>
+                          <ChevronRight className="size-3.5" strokeWidth={2} />
                         </button>
                       )}
                     </li>
@@ -192,13 +263,12 @@ export function FavoritesManager() {
           </div>
         )}
 
-        {/* Lista stanowisk (słupków) wybranego zespołu przystankowego */}
         {selectedStop && (
-          <div className="mt-3 rounded-2xl border border-[#cde0d6] bg-[#f7fbf9] p-3.5">
+          <div className="mt-3 rounded-xl border border-[var(--accent-border)] bg-[var(--bg-elevated)] p-3">
             <div className="flex items-center justify-between gap-2 pb-2.5">
               <div>
-                <p className="text-sm font-bold text-[#14211d]">{selectedStop.name}</p>
-                <p className="text-xs text-[#55665e]">Wybierz konkretny słupek (kierunek), który chcesz przypiąć:</p>
+                <p className="text-sm font-bold text-[var(--text-primary)]">{selectedStop.name}</p>
+                <p className="text-xs text-[var(--text-secondary)]">Wybierz konkretny słupek (kierunek), który chcesz przypiąć:</p>
               </div>
               <button
                 type="button"
@@ -206,48 +276,50 @@ export function FavoritesManager() {
                   setSelectedStop(null);
                   setPlatforms([]);
                 }}
-                className="rounded-xl border border-[#d6e0da] bg-white px-2.5 py-1 text-xs font-semibold text-[#495a53] hover:border-[#29725a]"
+                className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
-                ← Wróć
+                <ArrowLeft className="size-3.5" strokeWidth={2} />
+                <span>Wróć</span>
               </button>
             </div>
 
             {loadingPlatforms ? (
-              <p className="py-3 text-xs text-[#65736c]">Pobieram stanowiska i linie…</p>
+              <p className="py-3 text-xs text-[var(--text-secondary)]">Pobieram stanowiska i linie...</p>
             ) : platforms.length === 0 ? (
-              <p className="py-3 text-xs text-[#65736c]">Nie udało się pobrać listy stanowisk.</p>
+              <p className="py-3 text-xs text-[var(--text-secondary)]">Nie udało się pobrać listy stanowisk.</p>
             ) : (
-              <ul className="divide-y divide-[#e2ece7] overflow-hidden rounded-xl border border-[#dce7e1] bg-white">
+              <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]">
                 {platforms.map((p) => {
                   const isPinned = pinnedIds.has(p.externalId);
                   return (
-                    <li key={p.externalId} className="flex items-center justify-between gap-3 px-3.5 py-3">
+                    <li key={p.externalId} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Link
                             href={`/przystanek/${encodeURIComponent(p.externalId)}`}
-                            className="text-xs font-bold text-[#14211d] hover:text-[#29725a] hover:underline"
+                            className="text-xs font-bold text-[var(--text-primary)] tabular-nums hover:text-[var(--accent-text)] hover:underline"
                           >
                             stan. {p.externalId}
                           </Link>
                           {p.lines.slice(0, 7).map((item) => (
                             <span
                               key={item.line}
-                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                                item.mode === "TRAM"
-                                  ? "bg-[#e3ecf9] text-[#234a85]"
-                                  : "bg-[#e2f0e9] text-[#1f604a]"
-                              }`}
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${lineSoftBadgeClass(
+                                item.line,
+                                item.mode,
+                              )}`}
                             >
                               {item.line}
                             </span>
                           ))}
                           {p.lines.length > 7 && (
-                            <span className="text-[10px] font-semibold text-[#6e7d76]">+{p.lines.length - 7}</span>
+                            <span className="text-[10px] font-semibold text-[var(--text-muted)] tabular-nums">
+                              +{p.lines.length - 7}
+                            </span>
                           )}
                         </div>
                         {p.headsigns.length > 0 && (
-                          <p className="mt-1 truncate text-[11px] text-[#5e6e67]">
+                          <p className="mt-1 truncate text-[11px] text-[var(--text-secondary)]">
                             Kierunki: {p.headsigns.join(", ")}
                           </p>
                         )}
@@ -256,13 +328,14 @@ export function FavoritesManager() {
                       <button
                         type="button"
                         onClick={() => toggleFavoriteStop({ stopId: p.externalId, name: p.name })}
-                        className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                           isPinned
-                            ? "bg-[#29725a] text-white"
-                            : "border border-[#cfd9d3] bg-white text-[#1f5c48] hover:border-[#29725a] hover:bg-[#edf6f1]"
+                            ? "bg-[var(--accent)] text-white"
+                            : "border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
                         }`}
                       >
-                        {isPinned ? "★ Przypięty" : "☆ Przypnij"}
+                        <Star className={`size-3.5 ${isPinned ? "fill-current" : ""}`} strokeWidth={1.9} />
+                        <span>{isPinned ? "Przypięty" : "Przypnij"}</span>
                       </button>
                     </li>
                   );
@@ -273,8 +346,10 @@ export function FavoritesManager() {
         )}
       </section>
 
-      {/* Żywa tablica przypiętych przystanków */}
+      {/* Sekcja 3: Żywa tablica przypiętych przystanków */}
       <FavoriteStopsBoard showManageLink={false} />
+
+      {addPlaceOpen && <AddPinnedPlaceModal onClose={() => setAddPlaceOpen(false)} />}
     </div>
   );
 }

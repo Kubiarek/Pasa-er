@@ -2,9 +2,39 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowRight,
+  ArrowRightLeft,
+  ArrowUp,
+  ArrowUpDown,
+  BookmarkPlus,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Compass,
+  Footprints,
+  Link2,
+  Loader2,
+  LocateFixed,
+  MapPin,
+  PhoneCall,
+  RefreshCw,
+  ShieldAlert,
+  SlidersHorizontal,
+  Star,
+  TramFront,
+  Users,
+  X,
+  Zap,
+} from "lucide-react";
 
 import { DateTimePicker, type TimeType } from "@/components/date-time-picker";
 import { JourneyDetailsModal } from "@/components/journey-details-modal";
+import { MapPointPickerModal } from "@/components/map-point-picker-modal";
+import { AddPinnedPlaceModal, PinnedPlacesBar } from "@/components/pinned-places-bar";
 import { updatePlannerTrail } from "@/components/smart-back";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "@/components/vehicle-amenities";
 import {
@@ -14,11 +44,19 @@ import {
   recordRecentPlace,
   subscribeFavoriteStops,
   type FavoriteStopItem,
+  type PinnedPlaceItem,
   type RecentPlaceItem,
 } from "@/lib/favorites";
 import { currentWarsawSeconds, formatDepartureRelative, type RelativeDepartureBadge } from "@/lib/format";
+import { lineColorHex, lineSoftBadgeClass, lineSolidBadgeClass } from "@/lib/line-style";
 
 type TravelStyle = "optimal" | "rush" | "relaxed";
+
+type RouteFilters = {
+  directOnly: boolean;
+  tramsOnly: boolean;
+  excludeFast: boolean;
+};
 
 type Place = {
   label: string;
@@ -33,8 +71,11 @@ type Place = {
 type StopGroupSuggestion = {
   type: "stop-group";
   label: string;
+  subtitle?: string;
   stopName: string;
   stopCount: number;
+  latitude?: number;
+  longitude?: number;
 };
 
 type StopPoint = {
@@ -79,7 +120,10 @@ type Leg = {
   realtimeApplied: boolean;
   transferWalkMinutes?: number;
   transferWalkMeters?: number;
+  transferWalkDirection?: string;
   transferWaitMinutes?: number;
+  scheduledTransferWaitMinutes?: number;
+  transferRisk?: "ok" | "tight" | "threatened";
   tightTransfer?: boolean;
   onDemand?: OnDemandLegInfo;
   vehicleInfo?: VehicleInfoBadgeData;
@@ -108,11 +152,26 @@ type Journey = {
   isBestArriveMatch?: boolean;
   isDirect: boolean;
   hasTightTransfer: boolean;
+  hasTransferRisk?: boolean;
+  lowArriveMargin?: boolean;
   earlierByMinutes?: number;
   arriveBeforeMinutes?: number;
   arriveLateByMinutes?: number;
   bunchingNote?: string;
   alerts: JourneyAlert[];
+};
+
+type PlanBAlternative = {
+  journeyKey: string;
+  departureTime: string;
+  arrivalTime: string;
+  durationMinutes: number;
+  lines: { line: string; mode: string; onDemand: boolean }[];
+  boardStopName: string;
+  boardStopId: string;
+  direction: string | null;
+  delayMinutes: number | null;
+  transfers: number;
 };
 
 type WalkingOption = {
@@ -137,6 +196,7 @@ type PlanResponse = {
   direction: "earlier" | "later";
   mode: TravelStyle;
   showMore: boolean;
+  filters?: RouteFilters;
   realtimeAvailable: boolean;
   realtimeFetchedAt: string | null;
   skippedCancelledCount: number;
@@ -147,6 +207,12 @@ type PlanResponse = {
 type HistoryItem = {
   origin: Place;
   destination: Place;
+};
+
+const DEFAULT_FILTERS: RouteFilters = {
+  directOnly: false,
+  tramsOnly: false,
+  excludeFast: false,
 };
 
 const toDate = (offsetDays = 0) => {
@@ -200,8 +266,22 @@ function formatJourneyRelative(
   return formatDepartureRelative(diff);
 }
 
+function computeLeaveInMinutes(journey: Journey, todayKey: string, nowSec: number | null): number | null {
+  if (!todayKey || nowSec === null) return null;
+  const todayMs = Date.parse(`${todayKey}T00:00:00.000Z`);
+  const depDateMs = Date.parse(`${journey.departureDate}T00:00:00.000Z`);
+  if (Number.isNaN(todayMs) || Number.isNaN(depDateMs)) return null;
+  const dayOffset = Math.round((depDateMs - todayMs) / 86_400_000);
+  if (dayOffset < 0 || dayOffset > 1) return null;
+  const depClockSec = ((Math.round(journey.totalDepartureSeconds) % 86_400) + 86_400) % 86_400;
+  const diffSec = depClockSec + dayOffset * 86_400 - nowSec;
+  if (diffSec < -30 || diffSec > 90 * 60) return null;
+  return Math.max(0, Math.round(diffSec / 60));
+}
+
 function formatDelayBadge(delayMinutes: number | null) {
   if (delayMinutes === null) return null;
+  if (delayMinutes >= 4) return { text: `+${delayMinutes} min`, tone: "severe" as const };
   if (delayMinutes > 0) return { text: `+${delayMinutes} min`, tone: "delayed" as const };
   if (delayMinutes < 0) return { text: `${Math.abs(delayMinutes)} min przed czasem`, tone: "early" as const };
   return { text: "na czas", tone: "ontime" as const };
@@ -209,19 +289,23 @@ function formatDelayBadge(delayMinutes: number | null) {
 
 function PlaceField({
   id,
-  label,
+  roleKind,
   placeholder,
   value,
   onChange,
+  onPinPlace,
+  onOpenMapPicker,
   favoriteStops,
   recentPlaces,
   onClearRecent,
 }: {
   id: string;
-  label: string;
+  roleKind: "origin" | "destination";
   placeholder: string;
   value: Place | null;
   onChange: (place: Place | null) => void;
+  onPinPlace: (place: Place) => void;
+  onOpenMapPicker?: () => void;
   favoriteStops: FavoriteStopItem[];
   recentPlaces: RecentPlaceItem[];
   onClearRecent: () => void;
@@ -250,6 +334,7 @@ function PlaceField({
 
   useEffect(() => {
     if (!coordKey || !value || typeof value.latitude !== "number" || typeof value.longitude !== "number") return;
+    if (value.kind === "stop") return;
     const controller = new AbortController();
     fetch(`/api/zditm/nearest-stop?lat=${value.latitude}&lon=${value.longitude}`, {
       signal: controller.signal,
@@ -268,7 +353,7 @@ function PlaceField({
     return () => controller.abort();
   }, [coordKey, value]);
 
-  const nearestForCurrent = coordKey && nearestCache?.key === coordKey ? nearestCache : null;
+  const nearestForCurrent = coordKey && value?.kind !== "stop" && nearestCache?.key === coordKey ? nearestCache : null;
 
   useEffect(() => {
     const onPointerDown = (event: MouseEvent) => {
@@ -280,6 +365,7 @@ function PlaceField({
     return () => document.removeEventListener("mousedown", onPointerDown);
   }, []);
 
+  // Natychmiastowe lokalne przystanki ZDiTM (120 ms)
   useEffect(() => {
     if (trimmed.length < 2) return;
     const controller = new AbortController();
@@ -290,13 +376,15 @@ function PlaceField({
         });
         if (response.ok) {
           const payload = (await response.json()) as { results: StopGroupSuggestion[] };
-          setStopSuggestions(payload.results ?? []);
-          setActiveIndex(0);
+          if (!controller.signal.aborted) {
+            setStopSuggestions(payload.results ?? []);
+            setActiveIndex(0);
+          }
         }
       } catch {
         // Ignoruj przerwane żądania
       }
-    }, 150);
+    }, 120);
 
     return () => {
       controller.abort();
@@ -304,8 +392,44 @@ function PlaceField({
     };
   }, [trimmed]);
 
-  // Gdy pole jest puste (< 2 znaki), pokazujemy przypięte przystanki i 5 ostatnio używanych miejsc!
-  const isQuickMode = trimmed.length < 2 && addressSuggestions.length === 0;
+  // Zdebouncowany geokoder Photon dla całej aglomeracji ZDiTM (280 ms + AbortController!)
+  useEffect(() => {
+    if (trimmed.length < 2) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setSearchingAddress(true);
+      try {
+        const response = await fetch(`/api/plan/geocode?q=${encodeURIComponent(trimmed)}`, {
+          signal: controller.signal,
+        });
+        if (response.ok && !controller.signal.aborted) {
+          const payload = (await response.json()) as {
+            results?: { label: string; subtitle: string; latitude: number; longitude: number }[];
+          };
+          setAddressSuggestions(
+            (payload.results ?? []).map((item) => ({
+              label: item.label,
+              subtitle: item.subtitle,
+              latitude: item.latitude,
+              longitude: item.longitude,
+              kind: "place" as const,
+            })),
+          );
+        }
+      } catch {
+        // Ignoruj przerwane żądania
+      } finally {
+        if (!controller.signal.aborted) setSearchingAddress(false);
+      }
+    }, 280);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [trimmed]);
+
+  const isQuickMode = trimmed.length < 2;
 
   const uniquePinned = Array.from(
     new Map(favoriteStops.map((fav) => [fav.name.trim().toLowerCase(), fav])).values(),
@@ -313,102 +437,94 @@ function PlaceField({
   const pinnedKeys = new Set(uniquePinned.map((fav) => fav.name.trim().toLowerCase()));
   const filteredRecent = recentPlaces.filter((item) => !pinnedKeys.has(item.label.trim().toLowerCase()));
 
-  const quickItems: { key: string; label: string; subtitle?: string; tag: string; isPinned: boolean; onPick: () => void }[] =
-    isQuickMode
-      ? [
-          ...uniquePinned.map((fav) => ({
+  type DropdownItem = {
+    key: string;
+    kind: "stop" | "place" | "favorite" | "recent";
+    label: string;
+    subtitle: string;
+    placeObj: Place;
+    onPick: () => void;
+  };
+
+  const quickItems: DropdownItem[] = isQuickMode
+    ? [
+        ...uniquePinned.map((fav) => {
+          const placeObj: Place = { label: fav.name, stopName: fav.name, kind: "stop" };
+          return {
             key: `fav:${fav.stopId}`,
+            kind: "favorite" as const,
             label: fav.name,
-            tag: "★ Przypięty",
-            isPinned: true,
+            subtitle: `Przypięty przystanek · stan. ${fav.stopId}`,
+            placeObj,
             onPick: () => {
-              onChange({ label: fav.name, stopName: fav.name, kind: "stop" });
+              onChange(placeObj);
               setQuery("");
               setOpen(false);
             },
-          })),
-          ...filteredRecent.map((item, idx) => ({
-            key: `recent:${item.label}:${idx}`,
+          };
+        }),
+        ...filteredRecent.map((item, idx) => ({
+          key: `recent:${item.label}:${idx}`,
+          kind: "recent" as const,
+          label: item.label,
+          subtitle: item.subtitle ?? "Ostatnio wybierane",
+          placeObj: item,
+          onPick: () => {
+            onChange(item);
+            setQuery("");
+            setOpen(false);
+          },
+        })),
+      ]
+    : [];
+
+  // Zunifikowana dwuliniowa lista: przystanki ZDiTM + adresy aglomeracji Photon (z rozróżnieniem miast/dzielnic!)
+  const searchItems: DropdownItem[] = !isQuickMode
+    ? [
+        ...stopSuggestions.map((item) => {
+          const placeObj: Place = {
             label: item.label,
             subtitle: item.subtitle,
-            tag: "🕒 Ostatnie",
-            isPinned: false,
-            onPick: () => {
-              onChange(item);
-              setQuery("");
-              setOpen(false);
-            },
-          })),
-        ]
-      : [];
-
-  const searchItems: { key: string; label: string; subtitle?: string; tag: string; isPinned: boolean; onPick: () => void }[] =
-    !isQuickMode
-      ? [
-          ...stopSuggestions.map((item) => ({
+            stopName: item.stopName,
+            latitude: item.latitude,
+            longitude: item.longitude,
+            kind: "stop",
+          };
+          return {
             key: `stop:${item.stopName}`,
+            kind: "stop" as const,
             label: item.label,
-            tag: "Przystanek",
-            isPinned: false,
+            subtitle: item.subtitle ?? "Szczecin · przystanek ZDiTM",
+            placeObj,
             onPick: () => {
-              onChange({ label: item.label, stopName: item.stopName, kind: "stop" });
+              onChange(placeObj);
               setQuery("");
               setStopSuggestions([]);
               setAddressSuggestions([]);
               setStatusMessage("");
               setOpen(false);
             },
-          })),
-          ...addressSuggestions.map((place, index) => ({
-            key: `addr:${place.label}:${index}`,
-            label: place.label,
-            subtitle: place.subtitle,
-            tag: "Adres",
-            isPinned: false,
-            onPick: () => {
-              onChange(place);
-              setQuery("");
-              setStopSuggestions([]);
-              setAddressSuggestions([]);
-              setStatusMessage("");
-              setOpen(false);
-            },
-          })),
-        ]
-      : [];
+          };
+        }),
+        ...addressSuggestions.map((place, index) => ({
+          key: `addr:${place.label}:${place.subtitle}:${index}`,
+          kind: "place" as const,
+          label: place.label,
+          subtitle: place.subtitle ?? "Aglomeracja Szczecin",
+          placeObj: place,
+          onPick: () => {
+            onChange(place);
+            setQuery("");
+            setStopSuggestions([]);
+            setAddressSuggestions([]);
+            setStatusMessage("");
+            setOpen(false);
+          },
+        })),
+      ]
+    : [];
 
   const combinedItems = isQuickMode ? quickItems : searchItems;
-
-  const findAddress = async () => {
-    if (trimmed.length < 3) {
-      setStatusMessage("Wpisz min. 3 znaki, aby wyszukać adres.");
-      return;
-    }
-    setSearchingAddress(true);
-    setStatusMessage("");
-    setOpen(true);
-    try {
-      const response = await fetch(`/api/plan/geocode?q=${encodeURIComponent(trimmed)}`);
-      const payload = (await response.json()) as {
-        results?: { label: string; subtitle?: string; latitude: number; longitude: number }[];
-        error?: string;
-      };
-      if (!response.ok) {
-        setAddressSuggestions([]);
-        setStatusMessage(payload.error ?? "Nie udało się wyszukać adresu.");
-        return;
-      }
-      const next = (payload.results ?? []).map((item) => ({ ...item, kind: "place" as const }));
-      setAddressSuggestions(next);
-      setActiveIndex(0);
-      if (next.length === 0) setStatusMessage("Brak pasujących adresów w Szczecinie.");
-    } catch {
-      setAddressSuggestions([]);
-      setStatusMessage("Brak połączenia z wyszukiwarką adresów.");
-    } finally {
-      setSearchingAddress(false);
-    }
-  };
 
   const useLocation = () => {
     setStatusMessage("");
@@ -427,19 +543,13 @@ function PlaceField({
         setQuery("");
         setOpen(false);
       },
-      () => setStatusMessage("Brak zgody na lokalizację. Wpisz przystanek lub adres."),
+      () => setStatusMessage("Brak zgody na GPS. Wpisz przystanek lub adres."),
       { enableHighAccuracy: true, timeout: 10_000 },
     );
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!open || combinedItems.length === 0) {
-      if (event.key === "Enter" && trimmed.length >= 3) {
-        event.preventDefault();
-        void findAddress();
-      }
-      return;
-    }
+    if (!open || combinedItems.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActiveIndex((prev) => (prev + 1) % combinedItems.length);
@@ -456,25 +566,17 @@ function PlaceField({
 
   return (
     <div className="relative min-w-0" ref={boxRef}>
-      <label htmlFor={id} className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-[#5b6b64]">
-        {label}
-      </label>
-
       {value ? (
         <div
           title={value.subtitle ? `${value.label} (${value.subtitle})` : value.label}
-          className="flex min-h-[54px] w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-2xl border border-[#b9d8c9] bg-[#eef7f2] px-4 py-2"
+          className="flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-xl border border-[var(--accent-border)] bg-[var(--bg-elevated)] px-3 py-1.5"
         >
-          <div className="min-w-0 flex-1 overflow-hidden">
-            <span className="block truncate font-semibold text-[#164435]">{value.label}</span>
-            {value.subtitle && <span className="block truncate text-[11px] text-[#4d7264]">{value.subtitle}</span>}
-            {nearestForCurrent && (
-              <span className="mt-0.5 block truncate text-[11px] font-medium text-[#27634d]">
-                🚶 Najbliższy przystanek: <strong>{nearestForCurrent.name}</strong> · ok.{" "}
-                {nearestForCurrent.walkMinutes} min ({nearestForCurrent.meters} m)
-              </span>
-            )}
-          </div>
+          <span
+            className={`size-2 shrink-0 rounded-full ${
+              roleKind === "origin" ? "bg-[var(--accent)]" : "border-2 border-[var(--accent)] bg-transparent"
+            }`}
+            aria-hidden="true"
+          />
           <button
             type="button"
             onClick={() => {
@@ -485,17 +587,47 @@ function PlaceField({
               setOpen(true);
               window.setTimeout(() => inputRef.current?.focus(), 0);
             }}
-            className="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-[#48655a] transition hover:bg-white/80 hover:text-[#14211d]"
+            className="min-w-0 flex-1 overflow-hidden text-left"
           >
-            Zmień
+            <span className="block truncate text-sm font-semibold text-[var(--text-primary)]">{value.label}</span>
+            {nearestForCurrent ? (
+              <span className="block truncate text-[11px] text-[var(--accent-text)] tabular-nums">
+                Dojście: {nearestForCurrent.walkMinutes} min ({nearestForCurrent.meters} m) → {nearestForCurrent.name}
+              </span>
+            ) : value.subtitle ? (
+              <span className="block truncate text-[11px] text-[var(--text-secondary)]">{value.subtitle}</span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onChange(null);
+              setQuery("");
+              setStopSuggestions([]);
+              setAddressSuggestions([]);
+              setOpen(true);
+              window.setTimeout(() => inputRef.current?.focus(), 0);
+            }}
+            aria-label="Wyczyść pole"
+            className="shrink-0 rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="size-4" strokeWidth={2} />
           </button>
         </div>
       ) : (
-        <div className="flex min-h-[54px] w-full min-w-0 items-center gap-1.5 rounded-2xl border border-[#cfd9d3] bg-white px-3 transition focus-within:border-[#29725a] focus-within:ring-4 focus-within:ring-[#29725a]/10">
+        <div className="flex h-11 w-full min-w-0 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 transition focus-within:border-[var(--accent)]">
+          <span
+            className={`size-2 shrink-0 rounded-full ${
+              roleKind === "origin" ? "bg-[var(--accent)]" : "border-2 border-[var(--text-muted)] bg-transparent"
+            }`}
+            aria-hidden="true"
+          />
           <input
             ref={inputRef}
             id={id}
-            className="min-w-0 flex-1 bg-transparent py-3 text-base text-[#14211d] outline-none placeholder:text-[#84928c]"
+            name={id}
+            aria-label={roleKind === "origin" ? "Skąd ruszasz" : "Dokąd jedziesz"}
+            className="min-w-0 flex-1 bg-transparent text-base text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] sm:text-sm"
             value={query}
             onFocus={() => setOpen(true)}
             onKeyDown={handleKeyDown}
@@ -504,87 +636,147 @@ function PlaceField({
               setQuery(next);
               setOpen(true);
               setStatusMessage("");
-              setAddressSuggestions([]);
-              if (next.trim().length < 2) setStopSuggestions([]);
+              if (next.trim().length < 2) {
+                setStopSuggestions([]);
+                setAddressSuggestions([]);
+                setSearchingAddress(false);
+              }
             }}
             placeholder={placeholder}
             autoComplete="off"
           />
-          <button
-            type="button"
-            title="Użyj mojej bieżącej lokalizacji GPS"
-            onClick={useLocation}
-            className="shrink-0 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[#29725a] transition hover:bg-[#edf5f0]"
-          >
-            GPS
-          </button>
+          {query && (
+            <button
+              type="button"
+              aria-label="Wyczyść wpis"
+              onClick={() => {
+                setQuery("");
+                setStopSuggestions([]);
+                setAddressSuggestions([]);
+              }}
+              className="shrink-0 rounded-lg p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <X className="size-3.5" strokeWidth={2} />
+            </button>
+          )}
+          {roleKind === "origin" ? (
+            <button
+              type="button"
+              title="Użyj bieżącej lokalizacji GPS"
+              onClick={useLocation}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 text-[11px] font-semibold text-[var(--accent-text)] transition hover:border-[var(--accent-border)]"
+            >
+              <LocateFixed className="size-3.5" strokeWidth={2} />
+              <span>GPS</span>
+            </button>
+          ) : (
+            onOpenMapPicker && (
+              <button
+                type="button"
+                title="Wskaż cel na mapie"
+                aria-label="Wskaż cel na mapie"
+                onClick={onOpenMapPicker}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 text-[11px] font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <MapPin className="size-3.5" strokeWidth={2} />
+                <span className="hidden sm:inline">Mapa</span>
+              </button>
+            )
+          )}
         </div>
       )}
 
-      {statusMessage && !open && <p className="mt-1.5 text-xs text-[#9c4630]">{statusMessage}</p>}
+      {statusMessage && !open && <p className="mt-1 text-[11px] text-[var(--danger-text)]">{statusMessage}</p>}
 
       {!value && open && (combinedItems.length > 0 || trimmed.length >= 2 || statusMessage) && (
-        <div className="absolute right-0 left-0 top-full z-30 mt-1.5 overflow-hidden rounded-2xl border border-[#d6e0da] bg-white shadow-[0_20px_50px_rgba(20,33,29,0.16)]">
+        <div className="absolute right-0 left-0 top-full z-30 mt-1.5 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-2xl">
           {isQuickMode && combinedItems.length > 0 && (
-            <div className="flex items-center justify-between border-b border-[#eef2ef] bg-[#f9fbfa] px-4 py-2 text-[11px] font-semibold text-[#5b6b64]">
-              <span>Szybki wybór (przypięte i ostatnie)</span>
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+              <span>Ostatnie i przypięte</span>
               {filteredRecent.length > 0 && (
                 <button
                   type="button"
                   onClick={onClearRecent}
-                  className="text-[#788780] transition hover:text-[#9c4630]"
+                  className="text-[var(--text-muted)] transition hover:text-[var(--danger-text)]"
                 >
-                  Wyczyść ostatnie
+                  Wyczyść
                 </button>
               )}
             </div>
           )}
+
           {combinedItems.length > 0 && (
-            <ul className="max-h-64 divide-y divide-[#eef2ef] overflow-y-auto py-1" role="listbox">
+            <ul className="max-h-64 divide-y divide-[var(--border-subtle)] overflow-y-auto" role="listbox">
               {combinedItems.map((item, idx) => (
-                <li key={item.key}>
+                <li key={item.key} className="flex items-center">
                   <button
                     type="button"
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={item.onPick}
-                    className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition ${
-                      idx === activeIndex ? "bg-[#edf6f1] text-[#14211d]" : "text-[#14211d] hover:bg-[#f5f8f6]"
+                    className={`flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2.5 text-left transition ${
+                      idx === activeIndex ? "bg-[var(--bg-elevated)]" : "hover:bg-[var(--bg-hover)]"
                     }`}
                   >
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-semibold">{item.label}</span>
-                      {item.subtitle && <span className="block truncate text-[11px] text-[#6a7972]">{item.subtitle}</span>}
-                    </span>
                     <span
-                      className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium ${
-                        item.isPinned ? "bg-[#e3f3eb] text-[#1d5b45]" : "bg-[#eef2ef] text-[#52615b]"
+                      className={`flex size-7 shrink-0 items-center justify-center rounded-lg ${
+                        item.kind === "stop" || item.kind === "favorite"
+                          ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                          : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
                       }`}
                     >
-                      {item.tag}
+                      {item.kind === "favorite" ? (
+                        <Star className="size-3.5" strokeWidth={2} />
+                      ) : item.kind === "stop" ? (
+                        <TramFront className="size-3.5" strokeWidth={1.9} />
+                      ) : item.kind === "recent" ? (
+                        <Clock className="size-3.5" strokeWidth={1.9} />
+                      ) : (
+                        <MapPin className="size-3.5" strokeWidth={1.9} />
+                      )}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-[var(--text-primary)]">
+                        {item.label}
+                      </span>
+                      <span className="block truncate text-[11px] text-[var(--text-secondary)]">
+                        {item.subtitle}
+                      </span>
                     </span>
                   </button>
+                  {item.placeObj.kind !== "location" && (
+                    <button
+                      type="button"
+                      title={`Przypnij „${item.label}” do szybkich miejsc`}
+                      aria-label={`Przypnij ${item.label}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpen(false);
+                        onPinPlace(item.placeObj);
+                      }}
+                      className="mr-1.5 shrink-0 rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent-text)]"
+                    >
+                      <BookmarkPlus className="size-3.5" strokeWidth={1.9} />
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
           )}
 
-          {statusMessage && <p className="px-4 py-2.5 text-xs text-[#9c4630]">{statusMessage}</p>}
-
-          {trimmed.length >= 3 && (
-            <div className="border-t border-[#eef2ef] bg-[#f9fbfa] px-3 py-2">
-              <button
-                type="button"
-                disabled={searchingAddress}
-                onClick={() => void findAddress()}
-                className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold text-[#205a47] transition hover:bg-[#e8f3ec] disabled:opacity-60"
-              >
-                <span className="truncate">
-                  {searchingAddress ? "Szukam adresu…" : `Szukaj adresu w Szczecinie: „${trimmed}”`}
-                </span>
-                <span className="ml-2 shrink-0">OSM →</span>
-              </button>
+          {!isQuickMode && searchingAddress && (
+            <div className="flex items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+              <Loader2 className="size-3 animate-spin" strokeWidth={2} />
+              <span>Szukam adresów w aglomeracji Szczecina…</span>
             </div>
           )}
+
+          {!isQuickMode && !searchingAddress && combinedItems.length === 0 && (
+            <p className="px-3 py-3 text-xs text-[var(--text-secondary)]">
+              Brak przystanków ani adresów dla „{trimmed}”.
+            </p>
+          )}
+
+          {statusMessage && <p className="px-3 py-2 text-xs text-[var(--danger-text)]">{statusMessage}</p>}
         </div>
       )}
     </div>
@@ -602,7 +794,10 @@ export function JourneyPlanner() {
   const [timeType, setTimeType] = useState<TimeType>("depart");
   const [isLiveNow, setIsLiveNow] = useState(true);
   const [travelStyle, setTravelStyle] = useState<TravelStyle>("optimal");
+  const [filters, setFilters] = useState<RouteFilters>(DEFAULT_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [showMore, setShowMore] = useState(false);
+
   const [data, setData] = useState<PlanResponse | null>(null);
   const [error, setError] = useState("");
   const [planning, setPlanning] = useState(false);
@@ -618,13 +813,39 @@ export function JourneyPlanner() {
   const [listExpanded, setListExpanded] = useState(false);
   const [nowSec, setNowSec] = useState<number | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [destMapPickerOpen, setDestMapPickerOpen] = useState(false);
+  const [pinningPlace, setPinningPlace] = useState<Place | null>(null);
+  const [activePinnedId, setActivePinnedId] = useState<string | null>(null);
+  const [cardPlanB, setCardPlanB] = useState<
+    Record<string, { loading: boolean; items: PlanBAlternative[]; error?: string }>
+  >({});
+
   const activeRequestRef = useRef<AbortController | null>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
+  const filtersRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HistoryItem[]>([]);
 
   useEffect(() => {
     historyRef.current = history;
   }, [history]);
+
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (filtersRef.current && !filtersRef.current.contains(e.target as Node)) {
+        setFiltersOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFiltersOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [filtersOpen]);
 
   const toggleLegStops = (legKey: string) => {
     setExpandedLegKeys((prev) => ({ ...prev, [legKey]: !prev[legKey] }));
@@ -639,16 +860,25 @@ export function JourneyPlanner() {
       timeType: TimeType;
       mode: TravelStyle;
       showMore: boolean;
+      filters: RouteFilters;
     }) => {
       if (typeof window === "undefined") return;
       const search = new URLSearchParams();
       search.set("from", params.origin.label);
-      if (typeof params.origin.latitude === "number" && typeof params.origin.longitude === "number") {
+      if (
+        !params.origin.stopName &&
+        typeof params.origin.latitude === "number" &&
+        typeof params.origin.longitude === "number"
+      ) {
         search.set("fromLat", params.origin.latitude.toFixed(5));
         search.set("fromLon", params.origin.longitude.toFixed(5));
       }
       search.set("to", params.destination.label);
-      if (typeof params.destination.latitude === "number" && typeof params.destination.longitude === "number") {
+      if (
+        !params.destination.stopName &&
+        typeof params.destination.latitude === "number" &&
+        typeof params.destination.longitude === "number"
+      ) {
         search.set("toLat", params.destination.latitude.toFixed(5));
         search.set("toLon", params.destination.longitude.toFixed(5));
       }
@@ -657,6 +887,9 @@ export function JourneyPlanner() {
       if (params.timeType !== "depart") search.set("timeType", params.timeType);
       if (params.mode !== "optimal") search.set("mode", params.mode);
       if (params.showMore) search.set("more", "1");
+      if (params.filters.directOnly) search.set("direct", "1");
+      if (params.filters.tramsOnly) search.set("trams", "1");
+      if (params.filters.excludeFast) search.set("noFast", "1");
 
       const nextUrl = `${window.location.pathname}?${search.toString()}`;
       window.history.replaceState(null, "", nextUrl);
@@ -675,6 +908,7 @@ export function JourneyPlanner() {
       timeTypeOverride?: TimeType;
       modeOverride?: TravelStyle;
       showMoreOverride?: boolean;
+      filtersOverride?: RouteFilters;
       remember?: boolean;
       silent?: boolean;
       autoCollapse?: boolean;
@@ -682,7 +916,7 @@ export function JourneyPlanner() {
       const start = options?.originOverride ?? origin;
       const end = options?.destinationOverride ?? destination;
       if (!start || !end) {
-        setError("Wybierz przystanek lub miejsce początkowe i docelowe.");
+        setError("Wybierz początek i cel podróży.");
         return;
       }
 
@@ -694,6 +928,7 @@ export function JourneyPlanner() {
         (nextTimeType === "depart" && isLiveNow && !options?.requestedTime ? toTime(0) : time || toTime(0));
       const mode = options?.modeOverride ?? travelStyle;
       const nextShowMore = options?.showMoreOverride ?? showMore;
+      const nextFilters = options?.filtersOverride ?? filters;
       const remember = options?.remember ?? true;
       const silent = options?.silent ?? false;
       const autoCollapse = options?.autoCollapse ?? !silent;
@@ -720,6 +955,7 @@ export function JourneyPlanner() {
             direction,
             mode,
             showMore: nextShowMore,
+            filters: nextFilters,
           }),
         });
         const payload = (await response.json()) as PlanResponse & { error?: string };
@@ -735,6 +971,7 @@ export function JourneyPlanner() {
 
         if (!silent) {
           setExpandedLegKeys({});
+          setCardPlanB({});
           setSelectedModal(null);
           setLoadingMore(null);
           setNoMoreEarlier(false);
@@ -748,6 +985,7 @@ export function JourneyPlanner() {
             timeType: nextTimeType,
             mode,
             showMore: nextShowMore,
+            filters: nextFilters,
           });
           if (autoCollapse) {
             setFormCollapsedMobile(true);
@@ -777,10 +1015,9 @@ export function JourneyPlanner() {
         if (!controller.signal.aborted && !silent) setPlanning(false);
       }
     },
-    [date, destination, isLiveNow, origin, showMore, syncUrlParams, time, timeType, travelStyle],
+    [date, destination, filters, isLiveNow, origin, showMore, syncUrlParams, time, timeType, travelStyle],
   );
 
-  // Inicjalizacja dat, zegara odliczania, ulubionych/historii i odczyt udostępnionego linku z URL
   const initialPlanRef = useRef(plan);
   useEffect(() => {
     initialPlanRef.current = plan;
@@ -842,6 +1079,11 @@ export function JourneyPlanner() {
         const rawMode = params.get("mode");
         const urlMode: TravelStyle = rawMode === "rush" || rawMode === "relaxed" ? rawMode : "optimal";
         const urlMore = params.get("more") === "1";
+        const urlFilters: RouteFilters = {
+          directOnly: params.get("direct") === "1",
+          tramsOnly: params.get("trams") === "1",
+          excludeFast: params.get("noFast") === "1",
+        };
 
         setOrigin(urlOrigin);
         setDestination(urlDest);
@@ -850,6 +1092,7 @@ export function JourneyPlanner() {
         setTimeType(urlTimeType);
         setTravelStyle(urlMode);
         setShowMore(urlMore);
+        setFilters(urlFilters);
         setIsLiveNow(!rawTime && urlDate === t0 && urlTimeType === "depart");
 
         void initialPlanRef.current({
@@ -860,6 +1103,7 @@ export function JourneyPlanner() {
           timeTypeOverride: urlTimeType,
           modeOverride: urlMode,
           showMoreOverride: urlMore,
+          filtersOverride: urlFilters,
           remember: false,
           autoCollapse: true,
         });
@@ -888,7 +1132,7 @@ export function JourneyPlanner() {
     };
   }, []);
 
-  // Ciche odświeżanie wyników co 30 s w trybie „Odjazd teraz” (pauzuje, gdy użytkownik rozszerzył listę lub otworzył modal)
+  // Ciche odświeżanie co 30 s w trybie „Odjazd teraz”
   useEffect(() => {
     if (
       !data ||
@@ -915,12 +1159,82 @@ export function JourneyPlanner() {
 
   const handleSelectOrigin = (place: Place | null) => {
     setOrigin(place);
+    setActivePinnedId(null);
     if (place) setRecentPlaces(recordRecentPlace(place));
   };
 
   const handleSelectDestination = (place: Place | null) => {
     setDestination(place);
+    setActivePinnedId(null);
     if (place) setRecentPlaces(recordRecentPlace(place));
+  };
+
+  const handleLaunchPinnedPlace = (item: PinnedPlaceItem) => {
+    setActivePinnedId(item.id);
+    setDestination(item.place);
+    setError("");
+    const nowDate = toDate(0);
+    const nowTime = toTime(0);
+    setDate(nowDate);
+    setTime(nowTime);
+    setTimeType("depart");
+    setIsLiveNow(true);
+
+    if (origin && origin.label !== item.place.label && origin.kind === "location") {
+      void plan({
+        originOverride: origin,
+        destinationOverride: item.place,
+        requestedDate: nowDate,
+        requestedTime: nowTime,
+        timeTypeOverride: "depart",
+      });
+      return;
+    }
+
+    if (typeof navigator !== "undefined" && navigator.geolocation) {
+      setPlanning(true);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const gpsOrigin: Place = {
+            label: "Moja lokalizacja",
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            kind: "location",
+          };
+          setOrigin(gpsOrigin);
+          void plan({
+            originOverride: gpsOrigin,
+            destinationOverride: item.place,
+            requestedDate: nowDate,
+            requestedTime: nowTime,
+            timeTypeOverride: "depart",
+          });
+        },
+        () => {
+          setPlanning(false);
+          if (origin && origin.label !== item.place.label) {
+            void plan({
+              originOverride: origin,
+              destinationOverride: item.place,
+              requestedDate: nowDate,
+              requestedTime: nowTime,
+              timeTypeOverride: "depart",
+            });
+          } else {
+            setError(`Ustawiono cel „${item.name}”. Wpisz przystanek startowy lub zezwól na GPS.`);
+          }
+        },
+        { enableHighAccuracy: true, timeout: 7_000, maximumAge: 60_000 },
+      );
+    } else if (origin && origin.label !== item.place.label) {
+      void plan({
+        originOverride: origin,
+        destinationOverride: item.place,
+        requestedDate: nowDate,
+        requestedTime: nowTime,
+        timeTypeOverride: "depart",
+      });
+    }
   };
 
   const handleClearRecent = () => {
@@ -946,7 +1260,7 @@ export function JourneyPlanner() {
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 2000);
     } catch {
-      // Ignoruj, jeśli przeglądarka blokuje schowek
+      // Ignoruj
     }
   };
 
@@ -957,9 +1271,12 @@ export function JourneyPlanner() {
     }
   };
 
-  const toggleStyle = (target: "rush" | "relaxed") => {
-    const next: TravelStyle = travelStyle === target ? "optimal" : target;
-    selectStyle(next);
+  const updateFilter = (key: keyof RouteFilters, value: boolean) => {
+    const next = { ...filters, [key]: value };
+    setFilters(next);
+    if (origin && destination && data) {
+      void plan({ filtersOverride: next, remember: false, autoCollapse: false });
+    }
   };
 
   const toggleShowMore = () => {
@@ -996,10 +1313,39 @@ export function JourneyPlanner() {
     }
   };
 
-  // Rozrastająca się chronologiczna lista (jak w Jakdojade):
-  // NIGDY nie zmienia wybranej godziny/daty w planerze — dokłada dokładnie kolejne/poprzednie kursy po kolei!
-  // W trybie „Przyjazd na” (gdy zdążysz na czas) lista jest posortowana malejąco od docelowej godziny:
-  // #1 na górze = „Najlepszy wyjazd”, pod nim maks. 1 wcześniejszy zapas, na górze „↑ Późniejsze”, na dole „↓ Wcześniejsze”.
+  const loadPlanBForCard = async (planBKey: string, journey: Journey, legIndex: number, leg: Leg) => {
+    const prevLeg = journey.legs[legIndex - 1];
+    if (!prevLeg || !data) return;
+    setCardPlanB((prev) => ({ ...prev, [planBKey]: { loading: true, items: [] } }));
+    try {
+      const res = await fetch("/api/plan/plan-b", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          transferStopName: leg.board.name,
+          transferStopId: leg.board.externalId,
+          destination: data.destination,
+          date: journey.serviceDate,
+          earliestDepartureSeconds: prevLeg.arrivalSeconds + Math.max(1, leg.transferWalkMinutes ?? 0) * 60 + 60,
+          excludeTripId: leg.tripExternalId,
+          mode: data.mode,
+          filters: data.filters,
+        }),
+      });
+      if (!res.ok) throw new Error("Plan B failed");
+      const payload = (await res.json()) as { alternatives?: PlanBAlternative[] };
+      setCardPlanB((prev) => ({
+        ...prev,
+        [planBKey]: { loading: false, items: payload.alternatives ?? [] },
+      }));
+    } catch {
+      setCardPlanB((prev) => ({
+        ...prev,
+        [planBKey]: { loading: false, items: [], error: "Nie udało się obliczyć Planu B." },
+      }));
+    }
+  };
+
   const loadMore = async (edge: "earlier" | "later") => {
     if (!data || !data.journeys.length || loadingMore || planning) return;
 
@@ -1035,6 +1381,7 @@ export function JourneyPlanner() {
           timeType: data.timeType,
           mode: data.mode,
           showMore: data.showMore,
+          filters: data.filters,
           cursor: {
             kind: cursorKind,
             date: anchor.serviceDate,
@@ -1079,12 +1426,11 @@ export function JourneyPlanner() {
     }
   };
 
-  const modeBadge =
-    travelStyle === "rush"
-      ? { label: "⚡ Spieszy mi się", desc: "Szuka najszybszych okazji do 4 przesiadek — także na styk (1–2 min)." }
-      : travelStyle === "relaxed"
-        ? { label: "☕ Spokojna podróż", desc: "Bez biegania — min. 6–7 min zapasu i silny priorytet bezpośrednich." }
-        : { label: "✨ Optymalny", desc: "Wygodne, logiczne przesiadki (min. 3–4 min zapasu), bez pośpiechu." };
+  const activeFiltersCount =
+    (travelStyle !== "optimal" ? 1 : 0) +
+    (filters.directOnly ? 1 : 0) +
+    (filters.tramsOnly ? 1 : 0) +
+    (filters.excludeFast ? 1 : 0);
 
   const fetchedClock = data?.realtimeFetchedAt
     ? new Intl.DateTimeFormat("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(
@@ -1092,25 +1438,36 @@ export function JourneyPlanner() {
       )
     : null;
 
+  // Wyznacz indeks głównej rekomendowanej karty (dla licznika „Wyjdź za X min”)
+  const primaryJourneyIdx = data?.journeys.length
+    ? Math.max(
+        0,
+        data.journeys.findIndex((j) => j.isBestArriveMatch || j.earlierByMinutes === undefined),
+      )
+    : -1;
+
   return (
     <section className="min-w-0">
-      {/* Kompaktowy pasek podsumowania na telefonie po wyszukaniu (2 linijki: Skąd i Dokąd zawsze w całości widoczne!) */}
+      {/* Pasek przypiętych miejsc („1 klik do celu”: Dom, Szkoła, Praca, Siłka + Dodaj) */}
+      <PinnedPlacesBar onLaunchToPinned={handleLaunchPinnedPlace} activePinnedId={activePinnedId} />
+
+      {/* Zwarty 2-linijkowy pasek wybranej trasy na mobile po wyszukaniu */}
       {formCollapsedMobile && data && origin && destination && (
-        <div className="mb-3 flex items-center justify-between gap-2.5 rounded-2xl border border-[#cde0d6] bg-white px-3.5 py-2.5 shadow-[0_8px_24px_rgba(20,33,29,0.06)] md:hidden">
+        <div className="mb-3 flex items-center justify-between gap-2.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3.5 py-2.5 md:hidden">
           <button
             type="button"
             onClick={() => setFormCollapsedMobile(false)}
             className="min-w-0 flex-1 space-y-0.5 text-left"
           >
-            <p className="truncate text-[13px] font-bold leading-snug text-[#14211d]">
-              <span className="mr-1.5 text-[10px] text-[#29725a]" aria-hidden="true">●</span>
-              {origin.label}
+            <p className="flex items-center gap-1.5 truncate text-[13px] font-bold leading-snug text-[var(--text-primary)]">
+              <span className="size-1.5 shrink-0 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+              <span className="truncate">{origin.label}</span>
             </p>
-            <p className="truncate text-[13px] font-bold leading-snug text-[#14211d]">
-              <span className="mr-1.5 text-xs text-[#64756d]" aria-hidden="true">→</span>
-              {destination.label}
+            <p className="flex items-center gap-1.5 truncate text-[13px] font-bold leading-snug text-[var(--text-primary)]">
+              <ArrowRight className="size-3 shrink-0 text-[var(--text-muted)]" strokeWidth={2.2} />
+              <span className="truncate">{destination.label}</span>
             </p>
-            <p className="pt-0.5 truncate text-[11px] font-medium text-[#55665e]">
+            <p className="truncate pt-0.5 text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
               {timeType === "arrive" ? `Przyjazd na ${time}` : isLiveNow ? `Odjazd teraz (${time})` : `Odjazd ${time}`}
               {date && todayKey && date !== todayKey ? ` · ${date}` : ""}
             </p>
@@ -1120,34 +1477,36 @@ export function JourneyPlanner() {
               type="button"
               onClick={swapEndpoints}
               aria-label="Zamień kierunek"
-              className="flex size-9 items-center justify-center rounded-xl border border-[#d6e0da] bg-[#f7f9f8] text-sm font-bold text-[#29725a]"
+              className="flex size-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
-              ⇄
+              <ArrowUpDown className="size-4" strokeWidth={2} />
             </button>
             <button
               type="button"
               onClick={() => setFormCollapsedMobile(false)}
-              className="rounded-xl bg-[#edf6f1] px-3 py-2 text-xs font-bold text-[#1f5c48]"
+              className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2 text-xs font-bold text-[var(--accent-text)]"
             >
-              Edytuj
+              Zmień
             </button>
           </div>
         </div>
       )}
 
+      {/* Główna, maksymalnie zwarta karta planera — całość + „Szukaj trasy” mieści się above-the-fold na 390×844! */}
       <div
-        className={`rounded-3xl border border-[#dce3de] bg-white p-4 shadow-[0_18px_50px_rgba(20,33,29,0.07)] sm:p-6 ${
+        className={`rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 sm:p-4 ${
           formCollapsedMobile && data ? "hidden md:block" : "block"
         }`}
       >
-        {/* Skąd ↔ Dokąd — na telefonach zwarty układ, żeby cały formularz + Szukaj trasy mieściły się na 1 ekranie */}
-        <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-end md:gap-3">
+        {/* Pola Skąd / Dokąd ze zintegrowanym przyciskiem zamiany */}
+        <div className="relative grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-center md:gap-2.5">
           <PlaceField
             id="planner-origin"
-            label="Skąd ruszasz?"
-            placeholder="np. Plac Kościuszki, Rondo Ułanów…"
+            roleKind="origin"
+            placeholder="Skąd? Przystanek lub adres (np. Genewska 36)…"
             value={origin}
             onChange={handleSelectOrigin}
+            onPinPlace={(p) => setPinningPlace(p)}
             favoriteStops={favoriteStops}
             recentPlaces={recentPlaces}
             onClearRecent={handleClearRecent}
@@ -1158,130 +1517,215 @@ export function JourneyPlanner() {
             onClick={swapEndpoints}
             title="Zamień kierunek podróży"
             aria-label="Zamień początek z celem"
-            className="mx-auto -my-1 flex h-8 w-8 items-center justify-center rounded-full border border-[#d6e0da] bg-[#f7f9f8] text-sm font-bold text-[#29725a] transition hover:border-[#29725a] hover:bg-[#e8f4ee] md:my-0 md:mb-1.5 md:h-10 md:w-10 md:text-base"
+            className="mx-auto -my-3 z-10 flex size-8 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] md:my-0 md:size-9"
           >
-            ⇄
+            <ArrowUpDown className="size-3.5" strokeWidth={2} />
           </button>
 
           <PlaceField
             id="planner-destination"
-            label="Dokąd jedziesz?"
-            placeholder="np. Plac Rodła, Sanatoryjna, Stadion…"
+            roleKind="destination"
+            placeholder="Dokąd? Przystanek, ulica lub punkt…"
             value={destination}
             onChange={handleSelectDestination}
+            onPinPlace={(p) => setPinningPlace(p)}
+            onOpenMapPicker={() => setDestMapPickerOpen(true)}
             favoriteStops={favoriteStops}
             recentPlaces={recentPlaces}
             onClearRecent={handleClearRecent}
           />
         </div>
 
-        {/* Nowy, szybki selektor daty i godziny (Odjazd / Przyjazd na) */}
-        <DateTimePicker
-          date={date}
-          time={time}
-          timeType={timeType}
-          isLiveNow={isLiveNow}
-          todayKey={todayKey}
-          tomorrowKey={tomorrowKey}
-          dayAfterKey={dayAfterKey}
-          onChange={handleDateTimeChange}
-        />
+        {/* Jeden zwarty rząd pod polami: Pigułka czasu (`Odjazd: Teraz ▾`) + przycisk `Filtry` */}
+        <div className="mt-2.5 flex items-center gap-2">
+          <DateTimePicker
+            date={date}
+            time={time}
+            timeType={timeType}
+            isLiveNow={isLiveNow}
+            todayKey={todayKey}
+            tomorrowKey={tomorrowKey}
+            dayAfterKey={dayAfterKey}
+            onChange={handleDateTimeChange}
+          />
 
-        {/* Kompaktowy przełącznik trybu na telefonach (bez zbędnych opisów, mieści przycisk „Szukaj trasy” od razu na ekranie!) */}
-        <div className="mt-3 grid grid-cols-3 gap-1 rounded-2xl border border-[#dce3de] bg-[#f7f9f8] p-1 md:hidden">
-          {(
-            [
-              { id: "optimal", label: "✨ Optymalny" },
-              { id: "rush", label: "⚡ Szybko" },
-              { id: "relaxed", label: "☕ Spokojnie" },
-            ] as const
-          ).map((opt) => (
+          <div ref={filtersRef} className="relative shrink-0">
             <button
-              key={opt.id}
               type="button"
-              aria-pressed={travelStyle === opt.id}
-              onClick={() => selectStyle(opt.id)}
-              className={`rounded-xl py-2 text-xs font-bold transition ${
-                travelStyle === opt.id
-                  ? opt.id === "rush"
-                    ? "bg-[#c85c35] text-white shadow-2xs"
-                    : "bg-[#29725a] text-white shadow-2xs"
-                  : "text-[#4c5d56] hover:bg-white/70"
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+                filtersOpen || activeFiltersCount > 0
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
               }`}
             >
-              {opt.label}
+              <SlidersHorizontal className="size-3.5" strokeWidth={2} />
+              <span>Filtry</span>
+              {activeFiltersCount > 0 && (
+                <span className="flex size-4.5 items-center justify-center rounded-full bg-[var(--accent)] text-[10px] font-bold text-white tabular-nums">
+                  {activeFiltersCount}
+                </span>
+              )}
             </button>
-          ))}
+
+            {filtersOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"
+                  onClick={() => setFiltersOpen(false)}
+                />
+                <div className="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl md:absolute md:inset-x-auto md:right-0 md:bottom-auto md:top-full md:mt-2 md:w-80 md:rounded-2xl">
+                  <div className="mb-3 flex items-center justify-between">
+                    <span className="text-sm font-bold text-[var(--text-primary)]">Tempo i filtry trasy</span>
+                    <button
+                      type="button"
+                      onClick={() => setFiltersOpen(false)}
+                      aria-label="Zamknij filtry"
+                      className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <X className="size-4" strokeWidth={2} />
+                    </button>
+                  </div>
+
+                  {/* Tempo przesiadek */}
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Tempo przesiadek
+                  </p>
+                  <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 text-xs font-semibold">
+                    {(
+                      [
+                        { id: "optimal", label: "Optymalny" },
+                        { id: "rush", label: "Szybko" },
+                        { id: "relaxed", label: "Spokojnie" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => selectStyle(opt.id)}
+                        className={`rounded-lg py-1.5 transition ${
+                          travelStyle === opt.id
+                            ? opt.id === "rush"
+                              ? "bg-[#D97706] text-white"
+                              : "bg-[var(--accent)] text-white"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                    {travelStyle === "rush"
+                      ? "Najszybsze okazje, dopuszcza przesiadki na styk (1–2 min)."
+                      : travelStyle === "relaxed"
+                        ? "Bez pośpiechu: min. 6–7 min na przesiadkę i priorytet bezpośrednich."
+                        : "Wygodne, logiczne przesiadki (min. 3–4 min zapasu)."}
+                  </p>
+
+                  {/* 3 praktyczne szczecińskie przełączniki */}
+                  <div className="mt-4 space-y-2 border-t border-[var(--border-subtle)] pt-3">
+                    {(
+                      [
+                        {
+                          key: "directOnly" as const,
+                          label: "Bez przesiadek",
+                          hint: "Tylko połączenia bezpośrednie",
+                        },
+                        {
+                          key: "tramsOnly" as const,
+                          label: "Tylko tramwaje",
+                          hint: "Omija korki autobusowe",
+                        },
+                        {
+                          key: "excludeFast" as const,
+                          label: "Bez linii pospiesznych (A–G)",
+                          hint: "Tańszy bilet na linie zwykłe",
+                        },
+                      ] as const
+                    ).map((item) => {
+                      const active = filters[item.key];
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          role="switch"
+                          aria-checked={active}
+                          onClick={() => updateFilter(item.key, !active)}
+                          className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-left transition hover:border-[var(--border-strong)]"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[var(--text-primary)]">{item.label}</p>
+                            <p className="text-[11px] text-[var(--text-muted)]">{item.hint}</p>
+                          </div>
+                          <span
+                            className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition ${
+                              active ? "bg-[var(--accent)]" : "bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <span
+                              className={`size-4 rounded-full bg-white transition-transform ${
+                                active ? "translate-x-4" : "translate-x-0"
+                              }`}
+                            />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {activeFiltersCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTravelStyle("optimal");
+                        setFilters(DEFAULT_FILTERS);
+                        if (origin && destination && data) {
+                          void plan({
+                            modeOverride: "optimal",
+                            filtersOverride: DEFAULT_FILTERS,
+                            remember: false,
+                            autoCollapse: false,
+                          });
+                        }
+                      }}
+                      className="mt-3 w-full rounded-xl border border-[var(--border-subtle)] py-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      Wyczyść filtry
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
-        {/* Kafelki trybu podróży (desktop/tablet) + przycisk szukania (zawsze) */}
-        <div className="mt-3 grid gap-3 md:mt-4 md:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-stretch">
-          <button
-            type="button"
-            aria-pressed={travelStyle === "rush"}
-            onClick={() => toggleStyle("rush")}
-            className={`hidden items-start gap-3 rounded-2xl border p-3.5 text-left transition md:flex ${
-              travelStyle === "rush"
-                ? "border-[#c85c35] bg-[#fff5f0] ring-2 ring-[#c85c35]/20"
-                : "border-[#e1e7e3] bg-[#fafbfa] hover:border-[#c9d6cf]"
-            }`}
-          >
-            <span className="mt-0.5 text-lg" aria-hidden="true">
-              ⚡
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-bold text-[#14211d]">Spieszy mi się</span>
-              <span className="mt-0.5 block text-xs leading-4 text-[#5e6d66]">
-                Najszybsze okazje (do 4 przesiadek), nawet na styk 1–2 min
-              </span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            aria-pressed={travelStyle === "relaxed"}
-            onClick={() => toggleStyle("relaxed")}
-            className={`hidden items-start gap-3 rounded-2xl border p-3.5 text-left transition md:flex ${
-              travelStyle === "relaxed"
-                ? "border-[#29725a] bg-[#edf7f2] ring-2 ring-[#29725a]/20"
-                : "border-[#e1e7e3] bg-[#fafbfa] hover:border-[#c9d6cf]"
-            }`}
-          >
-            <span className="mt-0.5 text-lg" aria-hidden="true">
-              ☕
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-bold text-[#14211d]">Spokojna podróż</span>
-              <span className="mt-0.5 block text-xs leading-4 text-[#5e6d66]">
-                Bez stresu, 6–7 min na przesiadkę i priorytet bezpośrednich
-              </span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            disabled={planning}
-            onClick={() => void plan()}
-            className="flex min-h-[50px] items-center justify-center gap-2.5 rounded-2xl bg-[#29725a] px-7 py-3 text-base font-semibold text-white shadow-[0_12px_28px_rgba(41,114,90,0.28)] transition hover:bg-[#1f5d49] disabled:cursor-wait disabled:opacity-70 md:col-span-2 md:min-h-[56px] md:py-3.5 lg:col-span-1"
-          >
-            <span>{planning ? "Przeliczam…" : "Szukaj trasy"}</span>
-            <span aria-hidden="true">→</span>
-          </button>
-        </div>
-
-        <p className="mt-3 hidden text-xs text-[#65736c] md:block">
-          <strong className="text-[#2e3e38]">{modeBadge.label}:</strong> {modeBadge.desc}
-        </p>
+        {/* Główny przycisk CTA */}
+        <button
+          type="button"
+          disabled={planning}
+          onClick={() => void plan()}
+          className="mt-2.5 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-sm font-bold text-white transition hover:bg-[var(--accent-hover)] disabled:cursor-wait disabled:opacity-70"
+        >
+          {planning ? (
+            <>
+              <Loader2 className="size-4 animate-spin" strokeWidth={2.2} />
+              <span>Szukam połączeń…</span>
+            </>
+          ) : (
+            <>
+              <span>Szukaj trasy</span>
+              <ArrowRight className="size-4" strokeWidth={2.2} />
+            </>
+          )}
+        </button>
       </div>
 
-      {/* Ostatnie trasy — 1 klik i jedziesz */}
-      {history.length > 0 && (
-        <div
-          className={`mt-4 flex flex-wrap items-center gap-2 ${
-            formCollapsedMobile && data ? "hidden md:flex" : "flex"
-          }`}
-        >
-          <span className="text-xs font-semibold text-[#65736c]">Ostatnie:</span>
+      {/* Ostatnie trasy — kompaktowe pigułki (widoczne na desktopie lub gdy brak wyników) */}
+      {history.length > 0 && (!data || !formCollapsedMobile) && (
+        <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+          <Clock className="size-3.5 shrink-0 text-[var(--text-muted)]" strokeWidth={2} />
           {history.map((item, index) => (
             <button
               type="button"
@@ -1303,7 +1747,7 @@ export function JourneyPlanner() {
                   timeTypeOverride: "depart",
                 });
               }}
-              className="max-w-xs truncate rounded-full border border-[#dce3de] bg-white px-3 py-1.5 text-xs font-medium text-[#2d3c36] transition hover:border-[#29725a] hover:bg-[#f2f8f5]"
+              className="max-w-xs shrink-0 truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             >
               {item.origin.label} → {item.destination.label}
             </button>
@@ -1312,73 +1756,49 @@ export function JourneyPlanner() {
       )}
 
       {error && (
-        <p className="mt-5 rounded-2xl border border-[#ebc5b8] bg-[#fff4f0] px-4 py-3.5 text-sm font-medium text-[#8e361d]">
-          {error}
+        <p className="mt-3 flex items-center gap-2 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--danger-text)]">
+          <AlertTriangle className="size-4 shrink-0" strokeWidth={2} />
+          <span>{error}</span>
         </p>
       )}
 
       {/* Wyniki podróży */}
       {data && (
-        <div ref={resultsRef} className="mt-5 scroll-mt-20 space-y-3.5 sm:mt-6 sm:space-y-4">
-          {/* Szybki przełącznik trybu pod kciuk na telefonie (bez rozwijania formularza) */}
-          <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[#dce3de] bg-white p-1 shadow-2xs md:hidden">
-            {(
-              [
-                { id: "optimal", label: "✨ Optymalny" },
-                { id: "rush", label: "⚡ Szybko" },
-                { id: "relaxed", label: "☕ Spokojnie" },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={travelStyle === opt.id}
-                onClick={() => selectStyle(opt.id)}
-                className={`rounded-xl py-2 text-xs font-bold transition ${
-                  travelStyle === opt.id
-                    ? opt.id === "rush"
-                      ? "bg-[#c85c35] text-white shadow-2xs"
-                      : "bg-[#29725a] text-white shadow-2xs"
-                    : "text-[#4c5d56] hover:bg-[#f2f6f4]"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Pasek nagłówka wyników + akcje */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 px-1">
+        <div ref={resultsRef} className="mt-4 scroll-mt-16 space-y-3">
+          {/* Pasek statusu wyników i akcji */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="hidden truncate text-lg font-bold text-[#14211d] md:block">
+              <div className="hidden flex-wrap items-center gap-2 md:flex">
+                <h2 className="truncate text-base font-bold text-[var(--text-primary)]">
                   {data.origin.label} → {data.destination.label}
                 </h2>
-                <span className="hidden rounded-full bg-[#e8f2ec] px-2.5 py-0.5 text-[11px] font-bold text-[#205a47] md:inline-flex">
-                  {data.mode === "rush" ? "⚡ Spieszy mi się" : data.mode === "relaxed" ? "☕ Spokojna" : "✨ Optymalny"}
-                </span>
+                {data.mode !== "optimal" && (
+                  <span className="rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-text)]">
+                    {data.mode === "rush" ? "Tryb: Szybko" : "Tryb: Spokojnie"}
+                  </span>
+                )}
               </div>
-              <p className="mt-0.5 text-xs text-[#5d6c65]">
+              <p className="text-xs text-[var(--text-secondary)] tabular-nums">
                 {data.timeType === "arrive" ? (
                   <>
-                    <strong className="text-[#14211d]">Przyjazd na {data.time}</strong> ({data.date})
-                    {data.isToday && data.realtimeAvailable && fetchedClock ? ` · na żywo (${fetchedClock})` : ""}
+                    <strong className="text-[var(--text-primary)]">Przyjazd na {data.time}</strong> ({data.date})
+                    {data.isToday && data.realtimeAvailable && fetchedClock ? ` · live ${fetchedClock}` : ""}
                   </>
                 ) : data.isToday ? (
                   data.realtimeAvailable ? (
-                    `Czasy na żywo ZDiTM${fetchedClock ? ` (${fetchedClock})` : ""} · auto-odświeżanie co 30 s`
+                    `Live ZDiTM${fetchedClock ? ` · ${fetchedClock}` : ""}`
                   ) : (
-                    "Planowy rozkład ZDiTM (dane na żywo chwilowo niedostępne)"
+                    "Planowy rozkład ZDiTM"
                   )
                 ) : (
-                  `Rozkład planowany na ${data.date} od ${data.time}`
+                  `Rozkład na ${data.date} od ${data.time}`
                 )}
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {data.skippedCancelledCount > 0 && (
-                <span className="rounded-full bg-[#fce7e0] px-2.5 py-1 text-[11px] font-semibold text-[#8e361d]">
+                <span className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--danger-text)]">
                   Pominięto odwołane
                 </span>
               )}
@@ -1394,137 +1814,162 @@ export function JourneyPlanner() {
                   })
                 }
                 title="Odśwież czasy na żywo"
-                className="inline-flex items-center gap-1 rounded-full border border-[#cfd9d3] bg-white px-3 py-1.5 text-xs font-semibold text-[#2e4039] transition hover:border-[#29725a] hover:bg-[#edf6f1] disabled:opacity-50"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
-                <span className={planning ? "inline-block animate-spin" : ""} aria-hidden="true">
-                  ↻
-                </span>
-                <span>Odśwież</span>
+                <RefreshCw className={`size-3.5 ${planning ? "animate-spin" : ""}`} strokeWidth={2} />
+                <span className="hidden sm:inline">Odśwież</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPinningPlace(data.destination)}
+                title="Przypnij cel podróży do szybkich miejsc"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <BookmarkPlus className="size-3.5" strokeWidth={2} />
+                <span className="hidden sm:inline">Przypnij cel</span>
               </button>
               <button
                 type="button"
                 onClick={() => void copyShareLink()}
                 title="Kopiuj link do tej trasy"
-                className="inline-flex items-center gap-1 rounded-full border border-[#cfd9d3] bg-white px-3 py-1.5 text-xs font-semibold text-[#2e4039] transition hover:border-[#29725a] hover:bg-[#edf6f1]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               >
-                <span aria-hidden="true">{copiedLink ? "✓" : "🔗"}</span>
-                <span>{copiedLink ? "Skopiowano" : "Udostępnij"}</span>
+                {copiedLink ? <Check className="size-3.5 text-[var(--accent)]" strokeWidth={2.2} /> : <Link2 className="size-3.5" strokeWidth={2} />}
+                <span>{copiedLink ? "Skopiowano" : "Link"}</span>
               </button>
               <button
                 type="button"
                 aria-pressed={showMore}
                 onClick={toggleShowMore}
-                title="Pokaż więcej kombinacji oraz alternatywy z krótkim podejściem do sąsiedniej linii"
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition ${
                   showMore
-                    ? "border-[#29725a] bg-[#29725a] text-white"
-                    : "border-[#cfd9d3] bg-white text-[#2e4039] hover:border-[#29725a] hover:bg-[#edf6f1]"
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <span aria-hidden="true">🧭</span>
-                <span>{showMore ? "Więcej opcji: WŁ." : "Więcej opcji i dojść"}</span>
+                <Compass className="size-3.5" strokeWidth={2} />
+                <span>{showMore ? "Więcej: WŁ." : "Więcej opcji"}</span>
               </button>
             </div>
           </div>
 
-          {/* Baner „Przyjazd na”: nie zdążysz na wybraną godzinę + najszybsze możliwe po czasie */}
+          {/* Baner „Przyjazd na”: nie zdążysz + najszybsze możliwe po czasie */}
           {data.arriveMissed && data.journeys.length > 0 && (
-            <div className="rounded-2xl border border-[#f0c7a8] bg-[#fff6ee] px-4 py-3.5 text-xs text-[#7c3515]">
-              <p className="text-sm font-bold text-[#6e2c0e]">
-                ⏱ Nie zdążysz dotrzeć na {data.time}.
+            <div className="rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)] px-4 py-3 text-xs text-[var(--warn-text)]">
+              <p className="flex items-center gap-1.5 text-sm font-bold">
+                <Clock className="size-4 shrink-0" strokeWidth={2} />
+                <span>Nie zdążysz dotrzeć na {data.time}.</span>
               </p>
-              <p className="mt-1 leading-5">
-                Najwcześniejsze możliwe dotarcie to{" "}
-                <strong className="font-bold text-[#14211d]">{data.earliestPossibleArrivalTime}</strong>
+              <p className="mt-1 leading-5 text-[var(--text-secondary)]">
+                Najwcześniejsze możliwe dotarcie (door-to-door) to{" "}
+                <strong className="font-bold text-[var(--text-primary)] tabular-nums">
+                  {data.earliestPossibleArrivalTime}
+                </strong>
                 {typeof data.earliestLateByMinutes === "number" && data.earliestLateByMinutes > 0
                   ? ` (+${data.earliestLateByMinutes} min po czasie)`
                   : ""}
-                . Poniżej pokazujemy kolejne dostępne połączenia od najszybszego.
+                .
               </p>
               {data.canMakeItInRush && data.mode !== "rush" && (
                 <button
                   type="button"
                   onClick={() => selectStyle("rush")}
-                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl bg-[#c85c35] px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#ad4b27]"
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#D97706] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#B45309]"
                 >
-                  <span>⚡ Zdążysz na czas w trybie „Spieszy mi się” — przełącz</span>
-                  <span aria-hidden="true">→</span>
+                  <Zap className="size-3.5" strokeWidth={2} />
+                  <span>Zdążysz w trybie „Szybko” — przełącz</span>
                 </button>
               )}
             </div>
           )}
 
-          {/* Pasek postępu podczas przeliczania trybu / godziny */}
           {planning && (
-            <div className="h-1 w-full overflow-hidden rounded-full bg-[#e3ece7]">
-              <div className="h-full w-1/2 animate-pulse rounded-full bg-[#29725a]" />
+            <div className="h-0.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+              <div className="h-full w-1/2 animate-pulse rounded-full bg-[var(--accent)]" />
             </div>
           )}
 
-          {/* Podpowiedź piesza, gdy cel jest blisko (< 1,65 km) */}
+          {/* Opcja pieszo */}
           {data.walkingOption && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#d6e7dd] bg-[#f1f8f4] px-4 py-3 text-xs text-[#20503f]">
+            <div className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+              <Footprints className="size-4 shrink-0 text-[var(--accent)]" strokeWidth={2} />
               <span>
-                <strong className="font-bold">🚶 Opcja pieszo:</strong> ok.{" "}
-                <strong>{data.walkingOption.minutes} min</strong> ({data.walkingOption.meters} m) — bez czekania na
-                przystanku.
+                <strong className="text-[var(--text-primary)]">Pieszo:</strong> ok.{" "}
+                <strong className="text-[var(--text-primary)] tabular-nums">{data.walkingOption.minutes} min</strong> (
+                <span className="tabular-nums">{data.walkingOption.meters} m</span>)
               </span>
             </div>
           )}
 
-          <div className={`space-y-3.5 transition-opacity duration-200 ${planning ? "pointer-events-none opacity-55" : "opacity-100"}`}>
+          <div
+            className={`space-y-3 transition-opacity duration-150 ${
+              planning ? "pointer-events-none opacity-55" : "opacity-100"
+            }`}
+          >
             {data.journeys.length === 0 ? (
-              <div className="rounded-3xl border border-[#dce3de] bg-white p-6 text-sm text-[#52615b]">
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 text-sm text-[var(--text-secondary)]">
                 <p>{data.message}</p>
-                {data.mode === "relaxed" && (
+                {activeFiltersCount > 0 && (
                   <button
                     type="button"
-                    onClick={() => toggleStyle("relaxed")}
-                    className="mt-3 rounded-xl bg-[#29725a] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#1f5d49]"
+                    onClick={() => {
+                      setTravelStyle("optimal");
+                      setFilters(DEFAULT_FILTERS);
+                      void plan({
+                        modeOverride: "optimal",
+                        filtersOverride: DEFAULT_FILTERS,
+                        remember: false,
+                        autoCollapse: false,
+                      });
+                    }}
+                    className="mt-3 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-white"
                   >
-                    Przełącz na tryb optymalny →
+                    Zresetuj filtry i szukaj ponownie
                   </button>
                 )}
               </div>
             ) : (
               <>
-                {/* Przycisk na górze listy: w „Odjazd” -> wcześniejsze; w „Przyjazd na” (na czas) -> późniejsze po wybranej godzinie */}
-                {!(data.timeType === "arrive" && data.arriveMissed) && (() => {
-                  const isArriveDesc = data.timeType === "arrive" && !data.arriveMissed;
-                  const topEdge: "earlier" | "later" = isArriveDesc ? "later" : "earlier";
-                  const topDone = isArriveDesc ? noMoreLater : noMoreEarlier;
-                  return (
-                    <div className="flex justify-center">
-                      {topDone ? (
-                        <p className="py-1 text-xs font-medium text-[#75847d]">
-                          {isArriveDesc
-                            ? "Brak późniejszych połączeń w najbliższych godzinach"
-                            : data.isToday && data.timeType === "depart"
-                              ? "Brak wcześniejszych kursów (podgląd wstecz obejmuje maks. 2 godz.)"
-                              : "Brak wcześniejszych możliwych połączeń"}
-                        </p>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={planning || loadingMore !== null}
-                          onClick={() => void loadMore(topEdge)}
-                          className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-[#d6e0da] bg-white px-4 py-2.5 text-xs font-bold text-[#2b4038] shadow-2xs transition hover:border-[#29725a] hover:bg-[#f2f8f5] disabled:opacity-50 sm:w-auto sm:px-6"
-                        >
-                          <span aria-hidden="true">{loadingMore === topEdge ? "⏳" : "↑"}</span>
-                          <span>
-                            {loadingMore === topEdge
-                              ? isArriveDesc
-                                ? "Szukam późniejszych…"
-                                : "Szukam wcześniejszych…"
-                              : isArriveDesc
-                                ? `Pokaż późniejsze przyjazdy (po ${data.time})`
-                                : "Pokaż wcześniejsze odjazdy"}
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  );
-                })()}
+                {/* Przycisk na górze listy */}
+                {!(data.timeType === "arrive" && data.arriveMissed) &&
+                  (() => {
+                    const isArriveDesc = data.timeType === "arrive" && !data.arriveMissed;
+                    const topEdge: "earlier" | "later" = isArriveDesc ? "later" : "earlier";
+                    const topDone = isArriveDesc ? noMoreLater : noMoreEarlier;
+                    return (
+                      <div className="flex justify-center">
+                        {topDone ? (
+                          <p className="py-1 text-xs text-[var(--text-muted)]">
+                            {isArriveDesc
+                              ? "Brak późniejszych połączeń w najbliższych godzinach"
+                              : data.isToday && data.timeType === "depart"
+                                ? "Brak wcześniejszych kursów (podgląd wstecz obejmuje maks. 2 godz.)"
+                                : "Brak wcześniejszych możliwych połączeń"}
+                          </p>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={planning || loadingMore !== null}
+                            onClick={() => void loadMore(topEdge)}
+                            className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50 sm:w-auto"
+                          >
+                            {loadingMore === topEdge ? (
+                              <Loader2 className="size-3.5 animate-spin" strokeWidth={2} />
+                            ) : (
+                              <ArrowUp className="size-3.5" strokeWidth={2} />
+                            )}
+                            <span>
+                              {loadingMore === topEdge
+                                ? "Szukam…"
+                                : isArriveDesc
+                                  ? `Późniejsze przyjazdy (po ${data.time})`
+                                  : "Wcześniejsze odjazdy"}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                 {data.journeys.map((journey, index) => {
                   const firstLeg = journey.legs[0];
@@ -1533,6 +1978,10 @@ export function JourneyPlanner() {
                   const isLookback = typeof journey.earlierByMinutes === "number";
                   const relBadge = formatJourneyRelative(journey, todayKey, nowSec);
                   const isDeparted = relBadge?.state === "past";
+                  const leaveInMin =
+                    index === primaryJourneyIdx && !isDeparted
+                      ? computeLeaveInMinutes(journey, todayKey, nowSec)
+                      : null;
                   const showDepDate = Boolean(todayKey && journey.departureDate && journey.departureDate !== data.date);
                   const crossesMidnight = Boolean(
                     journey.departureDate && journey.arrivalDate && journey.arrivalDate !== journey.departureDate,
@@ -1542,136 +1991,169 @@ export function JourneyPlanner() {
                   return (
                     <article
                       key={journeyKey}
-                      className={`overflow-hidden rounded-3xl border bg-white shadow-[0_8px_28px_rgba(20,33,29,0.05)] transition ${
-                        isDeparted
-                          ? "border-dashed border-[#d8cfd0] bg-[#fcfbfb] opacity-85"
-                          : isLookback
-                            ? "border-dashed border-[#c7d3cc] bg-[#fbfcfb]"
-                            : "border-[#dce3de] hover:border-[#bdd3c7]"
+                      className={`overflow-hidden rounded-2xl border bg-[var(--bg-card)] transition ${
+                        journey.hasTransferRisk
+                          ? "border-[var(--danger-border)]"
+                          : journey.isBestArriveMatch
+                            ? "border-[var(--accent-border)]"
+                            : isDeparted || isLookback
+                              ? "border-dashed border-[var(--border-strong)] opacity-85"
+                              : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
                       }`}
                     >
                       {isLookback && (
-                        <div className="border-b border-[#e8eeea] bg-[#f3f6f4] px-4 py-2 text-xs font-semibold text-[#4c5d56] sm:px-5">
-                          🕒 {journey.earlierByMinutes} min wcześniej — opcja tuż przed wybraną godziną (szybszy dojazd)
+                        <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+                          <Clock className="size-3.5" strokeWidth={2} />
+                          <span>{journey.earlierByMinutes} min wcześniej — opcja tuż przed wybraną godziną</span>
                         </div>
                       )}
 
                       {journey.bunchingNote && (
-                        <div className="border-b border-[#d5eadf] bg-[#edf8f2] px-4 py-2 text-xs font-semibold text-[#1c5742] sm:px-5">
-                          💺 {journey.bunchingNote}
+                        <div className="flex items-center gap-1.5 border-b border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-1.5 text-[11px] font-semibold text-[var(--accent-text)]">
+                          <Users className="size-3.5 shrink-0" strokeWidth={2} />
+                          <span>{journey.bunchingNote}</span>
                         </div>
                       )}
 
                       {/* Nagłówek karty połączenia */}
-                      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#edf1ee] bg-[#fafcfb] px-4 py-3.5 sm:gap-3 sm:px-5 sm:py-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3">
                         <div className="flex flex-wrap items-center gap-2">
-                          <div className="text-xl font-bold tracking-tight text-[#14211d] tabular-nums sm:text-2xl">
+                          <div className="text-lg font-bold tracking-tight text-[var(--text-primary)] tabular-nums sm:text-xl">
                             {toClock(journey.totalDepartureSeconds)}
-                            <span className="mx-1 text-[#8a9992] sm:mx-1.5">→</span>
+                            <span className="mx-1.5 text-[var(--text-muted)]">→</span>
                             {toClock(journey.totalArrivalSeconds)}
                           </div>
+
                           {(showDepDate || crossesMidnight) && (
-                            <span className="rounded-lg bg-[#eef2f0] px-2 py-0.5 text-[11px] font-semibold text-[#52625b]">
+                            <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
                               {crossesMidnight
                                 ? `${formatDayPill(journey.departureDate, todayKey, tomorrowKey)} → ${formatDayPill(journey.arrivalDate, todayKey, tomorrowKey)}`
                                 : formatDayPill(journey.departureDate, todayKey, tomorrowKey)}
                             </span>
                           )}
-                          <span className="rounded-xl bg-[#edf3ef] px-2 py-0.5 text-xs font-bold text-[#1f5c48] sm:px-2.5 sm:py-1 sm:text-sm">
+
+                          <span className="rounded-md bg-[var(--bg-card)] px-2 py-0.5 text-xs font-bold text-[var(--text-primary)] tabular-nums">
                             {journey.totalDurationMinutes} min
                           </span>
-                          {relBadge && (
+
+                          {/* Licznik „Wyjdź za X min” na rekomendowanym połączeniu */}
+                          {leaveInMin !== null ? (
                             <span
-                              className={`rounded-xl px-2 py-0.5 text-xs font-bold tabular-nums sm:py-1 ${
-                                relBadge.state === "now"
-                                  ? "bg-[#29725a] text-white"
-                                  : relBadge.state === "past"
-                                    ? "bg-[#f8e6e2] text-[#9c3e26]"
-                                    : "bg-[#e3f3eb] text-[#1c5c46]"
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${
+                                leaveInMin <= 1
+                                  ? "bg-[var(--accent)] text-white"
+                                  : "border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
                               }`}
                             >
-                              {relBadge.label}
+                              <Footprints className="size-3" strokeWidth={2.2} />
+                              <span>{leaveInMin === 0 ? "Wyjdź teraz" : `Wyjdź za ${leaveInMin} min`}</span>
                             </span>
+                          ) : (
+                            relBadge && (
+                              <span
+                                className={`rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${
+                                  relBadge.state === "now"
+                                    ? "bg-[var(--accent)] text-white"
+                                    : relBadge.state === "past"
+                                      ? "bg-[var(--danger-soft)] text-[var(--danger-text)]"
+                                      : "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                                }`}
+                              >
+                                {relBadge.label}
+                              </span>
+                            )
                           )}
+
                           {typeof journey.arriveLateByMinutes === "number" && journey.arriveLateByMinutes > 0 && (
-                            <span className="rounded-xl bg-[#fff1e6] px-2 py-0.5 text-xs font-bold text-[#9c461f] sm:px-2.5 sm:py-1">
-                              ⏱ +{journey.arriveLateByMinutes} min po czasie
+                            <span className="rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-0.5 text-xs font-bold text-[var(--danger-text)] tabular-nums">
+                              +{journey.arriveLateByMinutes} min po czasie
                             </span>
                           )}
+
                           {typeof journey.arriveBeforeMinutes === "number" && (
-                            <span className="rounded-xl bg-[#eef2f6] px-2 py-0.5 text-xs font-semibold text-[#2c4356] sm:px-2.5 sm:py-1">
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                                journey.lowArriveMargin
+                                  ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn-text)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
+                              }`}
+                            >
                               {journey.arriveBeforeMinutes === 0
-                                ? "🎯 Punktualnie"
-                                : `🎯 ${journey.arriveBeforeMinutes} min zapasu`}
+                                ? "Punktualnie"
+                                : `${journey.arriveBeforeMinutes} min zapasu`}
                             </span>
                           )}
                         </div>
 
-                        {/* Łańcuch linii + etykiety */}
+                        {/* Łańcuch linii + etykiety statusów */}
                         <div className="flex flex-wrap items-center gap-1.5">
                           {journey.legs.map((leg, legIndex) => (
-                            <span key={`${leg.tripExternalId}-${legIndex}`} className="flex items-center gap-1.5">
-                              {legIndex > 0 && <span className="text-xs text-[#8a9992]">›</span>}
+                            <span key={`${leg.tripExternalId}-${legIndex}`} className="flex items-center gap-1">
+                              {legIndex > 0 && <span className="text-xs text-[var(--text-muted)]">›</span>}
                               <span
-                                className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-                                  leg.onDemand
-                                    ? "bg-[#ede8fb] text-[#4b2f8c]"
-                                    : leg.mode === "TRAM"
-                                      ? "bg-[#e3ecf9] text-[#234a85]"
-                                      : "bg-[#e2f0e9] text-[#1f604a]"
-                                }`}
+                                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${lineSoftBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))}`}
                               >
-                                {leg.onDemand ? `📞 ${leg.line}` : leg.line}
+                                {leg.onDemand && <PhoneCall className="size-3" strokeWidth={2.2} />}
+                                {leg.line}
                               </span>
                             </span>
                           ))}
 
                           {journey.isBestArriveMatch && (
-                            <span className="ml-1 rounded-full bg-[#14211d] px-2.5 py-1 text-[11px] font-semibold text-white">
+                            <span className="rounded-md bg-[var(--accent)] px-2 py-0.5 text-[11px] font-bold text-white">
                               Najlepszy wyjazd
                             </span>
                           )}
+                          {journey.lowArriveMargin && !journey.isBestArriveMatch && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--warn-text)]">
+                              <AlertTriangle className="size-3" strokeWidth={2} />
+                              <span>Mały zapas</span>
+                            </span>
+                          )}
+                          {journey.hasTransferRisk && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--danger-text)]">
+                              <ShieldAlert className="size-3" strokeWidth={2} />
+                              <span>Przesiadka zagrożona</span>
+                            </span>
+                          )}
                           {journey.isFastest && (
-                            <span className="ml-1 rounded-full bg-[#14211d] px-2.5 py-1 text-[11px] font-semibold text-white">
+                            <span className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-card)] px-2 py-0.5 text-[11px] font-bold text-[var(--text-primary)]">
                               Najszybsze
                             </span>
                           )}
-                          {journey.isEarliestArrival && !journey.isFastest && (
-                            <span className="rounded-full bg-[#244a3c] px-2.5 py-1 text-[11px] font-semibold text-white">
-                              Najwcześniej na miejscu
-                            </span>
-                          )}
                           {journey.isDirect && (
-                            <span className="rounded-full bg-[#e6f3ec] px-2.5 py-1 text-[11px] font-semibold text-[#1f5c48]">
+                            <span className="rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-text)]">
                               Bezpośrednie
                             </span>
                           )}
-                          {journey.hasTightTransfer && (
-                            <span className="rounded-full bg-[#fce6dc] px-2.5 py-1 text-[11px] font-semibold text-[#9a3b1e]">
-                              ⚡ Na styk
+                          {journey.hasTightTransfer && !journey.hasTransferRisk && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--warn-text)]">
+                              <Zap className="size-3" strokeWidth={2} />
+                              <span>Na styk</span>
                             </span>
                           )}
                           {hasLive && (
-                            <span className="rounded-full bg-[#e8f5ee] px-2 py-1 text-[11px] font-semibold text-[#206a4d]">
-                              ● live
+                            <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--accent-text)]">
+                              <span className="size-1.5 rounded-full bg-[var(--accent)]" />
+                              live
                             </span>
                           )}
                         </div>
                       </div>
 
-                      {/* Etapy podróży */}
-                      <div className="space-y-3 px-4 py-3.5 sm:space-y-3.5 sm:px-5 sm:py-4">
+                      {/* Odcinki podróży */}
+                      <div className="space-y-3 px-4 py-3.5">
                         {firstLeg && firstLeg.board.walkMinutes > 0 && (
-                          <div className="rounded-xl border border-[#e3ece7] bg-[#f5f9f7] px-3 py-2 text-xs font-medium text-[#3c4e46]">
-                            <span className="mr-1.5 font-bold text-[#14211d] tabular-nums">
-                              {toClock(journey.totalDepartureSeconds)}
+                          <div className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+                            <Footprints className="size-3.5 shrink-0 text-[var(--accent)]" strokeWidth={2} />
+                            <span className="min-w-0">
+                              <strong className="text-[var(--text-primary)] tabular-nums">
+                                {toClock(journey.totalDepartureSeconds)}
+                              </strong>{" "}
+                              Dojście {firstLeg.board.walkMinutes} min
+                              {firstLeg.board.walkMeters > 0 ? ` (${firstLeg.board.walkMeters} m)` : ""} →{" "}
+                              <strong className="text-[var(--text-primary)]">{firstLeg.board.name}</strong>
                             </span>
-                            🚶 <strong>Wyjdź pieszo</strong> (ok. {firstLeg.board.walkMinutes} min
-                            {firstLeg.board.walkMeters > 0 ? ` · ${firstLeg.board.walkMeters} m` : ""}) →{" "}
-                            <span className="font-bold text-[#14211d] tabular-nums">
-                              {toClock(firstLeg.departureSeconds)}
-                            </span>{" "}
-                            przystanek <span className="font-semibold text-[#14211d]">{firstLeg.board.name}</span>
                           </div>
                         )}
 
@@ -1680,71 +2162,143 @@ export function JourneyPlanner() {
                           const timeShifted = leg.departureSeconds !== leg.scheduledDepartureSeconds;
                           const legKey = `${journeyKey}-leg-${legIndex}`;
                           const isLegExpanded = Boolean(expandedLegKeys[legKey]);
+                          const accentHex = lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
+                          const isThreatened = leg.transferRisk === "threatened";
+                          const isTight = leg.transferRisk === "tight" || leg.tightTransfer;
+                          const planB = cardPlanB[legKey];
 
                           return (
-                            <div key={`${leg.tripExternalId}-${legIndex}`} className="space-y-3">
+                            <div key={`${leg.tripExternalId}-${legIndex}`} className="space-y-2.5">
                               {legIndex > 0 && (
                                 <div
-                                  className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-xs font-medium ${
-                                    leg.tightTransfer
-                                      ? "border border-[#efc8b9] bg-[#fff4ee] text-[#8d371c]"
-                                      : data.mode === "relaxed"
-                                        ? "border border-[#d1e7db] bg-[#eef8f3] text-[#1e5742]"
-                                        : "bg-[#f3f6f4] text-[#495952]"
+                                  className={`rounded-xl border px-3 py-2.5 text-xs ${
+                                    isThreatened
+                                      ? "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-text)]"
+                                      : isTight
+                                        ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn-text)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
                                   }`}
                                 >
-                                  <span>
-                                    {leg.tightTransfer
-                                      ? "⚡ Przesiadka na styk: "
-                                      : data.mode === "relaxed"
-                                        ? "☕ Spokojna przesiadka: "
-                                        : "Przesiadka: "}
-                                    <strong>{leg.transferWaitMinutes ?? 3} min</strong>
-                                    {leg.transferWalkMinutes && leg.transferWalkMinutes > 0
-                                      ? ` · przejście ok. ${leg.transferWalkMinutes} min (${leg.transferWalkMeters ?? 0} m) na ${leg.board.name} (stan. ${leg.board.externalId})`
-                                      : " · z tego samego słupka"}
-                                  </span>
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="flex flex-wrap items-center gap-1.5">
+                                      {isThreatened ? (
+                                        <ShieldAlert className="size-3.5 shrink-0" strokeWidth={2} />
+                                      ) : (
+                                        <ArrowRightLeft className="size-3.5 shrink-0" strokeWidth={2} />
+                                      )}
+                                      <strong className="font-semibold">
+                                        {isThreatened
+                                          ? "Przesiadka zagrożona"
+                                          : isTight
+                                            ? "Przesiadka na styk"
+                                            : "Przesiadka"}
+                                        : <span className="tabular-nums">{leg.transferWaitMinutes ?? 0} min</span>
+                                      </strong>
+                                      {leg.transferWalkMinutes && leg.transferWalkMinutes > 0 ? (
+                                        <span className="opacity-90">
+                                          · przejście {leg.transferWalkMinutes} min ({leg.transferWalkMeters ?? 0} m
+                                          {leg.transferWalkDirection ? `, ${leg.transferWalkDirection}` : ""}) → stan.{" "}
+                                          <strong className="font-mono">{leg.board.externalId}</strong>
+                                        </span>
+                                      ) : (
+                                        <span className="opacity-90">· ten sam słupek</span>
+                                      )}
+                                    </span>
+
+                                    {(isThreatened || isTight) && (
+                                      <button
+                                        type="button"
+                                        disabled={planB?.loading}
+                                        onClick={() => void loadPlanBForCard(legKey, journey, legIndex, leg)}
+                                        className="inline-flex items-center gap-1 rounded-lg border border-current/30 bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--text-primary)] transition hover:border-[var(--accent-border)]"
+                                      >
+                                        <RefreshCw
+                                          className={`size-3 ${planB?.loading ? "animate-spin" : ""}`}
+                                          strokeWidth={2}
+                                        />
+                                        <span>{planB?.loading ? "Szukam…" : "Pokaż Plan B"}</span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {planB && !planB.loading && (
+                                    <div className="mt-2 space-y-1.5 border-t border-current/15 pt-2">
+                                      <p className="text-[11px] font-bold text-[var(--text-primary)]">
+                                        Plan B z węzła {leg.board.name}:
+                                      </p>
+                                      {planB.error ? (
+                                        <p className="text-[11px]">{planB.error}</p>
+                                      ) : planB.items.length === 0 ? (
+                                        <p className="text-[11px] text-[var(--text-secondary)]">
+                                          Brak kolejnych zapasowych odjazdów w najbliższych 90 min.
+                                        </p>
+                                      ) : (
+                                        planB.items.map((alt) => (
+                                          <div
+                                            key={alt.journeyKey}
+                                            className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                                          >
+                                            <div className="flex min-w-0 items-center gap-1.5">
+                                              {alt.lines.map((l, i) => (
+                                                <span
+                                                  key={`${l.line}-${i}`}
+                                                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${lineSolidBadgeClass(l.line, l.mode, l.onDemand)}`}
+                                                >
+                                                  {l.line}
+                                                </span>
+                                              ))}
+                                              <span className="truncate text-[11px] text-[var(--text-secondary)]">
+                                                stan. {alt.boardStopId} · {alt.direction ?? "do celu"}
+                                              </span>
+                                            </div>
+                                            <span className="shrink-0 font-bold tabular-nums">
+                                              {alt.departureTime} → {alt.arrivalTime}
+                                            </span>
+                                          </div>
+                                        ))
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                               )}
 
-                              <div className="grid grid-cols-[62px_1fr] gap-3">
-                                <div className="flex flex-col justify-between text-sm font-bold text-[#14211d] tabular-nums">
+                              <div className="grid grid-cols-[56px_1fr] gap-3">
+                                <div className="flex flex-col justify-between text-sm font-bold text-[var(--text-primary)] tabular-nums">
                                   <div>
                                     <span>{toClock(leg.departureSeconds)}</span>
                                     {timeShifted && (
-                                      <span className="block text-[11px] font-normal text-[#7e8c85] line-through">
+                                      <span className="block text-[11px] font-normal text-[var(--text-muted)] line-through">
                                         {toClock(leg.scheduledDepartureSeconds)}
                                       </span>
                                     )}
                                   </div>
-                                  <span className="text-[#5e6d66]">{toClock(leg.arrivalSeconds)}</span>
+                                  <span className="text-[var(--text-secondary)]">{toClock(leg.arrivalSeconds)}</span>
                                 </div>
 
-                                <div className="min-w-0 border-l-2 border-[#d4e3db] pl-3.5">
+                                <div
+                                  className="min-w-0 border-l-2 pl-3"
+                                  style={{ borderColor: `${accentHex}88` }}
+                                >
                                   <div className="flex flex-wrap items-center gap-2">
                                     <Link
                                       href={`/linia/${encodeURIComponent(leg.line)}`}
-                                      className={`rounded-lg px-2.5 py-0.5 text-sm font-bold transition ${
-                                        leg.onDemand
-                                          ? "bg-[#5b3ca8] text-white hover:bg-[#492e8a]"
-                                          : leg.mode === "TRAM"
-                                            ? "bg-[#2563eb] text-white hover:bg-[#1d4ed8]"
-                                            : "bg-[#29725a] text-white hover:bg-[#1f5946]"
-                                      }`}
+                                      className={`rounded-md px-2 py-0.5 text-xs font-bold tabular-nums transition ${lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))}`}
                                     >
                                       {leg.line}
                                     </Link>
-                                    <span className="font-semibold text-[#14211d]">
+                                    <span className="text-sm font-semibold text-[var(--text-primary)]">
                                       {leg.direction ?? "kierunek w aktualizacji"}
                                     </span>
                                     {delayBadge && (
                                       <span
-                                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                                          delayBadge.tone === "delayed"
-                                            ? "bg-[#fce6dc] text-[#9a3b1e]"
-                                            : delayBadge.tone === "early"
-                                              ? "bg-[#e3ecf9] text-[#234a85]"
-                                              : "bg-[#e8f4ee] text-[#205a47]"
+                                        className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                          delayBadge.tone === "severe"
+                                            ? "bg-[var(--danger-soft)] text-[var(--danger-text)]"
+                                            : delayBadge.tone === "delayed"
+                                              ? "bg-[var(--warn-soft)] text-[var(--warn-text)]"
+                                              : delayBadge.tone === "early"
+                                                ? "bg-[var(--info-soft)] text-[var(--info-text)]"
+                                                : "bg-[var(--accent-soft)] text-[var(--accent-text)]"
                                         }`}
                                       >
                                         {delayBadge.text}
@@ -1756,57 +2310,60 @@ export function JourneyPlanner() {
 
                                   {leg.onDemand && (
                                     <div
-                                      className={`mt-2 rounded-xl px-3 py-2 text-xs ${
+                                      className={`mt-2 flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
                                         leg.onDemand.tooLateToOrder
-                                          ? "border border-[#ebc8b8] bg-[#fff5f0] text-[#8d371c]"
-                                          : "border border-[#d8cef2] bg-[#f5f2fc] text-[#442a80]"
+                                          ? "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-text)]"
+                                          : "border-[#7C3AED]/35 bg-[#7C3AED]/12 text-[#C4B5FD] light:text-[#5B21B6]"
                                       }`}
                                     >
+                                      <PhoneCall className="mt-0.5 size-3.5 shrink-0" strokeWidth={2} />
                                       {leg.onDemand.tooLateToOrder ? (
                                         <span>
-                                          <strong>📞 Linia na żądanie:</strong> mniej niż {leg.onDemand.leadMinutes} min
-                                          do odjazdu — zamówienie na ten kurs może być już niemożliwe.
+                                          <strong>Na żądanie:</strong> mniej niż {leg.onDemand.leadMinutes} min do odjazdu.
                                         </span>
                                       ) : (
                                         <span>
-                                          <strong>📞 Linia na żądanie:</strong> zamów telefonicznie najpóźniej do{" "}
-                                          <strong>{leg.onDemand.orderByTime}</strong> (min. {leg.onDemand.leadMinutes}{" "}
-                                          min wcześniej) ·{" "}
+                                          <strong>Na żądanie:</strong> zamów do{" "}
+                                          <strong className="tabular-nums">{leg.onDemand.orderByTime}</strong> ·{" "}
                                           <a
                                             href={`tel:+48${leg.onDemand.phone.replace(/\s+/g, "")}`}
-                                            className="font-bold underline underline-offset-2"
+                                            className="font-bold underline tabular-nums"
                                           >
-                                            tel. {leg.onDemand.phone}
+                                            {leg.onDemand.phone}
                                           </a>
                                         </span>
                                       )}
                                     </div>
                                   )}
 
-                                  <div className="mt-2 space-y-1 text-sm text-[#45554e]">
+                                  <div className="mt-2 space-y-1 text-xs text-[var(--text-secondary)]">
                                     <p>
                                       Wsiadasz:{" "}
                                       <Link
                                         href={`/przystanek/${encodeURIComponent(leg.board.externalId)}`}
-                                        className="font-semibold text-[#14211d] underline decoration-[#b8cac1] underline-offset-4 hover:decoration-[#29725a]"
+                                        className="font-semibold text-[var(--text-primary)] hover:text-[var(--accent-text)] hover:underline"
                                       >
                                         {leg.board.name}
                                       </Link>{" "}
-                                      <span className="text-xs text-[#6e7d76]">(stan. {leg.board.externalId})</span>
+                                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                        (stan. {leg.board.externalId})
+                                      </span>
                                     </p>
-                                    <p>
-                                      Wysiadasz:{" "}
-                                      <Link
-                                        href={`/przystanek/${encodeURIComponent(leg.alight.externalId)}`}
-                                        className="font-semibold text-[#14211d] underline decoration-[#b8cac1] underline-offset-4 hover:decoration-[#29725a]"
-                                      >
-                                        {leg.alight.name}
-                                      </Link>{" "}
+                                    <p className="flex flex-wrap items-center gap-1.5">
+                                      <span>
+                                        Wysiadasz:{" "}
+                                        <Link
+                                          href={`/przystanek/${encodeURIComponent(leg.alight.externalId)}`}
+                                          className="font-semibold text-[var(--text-primary)] hover:text-[var(--accent-text)] hover:underline"
+                                        >
+                                          {leg.alight.name}
+                                        </Link>
+                                      </span>
                                       <button
                                         type="button"
                                         aria-expanded={isLegExpanded}
                                         onClick={() => toggleLegStops(legKey)}
-                                        className="ml-1 inline-flex items-center gap-1 rounded-md bg-[#eef3f0] px-2 py-0.5 text-xs font-semibold text-[#2b5d4a] transition hover:bg-[#dfece5]"
+                                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                                       >
                                         <span>
                                           {leg.stopsCount}{" "}
@@ -1816,51 +2373,49 @@ export function JourneyPlanner() {
                                               ? "przystanki"
                                               : "przystanków"}
                                         </span>
-                                        <span aria-hidden="true">{isLegExpanded ? "▴" : "▾"}</span>
+                                        {isLegExpanded ? (
+                                          <ChevronUp className="size-3" strokeWidth={2} />
+                                        ) : (
+                                          <ChevronDown className="size-3" strokeWidth={2} />
+                                        )}
                                       </button>
                                     </p>
                                   </div>
 
-                                  {/* Rozwinięta lista przystanków wyłącznie dla tego jednego klikniętego odcinka */}
                                   {isLegExpanded && leg.stops && leg.stops.length > 0 && (
-                                    <ol className="mt-3 space-y-1.5 rounded-2xl border border-[#e6ede9] bg-[#f8faf9] p-3 text-xs">
+                                    <ol className="mt-2.5 space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs">
                                       {leg.stops.map((stop, stopIdx) => {
                                         const isEdge = stopIdx === 0 || stopIdx === leg.stops!.length - 1;
-                                        const dotColor = leg.onDemand
-                                          ? isEdge
-                                            ? "bg-[#5b3ca8]"
-                                            : "border-[#9982d4] bg-white"
-                                          : leg.mode === "TRAM"
-                                            ? isEdge
-                                              ? "bg-[#2563eb]"
-                                              : "border-[#6091f2] bg-white"
-                                            : isEdge
-                                              ? "bg-[#29725a]"
-                                              : "border-[#84bca3] bg-white";
                                         return (
                                           <li
                                             key={`${stop.externalId}-${stopIdx}`}
                                             className="flex items-center gap-2.5"
                                           >
-                                            <span className="w-10 shrink-0 font-semibold text-[#5a6a63] tabular-nums">
+                                            <span className="w-10 shrink-0 font-semibold text-[var(--text-secondary)] tabular-nums">
                                               {stop.time}
                                             </span>
                                             <span
-                                              className={`size-2 shrink-0 rounded-full ${
-                                                isEdge ? dotColor : `border-2 ${dotColor}`
-                                              }`}
+                                              className="size-2 shrink-0 rounded-full"
+                                              style={
+                                                isEdge
+                                                  ? { backgroundColor: accentHex }
+                                                  : {
+                                                      backgroundColor: "var(--bg-elevated)",
+                                                      border: `2px solid ${accentHex}`,
+                                                    }
+                                              }
                                               aria-hidden="true"
                                             />
                                             <Link
                                               href={`/przystanek/${encodeURIComponent(stop.externalId)}`}
-                                              className={`min-w-0 truncate transition hover:text-[#29725a] ${
-                                                isEdge ? "font-bold text-[#14211d]" : "text-[#46564f]"
+                                              className={`min-w-0 truncate transition hover:text-[var(--accent-text)] ${
+                                                isEdge ? "font-bold text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
                                               }`}
                                             >
                                               {stop.name}
                                             </Link>
                                             {isEdge && (
-                                              <span className="shrink-0 text-[10px] text-[#7a8982]">
+                                              <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
                                                 stan. {stop.externalId}
                                               </span>
                                             )}
@@ -1876,50 +2431,51 @@ export function JourneyPlanner() {
                         })}
 
                         {lastLeg && lastLeg.alight.walkMinutes > 0 && (
-                          <div className="rounded-xl border border-[#e3ece7] bg-[#f5f9f7] px-3 py-2 text-xs font-medium text-[#3c4e46]">
-                            <span className="mr-1.5 font-bold text-[#14211d] tabular-nums">
-                              {toClock(lastLeg.arrivalSeconds)}
-                            </span>
-                            🚶 <strong>Dojście do celu</strong> (ok. {lastLeg.alight.walkMinutes} min
-                            {lastLeg.alight.walkMeters > 0 ? ` · ${lastLeg.alight.walkMeters} m` : ""}) z przystanku{" "}
-                            <span className="font-semibold text-[#14211d]">{lastLeg.alight.name}</span> →{" "}
-                            <span className="font-bold text-[#14211d] tabular-nums">
-                              {toClock(journey.totalArrivalSeconds)}
+                          <div className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+                            <Footprints className="size-3.5 shrink-0 text-[var(--accent)]" strokeWidth={2} />
+                            <span>
+                              <strong className="text-[var(--text-primary)] tabular-nums">
+                                {toClock(lastLeg.arrivalSeconds)}
+                              </strong>{" "}
+                              Dojście do celu {lastLeg.alight.walkMinutes} min
+                              {lastLeg.alight.walkMeters > 0 ? ` (${lastLeg.alight.walkMeters} m)` : ""} →{" "}
+                              <strong className="text-[var(--text-primary)] tabular-nums">
+                                {toClock(journey.totalArrivalSeconds)}
+                              </strong>
                             </span>
                           </div>
                         )}
 
+                        {/* Kontekstowe komunikaty ZDiTM wyłącznie dla linii/przystanków tej trasy */}
                         {journey.alerts.length > 0 && (
-                          <div className="rounded-2xl border border-[#ebd0b8] bg-[#fff7f0] px-3.5 py-2.5 text-xs text-[#7c3b1c]">
+                          <div className="space-y-1 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn-text)]">
                             {journey.alerts.map((alert) => (
-                              <p key={alert.id}>
-                                <strong>⚠️ {alert.effectLabel}:</strong> {alert.header}
+                              <p key={alert.id} className="flex items-start gap-1.5">
+                                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" strokeWidth={2} />
+                                <span>
+                                  <strong>{alert.effectLabel}:</strong> {alert.header}
+                                </span>
                               </p>
                             ))}
                           </div>
                         )}
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#eef2ef] pt-3">
-                          <span className="hidden text-[11px] text-[#75847d] sm:inline">
-                            Kliknij liczbę przystanków przy odcinku albo otwórz pełny widok trasy i mapę
-                          </span>
-                          <div className="flex w-full items-center justify-end sm:w-auto">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedModal({ journey, tab: "stops" })}
-                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#edf6f1] px-4 py-2 text-xs font-bold text-[#1f5c48] transition hover:bg-[#dceee4] sm:w-auto"
-                            >
-                              <span>Szczegóły i mapa</span>
-                              <span aria-hidden="true">→</span>
-                            </button>
-                          </div>
+                        <div className="flex items-center justify-end border-t border-[var(--border-subtle)] pt-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedModal({ journey, tab: "stops" })}
+                            className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 text-xs font-bold text-[var(--accent-text)] transition hover:bg-[var(--accent)] hover:text-white sm:w-auto"
+                          >
+                            <span>Szczegóły i mapa</span>
+                            <ArrowRight className="size-3.5" strokeWidth={2.2} />
+                          </button>
                         </div>
                       </div>
                     </article>
                   );
                 })}
 
-                {/* Przycisk na dole listy: w „Przyjazd na” (na czas) -> wcześniejsze z większym zapasem; w pozostałych -> późniejsze */}
+                {/* Przycisk na dole listy */}
                 {(() => {
                   const isArriveDesc = data.timeType === "arrive" && !data.arriveMissed;
                   const bottomEdge: "earlier" | "later" = isArriveDesc ? "earlier" : "later";
@@ -1927,7 +2483,7 @@ export function JourneyPlanner() {
                   return (
                     <div className="flex justify-center pt-1">
                       {bottomDone ? (
-                        <p className="py-2 text-xs font-medium text-[#75847d]">
+                        <p className="py-1.5 text-xs text-[var(--text-muted)]">
                           {isArriveDesc
                             ? "Brak wcześniejszych możliwych połączeń"
                             : "Brak kolejnych połączeń w najbliższych godzinach"}
@@ -1937,19 +2493,21 @@ export function JourneyPlanner() {
                           type="button"
                           disabled={planning || loadingMore !== null}
                           onClick={() => void loadMore(bottomEdge)}
-                          className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[#14211d] px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#29725a] disabled:opacity-50 sm:w-auto sm:px-8"
+                          className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-6 text-xs font-bold text-[var(--text-primary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] disabled:opacity-50 sm:w-auto"
                         >
-                          <span aria-hidden="true">{loadingMore === bottomEdge ? "⏳" : "↓"}</span>
+                          {loadingMore === bottomEdge ? (
+                            <Loader2 className="size-3.5 animate-spin" strokeWidth={2} />
+                          ) : (
+                            <ArrowDown className="size-3.5" strokeWidth={2} />
+                          )}
                           <span>
                             {loadingMore === bottomEdge
-                              ? isArriveDesc
-                                ? "Szukam wcześniejszych…"
-                                : "Szukam późniejszych…"
+                              ? "Szukam…"
                               : isArriveDesc
-                                ? "Pokaż wcześniejsze przyjazdy (większy zapas)"
+                                ? "Wcześniejsze przyjazdy (większy zapas)"
                                 : data.timeType === "arrive"
-                                  ? "Pokaż późniejsze przyjazdy"
-                                  : "Pokaż późniejsze odjazdy"}
+                                  ? "Późniejsze przyjazdy"
+                                  : "Późniejsze odjazdy"}
                           </span>
                         </button>
                       )}
@@ -1967,6 +2525,7 @@ export function JourneyPlanner() {
           journey={selectedModal.journey}
           originLabel={data.origin.label}
           destinationLabel={data.destination.label}
+          destinationPoint={data.destination}
           originCoord={
             typeof data.origin.latitude === "number" && typeof data.origin.longitude === "number"
               ? [data.origin.latitude, data.origin.longitude]
@@ -1981,6 +2540,32 @@ export function JourneyPlanner() {
           mode={data.mode}
           onClose={() => setSelectedModal(null)}
         />
+      )}
+
+      {destMapPickerOpen && (
+        <MapPointPickerModal
+          title="Wskaż cel podróży na mapie"
+          initialCoord={
+            destination && typeof destination.latitude === "number" && typeof destination.longitude === "number"
+              ? [destination.latitude, destination.longitude]
+              : null
+          }
+          onClose={() => setDestMapPickerOpen(false)}
+          onConfirm={(pt) => {
+            handleSelectDestination({
+              label: pt.label,
+              subtitle: pt.subtitle,
+              latitude: pt.latitude,
+              longitude: pt.longitude,
+              kind: "place",
+            });
+            setDestMapPickerOpen(false);
+          }}
+        />
+      )}
+
+      {pinningPlace && (
+        <AddPinnedPlaceModal initialPlace={pinningPlace} onClose={() => setPinningPlace(null)} />
       )}
     </section>
   );

@@ -12,6 +12,12 @@ export type TravelStyle = "optimal" | "rush" | "relaxed";
 export type TimeType = "depart" | "arrive";
 export type TransitMode = "BUS" | "TRAM" | "TRAIN" | "COACH" | "FERRY";
 
+export type RouteFilters = {
+  directOnly?: boolean;
+  tramsOnly?: boolean;
+  excludeFast?: boolean;
+};
+
 export type PlannerPoint = {
   label: string;
   stopName?: string;
@@ -57,7 +63,10 @@ export type PlannedLeg = {
   realtimeApplied: boolean;
   transferWalkMinutes?: number;
   transferWalkMeters?: number;
+  transferWalkDirection?: string;
   transferWaitMinutes?: number;
+  scheduledTransferWaitMinutes?: number;
+  transferRisk?: "ok" | "tight" | "threatened";
   tightTransfer?: boolean;
   onDemand?: {
     phone: string;
@@ -82,6 +91,8 @@ export type PlannedJourney = {
   isBestArriveMatch: boolean;
   isDirect: boolean;
   hasTightTransfer: boolean;
+  hasTransferRisk: boolean;
+  lowArriveMargin: boolean;
   earlierByMinutes?: number;
   arriveBeforeMinutes?: number;
   arriveLateByMinutes?: number;
@@ -603,6 +614,7 @@ export async function planRaptorJourneys(params: {
   direction: "earlier" | "later";
   mode: TravelStyle;
   showMore: boolean;
+  filters?: RouteFilters;
   windowMinutes?: number;
   strictCursor?: PlanCursor | null;
   forceNearbyRadiusMeters?: number;
@@ -632,6 +644,7 @@ export async function planRaptorJourneys(params: {
     direction,
     mode,
     showMore,
+    filters,
     windowMinutes,
     strictCursor = null,
     forceNearbyRadiusMeters,
@@ -648,6 +661,12 @@ export async function planRaptorJourneys(params: {
 
   const tt = await getDayTimetable(feedId, serviceDate, dateKey, weekday);
   const profile = MODE_PROFILES[mode];
+  const effectiveMaxRounds = filters?.directOnly ? 1 : profile.maxRounds;
+  const isTripAllowed = (trip: CompactTrip): boolean => {
+    if (filters?.tramsOnly && trip.mode !== "TRAM") return false;
+    if (filters?.excludeFast && /^[A-G]$/i.test(trip.line.trim())) return false;
+    return true;
+  };
 
   // Rozwiązanie przystanków startowych i docelowych z konfigurowalnym promieniem podejścia.
   const resolveStops = (point: PlannerPoint, nearbyRadiusMeters: number): Map<number, { walkMin: number; walkMeters: number }> => {
@@ -1097,7 +1116,7 @@ export async function planRaptorJourneys(params: {
   // --- JEDNO URUCHOMIENIE WIELORUNDOWEGO RAPTOR DLA DANEJ GODZINY STARTU ---
   const runRaptorWave = (waveStartSec: number, waveMaxFirstDepSec: number, earlierByMinutes?: number): CandidatePath[] => {
     const N = tt.stops.length;
-    const maxRounds = profile.maxRounds;
+    const maxRounds = effectiveMaxRounds;
     const INF = 1e12;
 
     const bestOverall = new Float64Array(N).fill(INF);
@@ -1152,6 +1171,7 @@ export async function planRaptorJourneys(params: {
           if (ref.depSec > maxDep + (isRealtimeDay ? REALTIME_LOOKBACK_SEC : 0)) break;
 
           const trip = tt.trips[ref.tripIdx];
+          if (!isTripAllowed(trip)) continue;
           const prevScanned = scannedMinPos.get(trip.tripIdx);
           if (prevScanned !== undefined && prevScanned <= ref.pos) continue;
 
@@ -1433,6 +1453,7 @@ export async function planRaptorJourneys(params: {
       const ref = deps[i];
       if (ref.depSec > mainWindowEnd + (isRealtimeDay ? REALTIME_LOOKBACK_SEC : 0)) break;
       const trip = tt.trips[ref.tripIdx];
+      if (!isTripAllowed(trip)) continue;
       const boardRt = getStopRealtime(trip, ref.pos);
       if (boardRt.cancelled) continue;
       const realDep = ref.depSec + (boardRt.delaySec ?? 0);
@@ -1689,34 +1710,59 @@ export async function planRaptorJourneys(params: {
         : a.totalDep - b.totalDep || a.totalArr - b.totalArr,
     );
   } else if (isArriveBy) {
-    // Tryb „Przyjazd na”: #1 to ZAWSZE „Najlepszy wyjazd” (na samej górze!), pod nim maks. 1 wcześniejszy zapas!
+    // Tryb „Przyjazd na”:
+    // Etykieta „Najlepszy wyjazd” NIGDY nie trafia do trasy z < 5 min zapasu ani przesiadką < 3 min,
+    // jeśli istnieje sensowna bezpieczna alternatywa z marginesem 5–25 min!
     const byLatestArrival = [...paretoMain].sort(
       (a, b) => b.totalArr - a.totalArr || b.totalDep - a.totalDep || a.score - b.score,
     );
-    const bestArrive = paretoMain[0] ?? null;
+    const isSafeArrive = (c: CandidatePath): boolean => {
+      const marginSec = afterSeconds - c.totalArr;
+      if (marginSec < 5 * 60) return false;
+      return c.steps.slice(1).every((s) => s.transferWaitSec >= 3 * 60);
+    };
+    const safePool = paretoMain.filter(isSafeArrive);
+    const preferredSafe = safePool
+      .filter((c) => afterSeconds - c.totalArr <= 25 * 60)
+      .sort((a, b) => {
+        const aIdeal = Math.abs((afterSeconds - a.totalArr) / 60 - 9);
+        const bIdeal = Math.abs((afterSeconds - b.totalArr) / 60 - 9);
+        if (Math.abs(aIdeal - bIdeal) > 2) return aIdeal - bIdeal;
+        return a.score - b.score;
+      });
+    const bestSafe = preferredSafe[0] ?? safePool[0] ?? null;
+    const latestTight = byLatestArrival.find((c) => afterSeconds - c.totalArr < 5 * 60) ?? null;
 
-    if (bestArrive) {
-      chosenKeys.add(bestArrive.dedupKey);
-      patternCounts.set(bestArrive.patternKey, 1);
-      chosenMain.push(bestArrive);
+    if (bestSafe) {
+      chosenKeys.add(bestSafe.dedupKey);
+      chosenMain.push(bestSafe);
     }
 
     if (!showMore) {
-      // Wybierz maks. 1 sensowny wcześniejszy zapas (najbliższy przyjazd ściśle przed #1)
-      const earlierCandidates = byLatestArrival.filter(
-        (c) => !chosenKeys.has(c.dedupKey) && (!bestArrive || c.totalArr < bestArrive.totalArr),
-      );
-      if (earlierCandidates.length > 0) {
-        // Jeśli w bliskim oknie (<= 25 min przed #1) jest szybsza lub równie bliska opcja — wybierz najlepszą;
-        // w przeciwnym razie weź pojedynczy najbliższy wcześniejszy kurs (bez 40-minutowych skoków ponad 1 zapas!).
-        const closeWindow = earlierCandidates.filter(
-          (c) => !bestArrive || bestArrive.totalArr - c.totalArr <= 25 * 60,
+      // Jeśli istnieje też opcja „na styk” (< 5 min zapasu), pokaż ją jako ostrzeżoną opcję „Mały zapas”
+      // obok bezpiecznego „Najlepszego wyjazdu”; w przeciwnym razie dołóż maks. 1 wcześniejszy zapas.
+      if (latestTight && !chosenKeys.has(latestTight.dedupKey)) {
+        chosenKeys.add(latestTight.dedupKey);
+        chosenMain.push(latestTight);
+      } else {
+        const anchor = bestSafe ?? byLatestArrival[0] ?? null;
+        if (anchor && !chosenKeys.has(anchor.dedupKey)) {
+          chosenKeys.add(anchor.dedupKey);
+          chosenMain.push(anchor);
+        }
+        const earlierCandidates = byLatestArrival.filter(
+          (c) => !chosenKeys.has(c.dedupKey) && (!anchor || c.totalArr < anchor.totalArr),
         );
-        const backupPool = closeWindow.length > 0 ? closeWindow : [earlierCandidates[0]];
-        const bestBackup = [...backupPool].sort((a, b) => b.totalArr - a.totalArr || a.score - b.score)[0];
-        if (bestBackup) {
-          chosenKeys.add(bestBackup.dedupKey);
-          chosenMain.push(bestBackup);
+        if (earlierCandidates.length > 0) {
+          const closeWindow = earlierCandidates.filter(
+            (c) => !anchor || anchor.totalArr - c.totalArr <= 25 * 60,
+          );
+          const backupPool = closeWindow.length > 0 ? closeWindow : [earlierCandidates[0]];
+          const bestBackup = [...backupPool].sort((a, b) => b.totalArr - a.totalArr || a.score - b.score)[0];
+          if (bestBackup) {
+            chosenKeys.add(bestBackup.dedupKey);
+            chosenMain.push(bestBackup);
+          }
         }
       }
     } else {
@@ -1728,7 +1774,7 @@ export async function planRaptorJourneys(params: {
       }
     }
 
-    // Sortowanie malejące od docelowej godziny: #1 = Najlepszy wyjazd (najbliżej deadline'u), niżej większy zapas!
+    // Sortowanie malejące od docelowej godziny (zachowuje pełną spójność kursorów before/after_arrival!)
     chosenMain.sort((a, b) => b.totalArr - a.totalArr || b.totalDep - a.totalDep);
   } else {
     const bestArrivalOverall = paretoMain.reduce((min, c) => Math.min(min, c.totalArr), Number.MAX_SAFE_INTEGER);
@@ -1785,10 +1831,44 @@ export async function planRaptorJourneys(params: {
   const fastestMainArrival = chosenMain.reduce((min, c) => Math.min(min, c.totalArr), Number.MAX_SAFE_INTEGER);
   const shortestMainDuration = chosenMain.reduce((min, c) => Math.min(min, c.totalDurationMin), Number.MAX_SAFE_INTEGER);
   const longestMainDuration = chosenMain.reduce((max, c) => Math.max(max, c.totalDurationMin), 0);
-  const hasDurationSpread = chosenMain.length > 1 && shortestMainDuration < longestMainDuration;
-  // W trybie „Przyjazd na” najlepszy wyjazd to #1 na górze listy (najbliżej deadline'u z najlepszym score)
+  const hasDurationSpread = chosenMain.length > 1 && longestMainDuration - shortestMainDuration >= 2;
+  // W trybie „Przyjazd na” etykieta „Najlepszy wyjazd” przysługuje wyłącznie opcji z bezpiecznym zapasem (>= 5 min)
+  // i przesiadkami >= 3 min (nigdy trasie z 1-minutowym zapasem, gdy istnieje bezpieczniejsza alternatywa!).
+  const safeChosenArrive =
+    isArriveBy && !strictCursor
+      ? chosenMain.filter(
+          (c) =>
+            afterSeconds - c.totalArr >= 5 * 60 &&
+            c.steps.slice(1).every((s) => s.transferWaitSec >= 3 * 60),
+        )
+      : [];
   const bestArriveByKey =
-    isArriveBy && !strictCursor && chosenMain.length > 0 ? chosenMain[0].dedupKey : null;
+    isArriveBy && !strictCursor && safeChosenArrive.length > 0
+      ? [...safeChosenArrive].sort((a, b) => {
+          const aDist = Math.abs((afterSeconds - a.totalArr) / 60 - 9);
+          const bDist = Math.abs((afterSeconds - b.totalArr) / 60 - 9);
+          if (Math.abs(aDist - bDist) > 2) return aDist - bDist;
+          return a.score - b.score;
+        })[0].dedupKey
+      : null;
+
+  const compassDirection = (from: CompactStop, to: CompactStop): string | undefined => {
+    const dLat = to.lat - from.lat;
+    const dLon = (to.lon - from.lon) * Math.cos(((from.lat + to.lat) / 2) * (Math.PI / 180));
+    if (Math.hypot(dLat, dLon) < 0.00012) return undefined;
+    const deg = ((Math.atan2(dLon, dLat) * 180) / Math.PI + 360) % 360;
+    const dirs = [
+      "na północ",
+      "na pn.-wsch.",
+      "na wschód",
+      "na pd.-wsch.",
+      "na południe",
+      "na pd.-zach.",
+      "na zachód",
+      "na pn.-zach.",
+    ];
+    return dirs[Math.round(deg / 45) % 8];
+  };
 
   const toNearbyStop = (stopIdx: number, walkMinutes: number, walkMeters: number): NearbyStop => {
     const s = tt.stops[stopIdx];
@@ -1853,7 +1933,34 @@ export async function planRaptorJourneys(params: {
         realtimeApplied: step.realtimeApplied,
         transferWalkMinutes: idx > 0 ? step.transferWalkMinutes : undefined,
         transferWalkMeters: idx > 0 ? step.transferWalkMeters : undefined,
-        transferWaitMinutes: idx > 0 ? Math.max(1, Math.round(step.transferWaitSec / 60)) : undefined,
+        transferWalkDirection:
+          idx > 0 && step.transferWalkMeters > 15
+            ? compassDirection(tt.stops[cand.steps[idx - 1].alightStopIdx], tt.stops[step.boardStopIdx])
+            : undefined,
+        transferWaitMinutes: idx > 0 ? Math.max(0, Math.round(step.transferWaitSec / 60)) : undefined,
+        scheduledTransferWaitMinutes:
+          idx > 0
+            ? Math.max(0, Math.round((step.scheduledDep - cand.steps[idx - 1].scheduledArr) / 60))
+            : undefined,
+        transferRisk:
+          idx > 0
+            ? (() => {
+                const prevStep = cand.steps[idx - 1];
+                const walkSec = step.transferWalkMinutes * 60;
+                const prevDelayed = (prevStep.delayMinutes ?? 0) >= 2;
+                if (
+                  step.transferWaitSec < 120 ||
+                  (walkSec > 0 && step.transferWaitSec < walkSec + 60) ||
+                  (prevDelayed && step.transferWaitSec < 180)
+                ) {
+                  return "threatened" as const;
+                }
+                if (step.tightTransfer || step.transferWaitSec < 180) {
+                  return "tight" as const;
+                }
+                return "ok" as const;
+              })()
+            : undefined,
         tightTransfer: idx > 0 ? step.tightTransfer : undefined,
         onDemand: onDemandRaw
           ? {
@@ -1900,6 +2007,8 @@ export async function planRaptorJourneys(params: {
       isBestArriveMatch: isArriveBy && cand.dedupKey === bestArriveByKey,
       isDirect: legs.length === 1,
       hasTightTransfer: cand.hasTightTransfer,
+      hasTransferRisk: legs.some((l) => l.transferRisk === "threatened"),
+      lowArriveMargin: isArriveBy && !strictCursor && afterSeconds - cand.totalArr < 5 * 60,
       earlierByMinutes: cand.earlierByMinutes,
       arriveBeforeMinutes: isArriveBy && !strictCursor ? Math.max(0, Math.round((afterSeconds - cand.totalArr) / 60)) : undefined,
       bunchingNote: cand.bunchingNote,

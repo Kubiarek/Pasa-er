@@ -36,7 +36,23 @@ export async function GET(request: NextRequest) {
     // Tryb planera: czyste, ujednolicone nazwy zespołów przystankowych (bez polskich znaków też działa!).
     if (mode === "planner") {
       const allStops = await getStopsSearchIndex(feed.id);
-      const grouped = new Map<string, { name: string; normalized: string; count: number }>();
+      const inferStopMunicipality = (name: string): string => {
+        const lower = name.toLocaleLowerCase("pl-PL");
+        if (lower.startsWith("police")) return "Police";
+        if (lower.startsWith("mierzyn")) return "Mierzyn · gm. Dobra";
+        if (lower.startsWith("dobra")) return "Dobra";
+        if (lower.startsWith("bezrzecze")) return "Bezrzecze · gm. Dobra";
+        if (lower.startsWith("wołczkowo") || lower.startsWith("wolczkowo")) return "Wołczkowo · gm. Dobra";
+        if (lower.startsWith("przecław") || lower.startsWith("przeclaw")) return "Przecław · gm. Kołbaskowo";
+        if (lower.startsWith("warzymice")) return "Warzymice · gm. Kołbaskowo";
+        if (lower.startsWith("kołbaskowo") || lower.startsWith("kolbaskowo")) return "Kołbaskowo";
+        if (lower.startsWith("tanowo")) return "Tanowo · gm. Police";
+        if (lower.startsWith("pilchowo")) return "Pilchowo · gm. Police";
+        if (lower.startsWith("radziszewo")) return "Radziszewo";
+        return "Szczecin";
+      };
+
+      const grouped = new Map<string, { name: string; normalized: string; count: number; lat: number; lon: number }>();
 
       for (const stop of allStops) {
         if (!queryTokens.every((token) => stop.normalized.includes(token))) continue;
@@ -45,7 +61,13 @@ export async function GET(request: NextRequest) {
         if (existing) {
           existing.count += 1;
         } else {
-          grouped.set(key, { name: stop.name.trim(), normalized: stop.normalized, count: 1 });
+          grouped.set(key, {
+            name: stop.name.trim(),
+            normalized: stop.normalized,
+            count: 1,
+            lat: stop.latitude,
+            lon: stop.longitude,
+          });
         }
       }
 
@@ -56,15 +78,23 @@ export async function GET(request: NextRequest) {
           if (b.count !== a.count) return b.count - a.count;
           return a.name.localeCompare(b.name, "pl-PL");
         })
-        .slice(0, 8);
+        .slice(0, 6);
 
       return NextResponse.json({
-        results: sortedGroups.map((group) => ({
-          type: "stop-group" as const,
-          label: group.name,
-          stopName: group.name,
-          stopCount: group.count,
-        })),
+        results: sortedGroups.map((group) => {
+          const muni = inferStopMunicipality(group.name);
+          const polesLabel =
+            group.count === 1 ? "1 stanowisko" : group.count < 5 ? `${group.count} stanowiska` : `${group.count} stanowisk`;
+          return {
+            type: "stop-group" as const,
+            label: group.name,
+            subtitle: `${muni} · przystanek ZDiTM (${polesLabel})`,
+            stopName: group.name,
+            stopCount: group.count,
+            latitude: group.lat,
+            longitude: group.lon,
+          };
+        }),
       });
     }
 

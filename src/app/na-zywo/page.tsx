@@ -4,16 +4,20 @@ import { LiveDashboard } from "./live-dashboard";
 
 export default function LivePage() {
   return (
-    <div className="min-h-screen bg-[#f7f8f6] text-[#14211d]">
+    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)]">
       <SiteHeader />
-      <main className="mx-auto max-w-5xl px-4 pb-20 pt-5 sm:px-6 lg:px-8">
+      <main className="mx-auto max-w-5xl px-3 pb-24 pt-4 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-center gap-3">
           <SmartBackButton />
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#29725a]">Szczecin · na żywo</p>
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--accent-text)]">
+            Szczecin · na żywo
+          </p>
         </div>
-        <h1 className="mt-3 text-3xl font-bold tracking-[-0.04em] sm:text-4xl">Sprawdź, co jedzie.</h1>
-        <p className="mt-2 max-w-xl text-sm leading-6 text-[#52615b]">
-          Bieżące pozycje autobusów i tramwajów GPS ZDiTM. Odświeżanie automatyczne co 10 sekund.
+        <h1 className="mt-2.5 text-2xl font-bold tracking-[-0.03em] text-[var(--text-primary)] sm:text-3xl">
+          Pojazdy na mapie
+        </h1>
+        <p className="mt-1 max-w-xl text-xs leading-5 text-[var(--text-secondary)] sm:text-sm">
+          Bieżące pozycje autobusów i tramwajów GPS ZDiTM. Odświeżanie co 10 sekund.
         </p>
         <LiveDashboard />
       </main>

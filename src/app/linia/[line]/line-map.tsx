@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
 
 import { escapeHtml, formatTransitMode } from "@/lib/format";
-import { addDirectionArrows, routeColorForMode, type LatLngTuple } from "@/lib/map-arrows";
+import { classifyZditmLine, lineColorHex } from "@/lib/line-style";
+import { addDirectionArrows, type LatLngTuple } from "@/lib/map-arrows";
 
 type Stop = { externalId: string; name: string; latitude: number; longitude: number; sequence: number };
 type Vehicle = {
@@ -49,7 +50,6 @@ export function LineMap({
     stopsRef.current = stops;
   }, [stops]);
 
-  // 1. Jednorazowe utworzenie mapy
   useEffect(() => {
     let active = true;
     let rafId: number | null = null;
@@ -93,12 +93,11 @@ export function LineMap({
     };
   }, []);
 
-  // 2. Aktualizacja trasy i przystanków (natychmiastowy podgląd + ulepszenie do polilinii GTFS ze strzałkami kierunku!)
   useEffect(() => {
     if (!ready || !mapRef.current || !layersRef.current) return;
     let active = true;
 
-    const color = routeColorForMode(mode, onDemand);
+    const color = lineColorHex(line, mode, onDemand);
     const drawLayers = (shapeLatLng: LatLngTuple[] | null) => {
       if (!mapRef.current || !layersRef.current) return;
       const { L, route, stops: stopLayer } = layersRef.current;
@@ -141,12 +140,15 @@ export function LineMap({
             zIndexOffset: 400,
             icon: L.divIcon({
               className: "",
-              html: `<div style="display:flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:999px;background:${isFirst ? color : "#14211d"};color:#fff;font-weight:800;font-size:10px;border:2px solid #fff;box-shadow:0 3px 8px rgba(20,33,29,0.3);">${isFirst ? "START" : "KONIEC"}</div>`,
+              html: `<div style="display:flex;align-items:center;justify-content:center;padding:2px 6px;border-radius:999px;background:${isFirst ? color : "#111827"};color:#fff;font-weight:800;font-size:10px;border:2px solid #fff;box-shadow:0 3px 8px rgba(0,0,0,0.35);">${isFirst ? "START" : "KONIEC"}</div>`,
               iconSize: [50, 20],
               iconAnchor: [25, 10],
             }),
           })
-            .bindTooltip(`<strong>${isFirst ? "Początek" : "Koniec"}:</strong> ${safeName}`, { direction: "top", offset: [0, -10] })
+            .bindTooltip(`<strong>${isFirst ? "Początek" : "Koniec"}:</strong> ${safeName}`, {
+              direction: "top",
+              offset: [0, -10],
+            })
             .on("click", () => router.push(`/przystanek/${encodeURIComponent(stop.externalId)}`))
             .addTo(stopLayer);
           return;
@@ -176,7 +178,6 @@ export function LineMap({
       });
     };
 
-    // Natychmiast narysuj przystanki, zanim przyjdzie dokładny shape z sieci
     drawLayers(null);
 
     async function loadShape() {
@@ -196,7 +197,6 @@ export function LineMap({
     };
   }, [line, mode, onDemand, ready, router, shapeId, tripId]);
 
-  // 3. Odświeżanie wyłącznie markerów pojazdów TEJ linii co 10 s (bez resetu zoomu)
   useEffect(() => {
     if (!ready || !layersRef.current) return;
     let active = true;
@@ -214,8 +214,18 @@ export function LineMap({
         const safeLine = escapeHtml(line);
 
         for (const vehicle of matching) {
-          const delayed = (vehicle.delayMinutes ?? 0) > 0;
-          const tram = vehicle.mode === "TRAM";
+          const delay = vehicle.delayMinutes ?? 0;
+          const cat = classifyZditmLine(vehicle.line, vehicle.mode);
+          const cls = [
+            "vehicle-marker",
+            cat === "tram" ? "vehicle-marker--tram" : "",
+            cat === "fast" ? "vehicle-marker--fast" : "",
+            cat === "night" ? "vehicle-marker--night" : "",
+            delay >= 5 ? "vehicle-marker--severe-delay" : delay > 0 ? "vehicle-marker--delayed" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+
           const safeMode = escapeHtml(formatTransitMode(vehicle.mode));
           const safeHeadsign = escapeHtml(vehicle.headsign ?? "brak kierunku");
           const delayText =
@@ -231,7 +241,7 @@ export function LineMap({
             zIndexOffset: 800,
             icon: L.divIcon({
               className: "",
-              html: `<span class="vehicle-marker ${tram ? "vehicle-marker--tram" : ""} ${delayed ? "vehicle-marker--delayed" : ""}">${safeLine}</span>`,
+              html: `<span class="${cls}">${safeLine}</span>`,
               iconSize: [32, 32],
               iconAnchor: [16, 16],
             }),
@@ -244,7 +254,7 @@ export function LineMap({
             .addTo(vehicleLayer);
         }
       } catch {
-        // Ignoruj przejściowe błędy sieciowe dla warstwy pojazdów
+        // Ignoruj przejściowe błędy sieciowe
       }
     }
 
@@ -257,11 +267,11 @@ export function LineMap({
   }, [line, ready, router]);
 
   return (
-    <div className="relative mt-5 overflow-hidden rounded-2xl border border-[#dce3de] bg-[#eef3f0]">
+    <div className="relative mt-4 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
       <div className="h-72 w-full sm:h-80" ref={containerRef} aria-label={`Mapa linii ${line}`} />
-      <div className="pointer-events-none absolute top-3 left-3 z-[400] flex flex-wrap gap-1.5">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#14211d]/90 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm">
-          <span className={`size-2 rounded-full ${liveCount > 0 ? "animate-pulse bg-[#4ade80]" : "bg-[#94a3b8]"}`} />
+      <div className="pointer-events-none absolute top-3 left-3 z-400 flex flex-wrap gap-1.5">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0b0d10]/90 px-2.5 py-1 text-[11px] font-semibold text-[#f3f4f6] tabular-nums shadow-sm">
+          <span className={`size-2 rounded-full ${liveCount > 0 ? "animate-pulse bg-[#34d399]" : "bg-[#6b7280]"}`} />
           {liveCount > 0
             ? `${liveCount} ${liveCount === 1 ? "pojazd" : liveCount < 5 ? "pojazdy" : "pojazdów"} linii ${line} na żywo`
             : `Brak aktywnych pojazdów linii ${line}`}

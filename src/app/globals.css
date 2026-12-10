@@ -1,15 +1,75 @@
 @import "tailwindcss";
 @import "leaflet/dist/leaflet.css";
 
-:root {
-  --background: #f7f8f6;
-  --foreground: #14211d;
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant light (&:where(.light, .light *));
+
+/* Domyślny motyw: czysty, wysoko-kontrastowy Dark Mode (#0B0D10 / #14171D / #1B1F27) */
+:root,
+.dark {
+  color-scheme: dark;
+  --bg-app: #0b0d10;
+  --bg-card: #14171d;
+  --bg-elevated: #1b1f27;
+  --bg-hover: #232833;
+  --bg-header: rgba(11, 13, 16, 0.88);
+  --bg-nav: rgba(16, 19, 24, 0.94);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+  --text-muted: #6b7280;
+  --accent: #10b981;
+  --accent-hover: #059669;
+  --accent-soft: rgba(16, 185, 129, 0.14);
+  --accent-border: rgba(16, 185, 129, 0.34);
+  --accent-text: #34d399;
+  --danger-soft: rgba(239, 68, 68, 0.14);
+  --danger-border: rgba(239, 68, 68, 0.32);
+  --danger-text: #f87171;
+  --warn-soft: rgba(245, 158, 11, 0.14);
+  --warn-border: rgba(245, 158, 11, 0.32);
+  --warn-text: #fbbf24;
+  --info-soft: rgba(59, 130, 246, 0.14);
+  --info-border: rgba(59, 130, 246, 0.32);
+  --info-text: #60a5fa;
+}
+
+/* Czysty, neutralny Light Mode */
+.light {
+  color-scheme: light;
+  --bg-app: #f4f5f7;
+  --bg-card: #ffffff;
+  --bg-elevated: #f8f9fb;
+  --bg-hover: #eef0f4;
+  --bg-header: rgba(244, 245, 247, 0.9);
+  --bg-nav: rgba(255, 255, 255, 0.96);
+  --border-subtle: #e2e5ec;
+  --border-strong: #cbd1dc;
+  --text-primary: #111318;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+  --accent: #059669;
+  --accent-hover: #047857;
+  --accent-soft: rgba(5, 150, 105, 0.1);
+  --accent-border: rgba(5, 150, 105, 0.3);
+  --accent-text: #047857;
+  --danger-soft: #fef2f2;
+  --danger-border: #fecaca;
+  --danger-text: #b91c1c;
+  --warn-soft: #fffbeb;
+  --warn-border: #fde68a;
+  --warn-text: #b45309;
+  --info-soft: #eff6ff;
+  --info-border: #bfdbfe;
+  --info-text: #1d4ed8;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-background: var(--bg-app);
+  --color-foreground: var(--text-primary);
   --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
 }
 
 * {
@@ -20,44 +80,98 @@
 html {
   scroll-behavior: smooth;
   overscroll-behavior-y: none;
+  background: var(--bg-app);
+  color: var(--text-primary);
 }
 
 body {
   margin: 0;
-  background: var(--background);
-  color: var(--foreground);
+  background: var(--bg-app);
+  color: var(--text-primary);
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Izolacja warstw Leaflet — mapy nigdy nie najeżdżają na dolne menu, nagłówek ani modale */
 .leaflet-container {
   isolation: isolate;
   z-index: 0;
+  font-family: var(--font-geist-sans), system-ui, sans-serif;
+}
+
+/* Subtelne przyciemnienie kafelków OSM w Dark Mode dla wygody oczu w nocy */
+.dark .leaflet-tile-pane {
+  filter: brightness(0.86) contrast(1.06) saturate(0.88);
+}
+
+.dark .leaflet-control-zoom a {
+  background-color: #14171d;
+  color: #f3f4f6;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.dark .leaflet-control-zoom a:hover {
+  background-color: #1b1f27;
+}
+
+.dark .leaflet-control-attribution {
+  background: rgba(11, 13, 16, 0.78);
+  color: #9ca3af;
+}
+
+.dark .leaflet-control-attribution a {
+  color: #60a5fa;
 }
 
 .vehicle-marker {
   display: flex;
-  height: 32px;
-  min-width: 32px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 5px;
   align-items: center;
   justify-content: center;
   border: 2px solid #ffffff;
   border-radius: 999px;
-  background: #29725a;
-  box-shadow: 0 2px 8px rgba(20, 33, 29, 0.35);
+  background: #059669;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
   color: #ffffff;
   font: 700 11px/1 var(--font-geist-sans), sans-serif;
-}
-
-.vehicle-marker--delayed {
-  background: #c85c35;
+  font-variant-numeric: tabular-nums;
 }
 
 .vehicle-marker--tram {
-  border-radius: 9px;
+  border-radius: 8px;
   background: #2563eb;
 }
 
-/* Opóźniony tramwaj: zachowuje kształt tramwaju, ale ma wyraźny alarmowy kolor. */
+.vehicle-marker--fast {
+  background: #dc2626;
+}
+
+.vehicle-marker--night {
+  background: #4f46e5;
+}
+
+.vehicle-marker--delayed {
+  background: #d97706;
+}
+
+.vehicle-marker--severe-delay {
+  background: #dc2626;
+}
+
 .vehicle-marker--tram.vehicle-marker--delayed {
-  border-radius: 9px;
-  background: #c85c35;
+  border-radius: 8px;
+  background: #d97706;
+}
+
+/* Ukryty scrollbar dla poziomych pasków (Przypięte miejsca / filtry) */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

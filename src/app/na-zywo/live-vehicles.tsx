@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 
 import { VehicleAmenities } from "@/components/vehicle-amenities";
 import { formatTransitMode } from "@/lib/format";
+import { lineSolidBadgeClass } from "@/lib/line-style";
 import type { LiveVehiclesPayload } from "./live-dashboard";
 
 function delayLabel(minutes: number | null) {
@@ -33,32 +34,34 @@ export function LiveVehicles({
 
   if (error) {
     return (
-      <p className="mt-10 rounded-2xl border border-[#e8c7bb] bg-[#fff7f4] p-5 text-sm text-[#82371f]">
+      <p className="mt-6 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger-text)]">
         Nie udało się odświeżyć danych. Spróbuj ponownie za chwilę.
       </p>
     );
   }
 
   return (
-    <section className="mt-10">
-      <div className="flex flex-col justify-between gap-5 border-b border-[#dce3de] pb-5 sm:flex-row sm:items-end">
+    <section className="mt-7">
+      <div className="flex flex-col justify-between gap-4 border-b border-[var(--border-subtle)] pb-4 sm:flex-row sm:items-end">
         <div>
-          <p className="text-sm font-medium text-[#29725a]">Aktualne dane ZDiTM</p>
-          <h2 className="mt-1 text-3xl font-semibold tracking-tight">Co jeździ teraz po Szczecinie</h2>
-          <p className="mt-2 text-sm text-[#65736c]">
+          <p className="text-xs font-semibold text-[var(--accent-text)]">Aktualne dane ZDiTM</p>
+          <h2 className="mt-0.5 text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
+            Aktywne pojazdy w Szczecinie
+          </h2>
+          <p className="mt-1 text-xs text-[var(--text-secondary)] tabular-nums">
             {data
               ? `${data.vehicles.length} pojazdów · odświeżono ${new Intl.DateTimeFormat("pl-PL", {
                   hour: "2-digit",
                   minute: "2-digit",
                   second: "2-digit",
                 }).format(new Date(data.fetchedAt))}`
-              : "Pobieranie bieżących informacji…"}
+              : "Pobieranie bieżących informacji..."}
           </p>
         </div>
-        <label className="text-sm font-medium">
-          Szukaj linii
+        <label className="text-xs font-semibold text-[var(--text-secondary)]">
+          Filtr linii
           <input
-            className="ml-3 w-24 rounded-lg border border-[#cfd9d3] bg-white px-3 py-2 outline-none focus:border-[#29725a]"
+            className="ml-2.5 w-24 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)]"
             value={lineFilter}
             onChange={(event) => setLineFilter(event.target.value)}
             placeholder="np. 7"
@@ -66,34 +69,44 @@ export function LiveVehicles({
         </label>
       </div>
 
-      <div className="divide-y divide-[#e4e9e6]">
+      <div className="mt-3 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)]">
         {data && visibleVehicles.length === 0 ? (
-          <p className="py-8 text-sm text-[#65736c]">Brak aktywnych pojazdów pasujących do filtra linii.</p>
+          <p className="px-4 py-6 text-sm text-[var(--text-secondary)]">
+            Brak aktywnych pojazdów pasujących do filtra linii.
+          </p>
         ) : (
           visibleVehicles.map((vehicle) => {
-            const delayed = (vehicle.delayMinutes ?? 0) > 0;
+            const delay = vehicle.delayMinutes;
+            const delayColor =
+              delay !== null && delay >= 4
+                ? "text-[var(--danger-text)]"
+                : delay !== null && delay > 0
+                  ? "text-[var(--warn-text)]"
+                  : delay !== null && delay <= 0
+                    ? "text-[var(--accent-text)]"
+                    : "text-[var(--text-secondary)]";
+
             return (
               <article
-                className="grid grid-cols-[auto_1fr] gap-x-4 py-5 sm:grid-cols-[auto_1fr_auto] sm:items-center"
+                className="grid grid-cols-[auto_1fr] gap-x-3.5 px-4 py-3.5 sm:grid-cols-[auto_1fr_auto] sm:items-center"
                 key={vehicle.id}
               >
                 <Link
                   href={`/linia/${encodeURIComponent(vehicle.line)}`}
                   title={`Zobacz rozkład linii ${vehicle.line}`}
-                  className={`flex h-11 min-w-11 items-center justify-center rounded-xl px-2 text-sm font-bold transition ${
-                    vehicle.mode === "TRAM"
-                      ? "bg-[#e3ecf9] text-[#234a85] hover:bg-[#d2e2f7]"
-                      : "bg-[#e2f0e9] text-[#1f604a] hover:bg-[#cfe7db]"
-                  }`}
+                  className={`flex h-10 min-w-10 items-center justify-center rounded-xl px-2 text-sm font-bold tabular-nums transition ${lineSolidBadgeClass(
+                    vehicle.line,
+                    vehicle.mode,
+                  )}`}
                 >
                   {vehicle.line}
                 </Link>
                 <Link href={`/pojazd/${vehicle.id}`} className="group min-w-0">
-                  <h3 className="font-semibold transition group-hover:text-[#29725a]">
+                  <h3 className="truncate text-sm font-semibold text-[var(--text-primary)] transition group-hover:text-[var(--accent-text)]">
                     {vehicle.headsign ?? "Kierunek w trakcie aktualizacji"}
                   </h3>
-                  <p className="mt-1 text-sm text-[#65736c]">
-                    {formatTransitMode(vehicle.mode)} · Następny przystanek: {vehicle.nextStop ?? "brak danych"}
+                  <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                    {formatTransitMode(vehicle.mode)} · Następny: {vehicle.nextStop ?? "brak danych"}
                   </p>
                   <VehicleAmenities
                     compact
@@ -102,13 +115,12 @@ export function LiveVehicles({
                       occupancyStatus: vehicle.occupancyStatus,
                       ticketMachine: vehicle.ticketMachine,
                       stuck: vehicle.stuck,
+                      fleetNumber: vehicle.fleetNumber,
                     }}
                   />
                 </Link>
                 <p
-                  className={`col-start-2 mt-2 text-sm font-medium sm:col-start-auto sm:mt-0 ${
-                    delayed ? "text-[#a34a31]" : "text-[#52615b]"
-                  }`}
+                  className={`col-start-2 mt-1.5 text-xs font-semibold tabular-nums sm:col-start-auto sm:mt-0 ${delayColor}`}
                 >
                   {delayLabel(vehicle.delayMinutes)}
                 </p>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Calendar, ChevronDown, ChevronLeft, ChevronRight, Clock, Minus, Plus, X } from "lucide-react";
 
 export type TimeType = "depart" | "arrive";
 
@@ -19,12 +20,12 @@ const WEEKDAY_HEADERS = ["Pn", "Wt", "Śr", "Cz", "Pt", "So", "Nd"];
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 const MINUTE_STEPS = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
 
-function formatShortPolishDate(dateKey: string): string {
-  if (!dateKey) return "Wybierz datę";
+function formatShortPolishDate(dateKey: string, todayKey: string, tomorrowKey: string): string {
+  if (!dateKey || dateKey === todayKey) return "Dziś";
+  if (dateKey === tomorrowKey) return "Jutro";
   const parsed = new Date(`${dateKey}T12:00:00.000Z`);
   if (Number.isNaN(parsed.getTime())) return dateKey;
   return new Intl.DateTimeFormat("pl-PL", {
-    weekday: "short",
     day: "numeric",
     month: "short",
     timeZone: "UTC",
@@ -84,10 +85,6 @@ function nowWarsawDateTime(offsetMinutes = 0, roundUpTo5 = false): { date: strin
   };
 }
 
-function nowWarsawClock(offsetMinutes = 0, roundUpTo5 = false): string {
-  return nowWarsawDateTime(offsetMinutes, roundUpTo5).time;
-}
-
 function parseTimeParts(timeStr: string): { hour: number; minute: number } {
   const [h, m] = timeStr.split(":").map(Number);
   return {
@@ -112,6 +109,10 @@ function buildCalendarCells(year: number, monthIndex: number): (string | null)[]
   return cells;
 }
 
+/**
+ * Kompaktowa pigułka wyboru czasu (`Odjazd: Teraz ▾` / `Przyjazd: 12:00 ▾`).
+ * Kliknięcie otwiera czysty popover (desktop) lub bottom sheet (mobile).
+ */
 export function DateTimePicker({
   date,
   time,
@@ -122,60 +123,31 @@ export function DateTimePicker({
   dayAfterKey,
   onChange,
 }: DateTimePickerProps) {
+  const [open, setOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
-  const [timeOpen, setTimeOpen] = useState(false);
   const [viewYear, setViewYear] = useState(2026);
   const [viewMonth, setViewMonth] = useState(0);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
     const onPointerDown = (event: MouseEvent) => {
       if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
-        setCalendarOpen(false);
-        setTimeOpen(false);
+        setOpen(false);
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setCalendarOpen(false);
-        setTimeOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("mousedown", onPointerDown);
     return () => {
-      document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("mousedown", onPointerDown);
     };
-  }, []);
+  }, [open]);
 
-  const openCalendar = () => {
-    const refDate = date || todayKey;
-    if (refDate && /^\d{4}-\d{2}-\d{2}$/.test(refDate)) {
-      const [y, m] = refDate.split("-").map(Number);
-      setViewYear(y);
-      setViewMonth(m - 1);
-    }
-    setTimeOpen(false);
-    setCalendarOpen((prev) => !prev);
-  };
-
-  const openTimePopover = () => {
-    setCalendarOpen(false);
-    setTimeOpen((prev) => !prev);
-  };
-
-  const shiftMonth = (delta: number) => {
-    const next = new Date(Date.UTC(viewYear, viewMonth + delta, 1));
-    setViewYear(next.getUTCFullYear());
-    setViewMonth(next.getUTCMonth());
-  };
-
-  const isCustomDate = Boolean(date && date !== todayKey && date !== tomorrowKey && date !== dayAfterKey);
   const { hour: selectedHour, minute: selectedMinute } = parseTimeParts(time || "08:00");
-  const calendarCells = buildCalendarCells(viewYear, viewMonth);
-
-  // Bieżący czas w Warszawie (wyliczany wyłącznie po hydracji, gdy `todayKey` jest już ustawione)
   const isSelectedToday = Boolean(todayKey && date === todayKey);
   const currentNow = todayKey ? nowWarsawDateTime(0) : null;
   const currentNowParts = currentNow ? parseTimeParts(currentNow.time) : null;
@@ -184,30 +156,20 @@ export function DateTimePicker({
       ? currentNowParts.hour * 60 + currentNowParts.minute
       : null;
 
-  const isHourDisabledToday = (h: number): boolean => {
-    if (minTodayTotalMin === null) return false;
-    return h * 60 + 59 < minTodayTotalMin;
-  };
-
-  const isMinuteDisabledToday = (h: number, m: number): boolean => {
-    if (minTodayTotalMin === null) return false;
-    return h * 60 + m < minTodayTotalMin;
-  };
+  const isHourDisabledToday = (h: number) => minTodayTotalMin !== null && h * 60 + 59 < minTodayTotalMin;
+  const isMinuteDisabledToday = (h: number, m: number) => minTodayTotalMin !== null && h * 60 + m < minTodayTotalMin;
 
   const canStepBackward = (deltaMinutes: number): boolean => {
     if (minTodayTotalMin === null) return true;
-    const baseTime = time || currentNow?.time || "00:00";
-    const shifted = addMinutesToClock(date || todayKey, baseTime, deltaMinutes);
+    const shifted = addMinutesToClock(date || todayKey, time || currentNow?.time || "00:00", deltaMinutes);
     if (shifted.date < todayKey) return false;
     if (shifted.date === todayKey && currentNow && shifted.time < currentNow.time) return false;
     return true;
   };
 
   const stepTime = (deltaMinutes: number) => {
-    const baseTime = time || nowWarsawClock();
-    const baseDate = date || todayKey;
-    const shifted = addMinutesToClock(baseDate, baseTime, deltaMinutes);
-    // Nie pozwalaj cofać zegara w przeszłość poniżej bieżącej minuty na „Dziś”
+    const now = nowWarsawDateTime(0);
+    const shifted = addMinutesToClock(date || now.date, time || now.time, deltaMinutes);
     if (deltaMinutes < 0 && todayKey && currentNow) {
       if (shifted.date < todayKey || (shifted.date === todayKey && shifted.time < currentNow.time)) {
         onChange({ date: currentNow.date, time: currentNow.time, timeType, isLiveNow: timeType === "depart" });
@@ -220,12 +182,11 @@ export function DateTimePicker({
   const switchTimeType = (nextType: TimeType) => {
     if (nextType === timeType) return;
     if (nextType === "arrive") {
-      // Jeśli wcześniej było „Teraz”, proponujemy przyjazd za +30 min (z poprawną zmianą daty po 23:30!).
       if (isLiveNow) {
         const next = nowWarsawDateTime(30, true);
         onChange({ date: next.date, time: next.time, timeType: "arrive", isLiveNow: false });
       } else {
-        onChange({ date: date || todayKey, time: time || "11:30", timeType: "arrive", isLiveNow: false });
+        onChange({ date: date || todayKey, time: time || "12:00", timeType: "arrive", isLiveNow: false });
       }
     } else {
       const current = nowWarsawDateTime(0);
@@ -233,439 +194,414 @@ export function DateTimePicker({
     }
   };
 
-  // Jeśli użytkownik ma wybrane „Dziś” i klika stały skrót (np. 08:00 o 23:27),
-  // a ta godzina już dziś minęła, automatycznie przełączamy na „Jutro”.
-  const resolveFixedPresetDate = (presetTime: string): string => {
-    const activeDate = date || todayKey;
-    if (activeDate === todayKey && tomorrowKey && presetTime < nowWarsawClock(0)) {
-      return tomorrowKey;
+  const toggleCalendar = () => {
+    const refDate = date || todayKey;
+    if (refDate && /^\d{4}-\d{2}-\d{2}$/.test(refDate)) {
+      const [y, m] = refDate.split("-").map(Number);
+      setViewYear(y);
+      setViewMonth(m - 1);
     }
-    return activeDate;
+    setCalendarOpen((prev) => !prev);
   };
 
-  const quickPresets =
-    timeType === "arrive"
-      ? [
-          {
-            label: "Za 30 min",
-            action: () => {
-              const next = nowWarsawDateTime(30, true);
-              onChange({ date: next.date, time: next.time, timeType: "arrive", isLiveNow: false });
-            },
-          },
-          {
-            label: "Za 1 godz.",
-            action: () => {
-              const next = nowWarsawDateTime(60, true);
-              onChange({ date: next.date, time: next.time, timeType: "arrive", isLiveNow: false });
-            },
-          },
-          { label: "08:00", action: () => onChange({ date: resolveFixedPresetDate("08:00"), time: "08:00", timeType: "arrive", isLiveNow: false }) },
-          { label: "09:00", action: () => onChange({ date: resolveFixedPresetDate("09:00"), time: "09:00", timeType: "arrive", isLiveNow: false }) },
-          { label: "11:30", action: () => onChange({ date: resolveFixedPresetDate("11:30"), time: "11:30", timeType: "arrive", isLiveNow: false }) },
-          { label: "16:00", action: () => onChange({ date: resolveFixedPresetDate("16:00"), time: "16:00", timeType: "arrive", isLiveNow: false }) },
-        ]
-      : [
-          {
-            label: "+15 min",
-            action: () => {
-              const next = nowWarsawDateTime(15);
-              onChange({ date: next.date, time: next.time, timeType: "depart", isLiveNow: false });
-            },
-          },
-          {
-            label: "+30 min",
-            action: () => {
-              const next = nowWarsawDateTime(30);
-              onChange({ date: next.date, time: next.time, timeType: "depart", isLiveNow: false });
-            },
-          },
-          { label: "Rano 07:30", action: () => onChange({ date: resolveFixedPresetDate("07:30"), time: "07:30", timeType: "depart", isLiveNow: false }) },
-          { label: "08:00", action: () => onChange({ date: resolveFixedPresetDate("08:00"), time: "08:00", timeType: "depart", isLiveNow: false }) },
-          { label: "12:00", action: () => onChange({ date: resolveFixedPresetDate("12:00"), time: "12:00", timeType: "depart", isLiveNow: false }) },
-          { label: "16:00", action: () => onChange({ date: resolveFixedPresetDate("16:00"), time: "16:00", timeType: "depart", isLiveNow: false }) },
-        ];
+  const shiftMonth = (delta: number) => {
+    const next = new Date(Date.UTC(viewYear, viewMonth + delta, 1));
+    setViewYear(next.getUTCFullYear());
+    setViewMonth(next.getUTCMonth());
+  };
+
+  const calendarCells = buildCalendarCells(viewYear, viewMonth);
+  const dayLabel = formatShortPolishDate(date, todayKey, tomorrowKey);
+  const pillSummary =
+    timeType === "depart" && isLiveNow
+      ? "Odjazd: Teraz"
+      : `${timeType === "arrive" ? "Przyjazd" : "Odjazd"}: ${dayLabel !== "Dziś" ? `${dayLabel}, ` : ""}${time || "08:00"}`;
 
   return (
-    <div ref={wrapperRef} className="relative mt-4 rounded-2xl border border-[#e6ece8] bg-[#f8faf9] p-3 sm:p-3.5">
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        {/* Wybór dnia + własny kalendarz */}
-        <div className="relative flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex rounded-xl bg-[#eaefec] p-1 text-xs font-semibold">
-            <button
-              type="button"
-              onClick={() => {
-                setCalendarOpen(false);
-                const now = nowWarsawDateTime(0);
-                if (timeType === "depart") {
-                  onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
-                  return;
-                }
-                const currentTimeVal = time || now.time;
-                if (currentTimeVal < now.time) {
-                  const nextArrive = nowWarsawDateTime(30, true);
-                  onChange({ date: nextArrive.date, time: nextArrive.time, timeType: "arrive", isLiveNow: false });
-                } else {
-                  onChange({ date: now.date, time: currentTimeVal, timeType: "arrive", isLiveNow: false });
-                }
-              }}
-              className={`rounded-lg px-3 py-1.5 transition ${
-                Boolean(todayKey) && date === todayKey
-                  ? "bg-white text-[#14211d] shadow-2xs"
-                  : "text-[#56665f] hover:text-[#14211d]"
-              }`}
-            >
-              Dziś
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCalendarOpen(false);
-                onChange({
-                  date: tomorrowKey,
-                  time: date === todayKey && isLiveNow ? "08:00" : time || "08:00",
-                  timeType,
-                  isLiveNow: false,
-                });
-              }}
-              className={`rounded-lg px-3 py-1.5 transition ${
-                Boolean(tomorrowKey) && date === tomorrowKey
-                  ? "bg-white text-[#14211d] shadow-2xs"
-                  : "text-[#56665f] hover:text-[#14211d]"
-              }`}
-            >
-              Jutro
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCalendarOpen(false);
-                onChange({
-                  date: dayAfterKey,
-                  time: date === todayKey && isLiveNow ? "08:00" : time || "08:00",
-                  timeType,
-                  isLiveNow: false,
-                });
-              }}
-              className={`rounded-lg px-3 py-1.5 transition ${
-                Boolean(dayAfterKey) && date === dayAfterKey
-                  ? "bg-white text-[#14211d] shadow-2xs"
-                  : "text-[#56665f] hover:text-[#14211d]"
-              }`}
-            >
-              Pojutrze
-            </button>
-          </div>
+    <div ref={wrapperRef} className="relative min-w-0 flex-1">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen((prev) => !prev);
+          setCalendarOpen(false);
+        }}
+        className={`flex h-10 w-full items-center justify-between gap-2 rounded-xl border px-3 text-xs font-semibold transition ${
+          open || timeType === "arrive" || !isLiveNow
+            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+            : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+        }`}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <Clock className="size-3.5 shrink-0" strokeWidth={2} />
+          <span className="truncate tabular-nums">{pillSummary}</span>
+        </span>
+        <ChevronDown
+          className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+          strokeWidth={2}
+        />
+      </button>
 
-          <button
-            type="button"
-            aria-expanded={calendarOpen}
-            onClick={openCalendar}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-              isCustomDate || calendarOpen
-                ? "border-[#29725a] bg-[#eaf5ef] text-[#1c5743]"
-                : "border-[#d6e0da] bg-white text-[#34453e] hover:border-[#29725a]"
-            }`}
-          >
-            <span aria-hidden="true">📅</span>
-            <span>{isCustomDate ? formatShortPolishDate(date) : "Inny dzień"}</span>
-          </button>
-
-          {calendarOpen && (
-            <div className="absolute left-0 top-full z-40 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-[#d6e0da] bg-white p-3.5 shadow-[0_20px_50px_rgba(20,33,29,0.18)]">
-              <div className="mb-3 flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => shiftMonth(-1)}
-                  aria-label="Poprzedni miesiąc"
-                  className="flex size-8 items-center justify-center rounded-xl text-sm font-bold text-[#495a53] transition hover:bg-[#edf5f0]"
-                >
-                  ‹
-                </button>
-                <span className="text-sm font-bold text-[#14211d]">{formatMonthYear(viewYear, viewMonth)}</span>
-                <button
-                  type="button"
-                  onClick={() => shiftMonth(1)}
-                  aria-label="Następny miesiąc"
-                  className="flex size-8 items-center justify-center rounded-xl text-sm font-bold text-[#495a53] transition hover:bg-[#edf5f0]"
-                >
-                  ›
-                </button>
-              </div>
-
-              <div className="mb-1 grid grid-cols-7 text-center text-[11px] font-semibold text-[#788780]">
-                {WEEKDAY_HEADERS.map((day) => (
-                  <span key={day} className="py-1">
-                    {day}
-                  </span>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-7 gap-1 text-center text-xs">
-                {calendarCells.map((cellDate, idx) => {
-                  if (!cellDate) return <span key={`empty-${idx}`} />;
-                  const dayNum = Number(cellDate.slice(8, 10));
-                  const isSelected = cellDate === date;
-                  const isToday = cellDate === todayKey;
-                  const isPast = Boolean(todayKey && cellDate < todayKey);
-
-                  return (
-                    <button
-                      key={cellDate}
-                      type="button"
-                      disabled={isPast}
-                      onClick={() => {
-                        const now = nowWarsawDateTime(0);
-                        if (cellDate === now.date && timeType === "depart") {
-                          onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
-                        } else {
-                          const chosenTime = cellDate !== todayKey && isLiveNow ? "08:00" : time || "08:00";
-                          if (cellDate === now.date && chosenTime < now.time) {
-                            const nextArrive = nowWarsawDateTime(30, true);
-                            onChange({ date: nextArrive.date, time: nextArrive.time, timeType: "arrive", isLiveNow: false });
-                          } else {
-                            onChange({
-                              date: cellDate,
-                              time: chosenTime,
-                              timeType,
-                              isLiveNow: false,
-                            });
-                          }
-                        }
-                        setCalendarOpen(false);
-                      }}
-                      className={`flex h-8 w-full items-center justify-center rounded-xl font-semibold transition ${
-                        isSelected
-                          ? "bg-[#29725a] text-white shadow-2xs"
-                          : isToday
-                            ? "bg-[#e7f4ed] text-[#1c5743] ring-1 ring-[#99cbb4]"
-                            : isPast
-                              ? "cursor-not-allowed text-[#c2ccc7]"
-                              : "text-[#14211d] hover:bg-[#edf5f0]"
-                      }`}
-                    >
-                      {dayNum}
-                    </button>
-                  );
-                })}
-              </div>
+      {open && (
+        <>
+          {/* Tło przyciemniające tylko na mobile (bottom sheet) */}
+          <div
+            className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"
+            onClick={() => setOpen(false)}
+          />
+          <div className="fixed inset-x-0 bottom-0 z-50 max-h-[84dvh] overflow-y-auto rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl md:absolute md:inset-x-auto md:bottom-auto md:left-0 md:top-full md:mt-2 md:w-[340px] md:rounded-2xl md:p-4">
+            <div className="mb-3 flex items-center justify-between md:hidden">
+              <span className="text-sm font-bold text-[var(--text-primary)]">Czas podróży</span>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Zamknij wybór czasu"
+                className="rounded-lg p-1 text-[var(--text-secondary)]"
+              >
+                <X className="size-4" strokeWidth={2} />
+              </button>
             </div>
-          )}
-        </div>
 
-        {/* Przełącznik Odjazd / Przyjazd na + godzina */}
-        <div className="relative flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-xl bg-[#eaefec] p-1 text-xs font-semibold">
-            <button
-              type="button"
-              onClick={() => switchTimeType("depart")}
-              className={`rounded-lg px-2.5 py-1.5 transition ${
-                timeType === "depart" ? "bg-white text-[#14211d] shadow-2xs" : "text-[#56665f] hover:text-[#14211d]"
-              }`}
-            >
-              Odjazd
-            </button>
-            <button
-              type="button"
-              onClick={() => switchTimeType("arrive")}
-              className={`rounded-lg px-2.5 py-1.5 transition ${
-                timeType === "arrive" ? "bg-[#14211d] text-white shadow-2xs" : "text-[#56665f] hover:text-[#14211d]"
-              }`}
-            >
-              Przyjazd na
-            </button>
-          </div>
+            {/* Przełącznik Odjazd o / Przyjazd na */}
+            <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => switchTimeType("depart")}
+                className={`rounded-lg py-1.5 transition ${
+                  timeType === "depart"
+                    ? "bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                Odjazd o
+              </button>
+              <button
+                type="button"
+                onClick={() => switchTimeType("arrive")}
+                className={`rounded-lg py-1.5 transition ${
+                  timeType === "arrive"
+                    ? "bg-[var(--accent)] text-white shadow-xs"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                Przyjazd na
+              </button>
+            </div>
 
-          {timeType === "depart" && (
-            <button
-              type="button"
-              onClick={() => {
-                setTimeOpen(false);
-                const now = nowWarsawDateTime(0);
-                onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
-                isLiveNow
-                  ? "bg-[#29725a] text-white shadow-2xs"
-                  : "border border-[#d6e0da] bg-white text-[#205a47] hover:border-[#29725a] hover:bg-[#edf6f1]"
-              }`}
-            >
-              <span className={`inline-block size-2 rounded-full ${isLiveNow ? "bg-[#9df0cb]" : "bg-[#29725a]"}`} />
-              Teraz
-            </button>
-          )}
+            {/* Szybkie skróty */}
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const now = nowWarsawDateTime(0);
+                  onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
+                  setOpen(false);
+                }}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                  timeType === "depart" && isLiveNow
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                Teraz
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = nowWarsawDateTime(15);
+                  onChange({ date: next.date, time: next.time, timeType, isLiveNow: false });
+                }}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] tabular-nums transition hover:text-[var(--text-primary)]"
+              >
+                +15 min
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = nowWarsawDateTime(30, timeType === "arrive");
+                  onChange({ date: next.date, time: next.time, timeType, isLiveNow: false });
+                }}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] tabular-nums transition hover:text-[var(--text-primary)]"
+              >
+                +30 min
+              </button>
+              {timeType === "arrive" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = nowWarsawDateTime(60, true);
+                    onChange({ date: next.date, time: next.time, timeType: "arrive", isLiveNow: false });
+                  }}
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] tabular-nums transition hover:text-[var(--text-primary)]"
+                >
+                  Za 1 godz.
+                </button>
+              )}
+            </div>
 
-          <div className="inline-flex items-center overflow-hidden rounded-xl border border-[#cfd9d3] bg-white shadow-2xs">
-            <button
-              type="button"
-              disabled={!canStepBackward(-5)}
-              onClick={() => stepTime(-5)}
-              title={canStepBackward(-5) ? "5 minut wcześniej" : "Nie można cofnąć w przeszłość (użyj „Pokaż wcześniejsze” nad wynikami)"}
-              className="px-2.5 py-1.5 text-xs font-bold text-[#52615b] transition hover:bg-[#edf5f0] hover:text-[#14211d] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
-            >
-              −5m
-            </button>
-            <button
-              type="button"
-              aria-expanded={timeOpen}
-              onClick={openTimePopover}
-              className={`inline-flex items-center gap-1.5 border-x border-[#e5ebe7] px-3 py-1.5 text-sm font-bold tabular-nums transition ${
-                timeOpen ? "bg-[#eaf5ef] text-[#1c5743]" : "text-[#14211d] hover:bg-[#f4f8f6]"
-              }`}
-            >
-              <span>{time || "08:00"}</span>
-              <span className="text-[11px] text-[#6d7d76]" aria-hidden="true">
-                ▾
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => stepTime(5)}
-              title="5 minut później"
-              className="px-2.5 py-1.5 text-xs font-bold text-[#52615b] transition hover:bg-[#edf5f0] hover:text-[#14211d]"
-            >
-              +5m
-            </button>
-          </div>
+            {/* Wybór dnia */}
+            <div className="mt-3 flex items-center gap-1.5">
+              <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCalendarOpen(false);
+                    const now = nowWarsawDateTime(0);
+                    if (timeType === "depart") {
+                      onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
+                    } else if ((time || now.time) < now.time) {
+                      const next = nowWarsawDateTime(30, true);
+                      onChange({ date: next.date, time: next.time, timeType: "arrive", isLiveNow: false });
+                    } else {
+                      onChange({ date: now.date, time: time || now.time, timeType: "arrive", isLiveNow: false });
+                    }
+                  }}
+                  className={`rounded-lg py-1 transition ${
+                    date === todayKey
+                      ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  Dziś
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCalendarOpen(false);
+                    onChange({
+                      date: tomorrowKey,
+                      time: date === todayKey && isLiveNow ? "08:00" : time || "08:00",
+                      timeType,
+                      isLiveNow: false,
+                    });
+                  }}
+                  className={`rounded-lg py-1 transition ${
+                    date === tomorrowKey
+                      ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  Jutro
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCalendarOpen(false);
+                    onChange({
+                      date: dayAfterKey,
+                      time: date === todayKey && isLiveNow ? "08:00" : time || "08:00",
+                      timeType,
+                      isLiveNow: false,
+                    });
+                  }}
+                  className={`rounded-lg py-1 transition ${
+                    date === dayAfterKey
+                      ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  Pojutrze
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={toggleCalendar}
+                aria-label="Wybierz inną datę"
+                className={`inline-flex h-8.5 items-center justify-center rounded-xl border px-2.5 transition ${
+                  calendarOpen
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Calendar className="size-3.5" strokeWidth={2} />
+              </button>
+            </div>
 
-          {timeOpen && (
-            <div className="absolute left-0 top-full z-40 mt-2 w-[296px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[#d6e0da] bg-white p-3.5 shadow-[0_20px_50px_rgba(20,33,29,0.18)] sm:left-auto sm:right-0">
-              <div className="mb-2.5 flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-[#5b6b64]">
-                  {timeType === "arrive" ? "Na którą być?" : "Godzina odjazdu"}
-                </span>
-                <div className="flex items-center gap-1">
+            {calendarOpen && (
+              <div className="mt-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+                <div className="mb-2 flex items-center justify-between">
                   <button
                     type="button"
-                    disabled={!canStepBackward(-1)}
-                    onClick={() => stepTime(-1)}
-                    className="rounded-lg bg-[#f1f5f3] px-2 py-0.5 text-[11px] font-bold text-[#3f5049] hover:bg-[#e1ede7] disabled:cursor-not-allowed disabled:opacity-35"
+                    onClick={() => shiftMonth(-1)}
+                    aria-label="Poprzedni miesiąc"
+                    className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                   >
-                    −1m
+                    <ChevronLeft className="size-4" strokeWidth={2} />
                   </button>
-                  <span className="min-w-[46px] text-center text-sm font-bold text-[#14211d] tabular-nums">
-                    {formatTimeParts(selectedHour, selectedMinute)}
+                  <span className="text-xs font-bold text-[var(--text-primary)]">
+                    {formatMonthYear(viewYear, viewMonth)}
                   </span>
                   <button
                     type="button"
-                    onClick={() => stepTime(1)}
-                    className="rounded-lg bg-[#f1f5f3] px-2 py-0.5 text-[11px] font-bold text-[#3f5049] hover:bg-[#e1ede7]"
+                    onClick={() => shiftMonth(1)}
+                    aria-label="Następny miesiąc"
+                    className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                   >
-                    +1m
+                    <ChevronRight className="size-4" strokeWidth={2} />
                   </button>
                 </div>
+                <div className="mb-1 grid grid-cols-7 text-center text-[10px] font-semibold text-[var(--text-muted)]">
+                  {WEEKDAY_HEADERS.map((d) => (
+                    <span key={d}>{d}</span>
+                  ))}
+                </div>
+                <div className="grid grid-cols-7 gap-1 text-center text-xs tabular-nums">
+                  {calendarCells.map((cellDate, idx) => {
+                    if (!cellDate) return <span key={`e-${idx}`} />;
+                    const isPast = Boolean(todayKey && cellDate < todayKey);
+                    const isSelected = cellDate === date;
+                    return (
+                      <button
+                        key={cellDate}
+                        type="button"
+                        disabled={isPast}
+                        onClick={() => {
+                          const now = nowWarsawDateTime(0);
+                          if (cellDate === now.date && timeType === "depart") {
+                            onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
+                          } else {
+                            const chosen = cellDate !== todayKey && isLiveNow ? "08:00" : time || "08:00";
+                            if (cellDate === now.date && chosen < now.time) {
+                              const nextArr = nowWarsawDateTime(30, true);
+                              onChange({ date: nextArr.date, time: nextArr.time, timeType: "arrive", isLiveNow: false });
+                            } else {
+                              onChange({ date: cellDate, time: chosen, timeType, isLiveNow: false });
+                            }
+                          }
+                          setCalendarOpen(false);
+                        }}
+                        className={`h-7 rounded-lg font-semibold transition ${
+                          isSelected
+                            ? "bg-[var(--accent)] text-white"
+                            : isPast
+                              ? "cursor-not-allowed text-[var(--text-muted)] opacity-35"
+                              : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        {Number(cellDate.slice(8, 10))}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
+            )}
 
-              {isSelectedToday && tomorrowKey && minTodayTotalMin !== null && minTodayTotalMin >= 60 && (
-                <div className="mb-2.5 flex items-center justify-between gap-2 rounded-xl bg-[#f3f7f5] px-2.5 py-1.5 text-[11px] text-[#4c5e56]">
-                  <span>Minione godziny na dziś są zablokowane.</span>
+            {/* Precyzyjny wybór godziny i minut */}
+            <div className="mt-3 flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-[var(--text-secondary)]">Godzina i minuty</span>
+              <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
+                <button
+                  type="button"
+                  disabled={!canStepBackward(-1)}
+                  onClick={() => stepTime(-1)}
+                  aria-label="Minuta wcześniej"
+                  className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
+                >
+                  <Minus className="size-3.5" strokeWidth={2} />
+                </button>
+                <span className="min-w-12 text-center text-xs font-bold text-[var(--text-primary)] tabular-nums">
+                  {formatTimeParts(selectedHour, selectedMinute)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => stepTime(1)}
+                  aria-label="Minuta później"
+                  className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Plus className="size-3.5" strokeWidth={2} />
+                </button>
+              </div>
+            </div>
+
+            {isSelectedToday && tomorrowKey && minTodayTotalMin !== null && minTodayTotalMin >= 60 && (
+              <div className="mt-2 flex items-center justify-between rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+                <span>Minione godziny na dziś są zablokowane.</span>
+                <button
+                  type="button"
+                  onClick={() => onChange({ date: tomorrowKey, time: "08:00", timeType, isLiveNow: false })}
+                  className="font-bold text-[var(--accent-text)] hover:underline"
+                >
+                  Jutro
+                </button>
+              </div>
+            )}
+
+            <div className="mt-2 grid grid-cols-6 gap-1 tabular-nums">
+              {HOURS.map((h) => {
+                const disabled = isHourDisabledToday(h);
+                return (
                   <button
+                    key={h}
                     type="button"
-                    onClick={() =>
+                    disabled={disabled}
+                    onClick={() => {
+                      let nextMin = selectedMinute;
+                      if (minTodayTotalMin !== null && h * 60 + nextMin < minTodayTotalMin) {
+                        nextMin = Math.min(59, Math.ceil((minTodayTotalMin - h * 60) / 5) * 5);
+                        if (h * 60 + nextMin < minTodayTotalMin) nextMin = minTodayTotalMin - h * 60;
+                      }
                       onChange({
-                        date: tomorrowKey,
-                        time: "08:00",
+                        date: date || todayKey,
+                        time: formatTimeParts(h, nextMin),
                         timeType,
                         isLiveNow: false,
-                      })
-                    }
-                    className="shrink-0 font-bold text-[#1f604a] hover:underline"
+                      });
+                    }}
+                    className={`rounded-lg py-1.5 text-xs font-bold transition ${
+                      h === selectedHour && !disabled
+                        ? "bg-[var(--accent)] text-white"
+                        : disabled
+                          ? "cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)] opacity-35"
+                          : "bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
                   >
-                    Jutro →
+                    {String(h).padStart(2, "0")}
                   </button>
-                </div>
-              )}
-
-              <p className="mb-1.5 text-[11px] font-semibold text-[#6e7d76]">Godzina</p>
-              <div className="grid grid-cols-6 gap-1">
-                {HOURS.map((h) => {
-                  const disabledHour = isHourDisabledToday(h);
-                  return (
-                    <button
-                      key={h}
-                      type="button"
-                      disabled={disabledHour}
-                      onClick={() => {
-                        let nextMin = selectedMinute;
-                        if (minTodayTotalMin !== null && h * 60 + nextMin < minTodayTotalMin) {
-                          nextMin = Math.min(59, Math.ceil((minTodayTotalMin - h * 60) / 5) * 5);
-                          if (h * 60 + nextMin < minTodayTotalMin) nextMin = minTodayTotalMin - h * 60;
-                        }
-                        onChange({
-                          date: date || todayKey,
-                          time: formatTimeParts(h, nextMin),
-                          timeType,
-                          isLiveNow: false,
-                        });
-                      }}
-                      className={`rounded-lg py-1.5 text-xs font-bold tabular-nums transition ${
-                        h === selectedHour && !disabledHour
-                          ? "bg-[#29725a] text-white shadow-2xs"
-                          : disabledHour
-                            ? "cursor-not-allowed bg-[#f5f7f6] text-[#c3ccc7]"
-                            : "bg-[#f5f8f6] text-[#14211d] hover:bg-[#e4f2eb]"
-                      }`}
-                    >
-                      {String(h).padStart(2, "0")}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <p className="mb-1.5 mt-3 text-[11px] font-semibold text-[#6e7d76]">Minuty</p>
-              <div className="grid grid-cols-6 gap-1">
-                {MINUTE_STEPS.map((m) => {
-                  const disabledMin = isMinuteDisabledToday(selectedHour, m);
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      disabled={disabledMin}
-                      onClick={() => {
-                        onChange({
-                          date: date || todayKey,
-                          time: formatTimeParts(selectedHour, m),
-                          timeType,
-                          isLiveNow: false,
-                        });
-                        setTimeOpen(false);
-                      }}
-                      className={`rounded-lg py-1.5 text-xs font-bold tabular-nums transition ${
-                        m === selectedMinute && !disabledMin
-                          ? "bg-[#14211d] text-white shadow-2xs"
-                          : disabledMin
-                            ? "cursor-not-allowed bg-[#f5f7f6] text-[#c3ccc7]"
-                            : "bg-[#f5f8f6] text-[#14211d] hover:bg-[#e4f2eb]"
-                      }`}
-                    >
-                      :{String(m).padStart(2, "0")}
-                    </button>
-                  );
-                })}
-              </div>
+                );
+              })}
             </div>
-          )}
-        </div>
-      </div>
 
-      {/* Szybkie skróty godzinowe — na telefonach ukryte, aby cały formularz + „Szukaj trasy” mieściły się na 1 ekranie */}
-      <div className="mt-2.5 hidden flex-wrap items-center gap-1.5 border-t border-[#e8eeea] pt-2.5 text-[11px] font-semibold md:flex">
-        <span className="mr-1 text-[#718079]">{timeType === "arrive" ? "Dotrzeć na:" : "Szybko:"}</span>
-        {quickPresets.map((preset) => (
-          <button
-            key={preset.label}
-            type="button"
-            onClick={() => {
-              setCalendarOpen(false);
-              setTimeOpen(false);
-              preset.action();
-            }}
-            className="rounded-lg bg-white px-2.5 py-1 text-[#485952] ring-1 ring-[#dde5e0] transition hover:bg-[#edf6f1] hover:text-[#1f5c48] hover:ring-[#b7d6c6]"
-          >
-            {preset.label}
-          </button>
-        ))}
-      </div>
+            <div className="mt-2 grid grid-cols-6 gap-1 tabular-nums">
+              {MINUTE_STEPS.map((m) => {
+                const disabled = isMinuteDisabledToday(selectedHour, m);
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => {
+                      onChange({
+                        date: date || todayKey,
+                        time: formatTimeParts(selectedHour, m),
+                        timeType,
+                        isLiveNow: false,
+                      });
+                      setOpen(false);
+                    }}
+                    className={`rounded-lg py-1.5 text-xs font-bold transition ${
+                      m === selectedMinute && !disabled
+                        ? "border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                        : disabled
+                          ? "cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)] opacity-35"
+                          : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    :{String(m).padStart(2, "0")}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="mt-3 h-9 w-full rounded-xl bg-[var(--accent)] text-xs font-bold text-white transition hover:bg-[var(--accent-hover)]"
+            >
+              Gotowe
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

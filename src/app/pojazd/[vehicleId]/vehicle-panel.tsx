@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { LayerGroup, Map as LeafletMap, Marker as LeafletMarker } from "leaflet";
+import { AlertTriangle, ArrowRight, Crosshair, Map as MapIcon } from "lucide-react";
 
 import { escapeHtml, formatOccupancy, formatTicketMachine, formatTransitMode } from "@/lib/format";
-import { addDirectionArrows, routeColorForMode, type LatLngTuple } from "@/lib/map-arrows";
+import { classifyZditmLine, lineColorHex } from "@/lib/line-style";
+import { addDirectionArrows, type LatLngTuple } from "@/lib/map-arrows";
 
 type Vehicle = {
   id: number;
@@ -92,7 +94,6 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
     followVehicleRef.current = followVehicle;
   }, [followVehicle]);
 
-  // 1. Pobierz pełne dane pojazdu + DOKŁADNY przebieg jego kursu (w tym warianty skrócone jak 66 -> Bagienna)
   useEffect(() => {
     let active = true;
 
@@ -117,7 +118,6 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
 
     void loadDetail();
 
-    // Co 10 s aktualizuj pozycję GPS pojazdu; jeśli zmienił kurs (`tripId`), pobierz od nowa nową trasę!
     let consecutiveMisses = 0;
     const interval = window.setInterval(async () => {
       try {
@@ -127,7 +127,6 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
         const found = list.vehicles.find((v) => v.id === Number(vehicleId)) ?? null;
         if (!found) {
           consecutiveMisses += 1;
-          // Wymagaj 2 kolejnych braków sygnału (~20 s), żeby chwilowy glitch feedu nie niszczył mapy
           if (consecutiveMisses >= 2) {
             setMissing(true);
             setPayload(null);
@@ -155,7 +154,6 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
 
   const hasVehicle = Boolean(payload?.vehicle);
 
-  // 2. Jednorazowa inicjalizacja mapy, gdy pojazd jest widoczny
   useEffect(() => {
     if (!hasVehicle) {
       mapRef.current?.remove();
@@ -214,7 +212,6 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
     };
   }, []);
 
-  // 3. Narysuj trasę TEGO KONKRETNEGO KURSU ze strzałkami kierunku i przystankami (Start -> Koniec)
   useEffect(() => {
     if (!mapReady || !payload || !mapRef.current || !layersRef.current) return;
 
@@ -223,7 +220,7 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
     stopLayer.clearLayers();
 
     const { vehicle, trip, shape } = payload;
-    const color = routeColorForMode(vehicle.mode);
+    const color = lineColorHex(vehicle.line, vehicle.mode);
     const pts = shape.points.length >= 2 ? shape.points : [];
 
     if (pts.length >= 2) {
@@ -243,7 +240,6 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
         lineJoin: "round",
       }).addTo(route);
 
-      // Mini-strzałki kierunku jazdy co ~550 m wzdłuż polilinii
       addDirectionArrows(L, route, pts, color, { stepMeters: 500, maxArrows: 16 });
     }
 
@@ -266,7 +262,7 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
           zIndexOffset: 450,
           icon: L.divIcon({
             className: "",
-            html: `<div style="display:flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:999px;background:${isFirst ? color : "#14211d"};color:#fff;font-weight:800;font-size:10px;border:2px solid #fff;box-shadow:0 3px 10px rgba(20,33,29,0.32);white-space:nowrap;">${isFirst ? "START" : "KONIEC"}</div>`,
+            html: `<div style="display:flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:999px;background:${isFirst ? color : "#111827"};color:#fff;font-weight:800;font-size:10px;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.38);white-space:nowrap;">${isFirst ? "START" : "KONIEC"}</div>`,
             iconSize: [52, 22],
             iconAnchor: [26, 11],
           }),
@@ -282,10 +278,10 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
 
       L.circleMarker([stop.lat, stop.lon], {
         radius: isNext ? 6.5 : 4.2,
-        color: isNext ? "#d97706" : isPassed ? "#8fa098" : color,
+        color: isNext ? "#d97706" : isPassed ? "#6b7280" : color,
         weight: isNext ? 3 : 2,
         fillColor: isNext ? "#fef3c7" : "#ffffff",
-        fillOpacity: isPassed ? 0.65 : 1,
+        fillOpacity: isPassed ? 0.6 : 1,
       })
         .bindTooltip(
           `<strong>${safeName}</strong>${safeTime}${isNext ? " · <em>następny przystanek</em>" : isPassed ? " · <em>minięty</em>" : ""}`,
@@ -295,7 +291,6 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
         .addTo(stopLayer);
     });
 
-    // Dopasuj widok mapy do całej trasy przy pierwszym załadowaniu danego kursu
     const tripKey = trip?.tripId ?? `pos-${vehicle.id}`;
     if (fittedTripRef.current !== tripKey) {
       fittedTripRef.current = tripKey;
@@ -318,7 +313,6 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
     }
   }, [mapReady, payload, router]);
 
-  // 4. Aktualizuj wyłącznie marker GPS tego jednego pojazdu (co 10 s)
   useEffect(() => {
     if (!mapReady || !payload || !mapRef.current || !layersRef.current) return;
     const { L } = layersRef.current;
@@ -328,9 +322,21 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
     const safeLine = escapeHtml(vehicle.line);
     const safeMode = escapeHtml(formatTransitMode(vehicle.mode));
     const safeHeadsign = escapeHtml(vehicle.headsign ?? "");
+    const delay = vehicle.delayMinutes ?? 0;
+    const cat = classifyZditmLine(vehicle.line, vehicle.mode);
+    const cls = [
+      "vehicle-marker",
+      cat === "tram" ? "vehicle-marker--tram" : "",
+      cat === "fast" ? "vehicle-marker--fast" : "",
+      cat === "night" ? "vehicle-marker--night" : "",
+      delay >= 5 ? "vehicle-marker--severe-delay" : delay > 0 ? "vehicle-marker--delayed" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
     const icon = L.divIcon({
       className: "",
-      html: `<span class="vehicle-marker ${vehicle.mode === "TRAM" ? "vehicle-marker--tram" : ""} ${(vehicle.delayMinutes ?? 0) > 0 ? "vehicle-marker--delayed" : ""}" style="box-shadow:0 0 0 5px rgba(41,114,90,0.28),0 5px 14px rgba(20,33,29,0.38);">${safeLine}</span>`,
+      html: `<span class="${cls}" style="box-shadow:0 0 0 5px rgba(16,185,129,0.28),0 5px 14px rgba(0,0,0,0.45);">${safeLine}</span>`,
       iconSize: [34, 34],
       iconAnchor: [17, 17],
     });
@@ -373,12 +379,12 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
 
   if (missing) {
     return (
-      <p className="mt-10 rounded-2xl border border-[#e8c7bb] bg-[#fff7f4] p-5 text-sm text-[#82371f]">
+      <p className="mt-6 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger-text)]">
         Ten pojazd nie jest obecnie widoczny w danych ZDiTM. Mógł zakończyć kurs albo stracić sygnał GPS.
       </p>
     );
   }
-  if (!payload) return <p className="mt-10 text-[#65736c]">Pobieranie pozycji i dokładnej trasy pojazdu…</p>;
+  if (!payload) return <p className="mt-6 text-sm text-[var(--text-secondary)]">Pobieranie pozycji i trasy pojazdu...</p>;
 
   const { vehicle, trip } = payload;
   const modeLabel = formatTransitMode(vehicle.mode);
@@ -395,107 +401,119 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
   const nextStopIdx = nextStopNorm
     ? tripStops.findIndex((s) => normalizeName(s.name) === nextStopNorm)
     : -1;
-  const modeColor = routeColorForMode(vehicle.mode);
+  const modeColor = lineColorHex(vehicle.line, vehicle.mode);
+  const delay = vehicle.delayMinutes;
 
   return (
-    <section className="mt-6 space-y-6">
-      <div className="grid gap-6 lg:grid-cols-[0.95fr_1.15fr] lg:items-start">
-        {/* Lewa kolumna: dane pojazdu i status na żywo */}
-        <div className="rounded-3xl border border-[#dce3de] bg-white p-5 shadow-[0_12px_36px_rgba(20,33,29,0.05)] sm:p-6">
+    <section className="mt-4 space-y-5">
+      <div className="grid gap-5 lg:grid-cols-[0.95fr_1.15fr] lg:items-start">
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className="rounded-lg px-2.5 py-1 text-sm font-bold text-white"
+              className="rounded-lg px-2.5 py-1 text-sm font-bold text-white tabular-nums"
               style={{ backgroundColor: modeColor }}
             >
               Linia {vehicle.line}
             </span>
-            <span className="text-xs font-semibold uppercase tracking-wider text-[#29725a]">
+            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-text)]">
               {modeLabel} · na żywo
             </span>
           </div>
 
-          <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-[#14211d] sm:text-3xl">
+          <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-[var(--text-primary)]">
             {trip?.endStopName ? `Kierunek: ${trip.endStopName}` : (vehicle.headsign ?? "Kierunek w aktualizacji")}
           </h1>
 
           {trip?.startStopName && trip?.endStopName && (
-            <p className="mt-1.5 text-xs font-medium text-[#52615b]">
-              Dokładna trasa tego kursu: <strong className="text-[#14211d]">{trip.startStopName}</strong> →{" "}
-              <strong className="text-[#14211d]">{trip.endStopName}</strong> ({tripStops.length} przystanków)
+            <p className="mt-1.5 text-xs font-medium text-[var(--text-secondary)]">
+              Trasa kursu: <strong className="text-[var(--text-primary)]">{trip.startStopName}</strong> →{" "}
+              <strong className="text-[var(--text-primary)]">{trip.endStopName}</strong> ({tripStops.length}{" "}
+              przystanków)
             </p>
           )}
 
           {trip?.staleTripEndTime && (
-            <p className="mt-4 rounded-xl border border-[#f0c7a8] bg-[#fff6ee] px-4 py-3 text-xs leading-5 text-[#7c3515]">
-              <strong>⚠️ Możliwy błąd nadajnika GPS ZDiTM:</strong> ten kurs planowo zakończył się o{" "}
-              <strong>{trip.staleTripEndTime}</strong> — pojazd prawdopodobnie stoi już na zajezdni lub pętli, ale nadal
-              wysyła sygnał w systemie ZDiTM.
-            </p>
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-2.5 text-xs leading-5 text-[var(--warn-text)]">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={1.9} />
+              <p>
+                <strong>Możliwy błąd nadajnika GPS ZDiTM:</strong> kurs planowo zakończył się o{" "}
+                <strong className="tabular-nums">{trip.staleTripEndTime}</strong> — pojazd prawdopodobnie stoi już na
+                zajezdni lub pętli.
+              </p>
+            </div>
           )}
 
           {vehicle.stuck && (
-            <p className="mt-4 rounded-xl border border-[#e8c7bb] bg-[#fff7f4] px-4 py-3 text-xs font-medium text-[#82371f]">
-              ⚠️ Pojazd stoi w miejscu (możliwy korek lub utrudnienie na trasie).
-            </p>
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--danger-text)]">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={1.9} />
+              <p>Pojazd stoi w miejscu (możliwy korek lub utrudnienie na trasie).</p>
+            </div>
           )}
 
-          <dl className="mt-5 divide-y divide-[#edf1ee] border-y border-[#edf1ee] text-sm">
-            <div className="flex justify-between gap-4 py-3">
-              <dt className="text-[#65736c]">Następny przystanek</dt>
-              <dd className="text-right font-bold text-[#14211d]">{vehicle.nextStop ?? "brak danych"}</dd>
+          <dl className="mt-4 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] text-sm">
+            <div className="flex justify-between gap-4 py-2.5">
+              <dt className="text-[var(--text-secondary)]">Następny przystanek</dt>
+              <dd className="text-right font-semibold text-[var(--text-primary)]">{vehicle.nextStop ?? "brak danych"}</dd>
             </div>
-            <div className="flex justify-between gap-4 py-3">
-              <dt className="text-[#65736c]">Status punktualności</dt>
+            <div className="flex justify-between gap-4 py-2.5">
+              <dt className="text-[var(--text-secondary)]">Punktualność</dt>
               <dd
-                className={`font-semibold ${
-                  (vehicle.delayMinutes ?? 0) > 0 ? "text-[#9c4630]" : "text-[#1f5c48]"
+                className={`font-semibold tabular-nums ${
+                  delay !== null && delay >= 4
+                    ? "text-[var(--danger-text)]"
+                    : delay !== null && delay > 0
+                      ? "text-[var(--warn-text)]"
+                      : "text-[var(--accent-text)]"
                 }`}
               >
                 {delayLabel(vehicle.delayMinutes)}
               </dd>
             </div>
-            <div className="flex justify-between gap-4 py-3">
-              <dt className="text-[#65736c]">Numer taborowy</dt>
-              <dd className="font-semibold">{vehicle.fleetNumber ?? "brak danych"}</dd>
+            <div className="flex justify-between gap-4 py-2.5">
+              <dt className="text-[var(--text-secondary)]">Numer taborowy</dt>
+              <dd className="font-semibold text-[var(--text-primary)] tabular-nums">
+                {vehicle.fleetNumber ?? "brak danych"}
+              </dd>
             </div>
             {vehicle.model && (
-              <div className="flex justify-between gap-4 py-3">
-                <dt className="text-[#65736c]">Pojazd</dt>
-                <dd className="text-right font-semibold">
+              <div className="flex justify-between gap-4 py-2.5">
+                <dt className="text-[var(--text-secondary)]">Pojazd</dt>
+                <dd className="text-right font-semibold text-[var(--text-primary)]">
                   {vehicle.model}
                   {vehicle.lowFloor === true ? " · niskopodłogowy" : ""}
                 </dd>
               </div>
             )}
             {occupancy && (
-              <div className="flex justify-between gap-4 py-3">
-                <dt className="text-[#65736c]">Zatłoczenie (na żywo)</dt>
-                <dd className="font-semibold">{occupancy.label}</dd>
+              <div className="flex justify-between gap-4 py-2.5">
+                <dt className="text-[var(--text-secondary)]">Zatłoczenie (na żywo)</dt>
+                <dd className="font-semibold text-[var(--text-primary)]">{occupancy.label}</dd>
               </div>
             )}
             {ticketMachineLabel && (
-              <div className="flex justify-between gap-4 py-3">
-                <dt className="text-[#65736c]">Biletomat</dt>
-                <dd className="font-semibold">{ticketMachineLabel}</dd>
+              <div className="flex justify-between gap-4 py-2.5">
+                <dt className="text-[var(--text-secondary)]">Biletomat</dt>
+                <dd className="font-semibold text-[var(--text-primary)]">{ticketMachineLabel}</dd>
               </div>
             )}
             {vehicle.operator && (
-              <div className="flex justify-between gap-4 py-3">
-                <dt className="text-[#65736c]">Przewoźnik</dt>
-                <dd className="text-right font-semibold">{vehicle.operator}</dd>
+              <div className="flex justify-between gap-4 py-2.5">
+                <dt className="text-[var(--text-secondary)]">Przewoźnik</dt>
+                <dd className="text-right font-semibold text-[var(--text-primary)]">{vehicle.operator}</dd>
               </div>
             )}
           </dl>
 
-          <div className="mt-5 flex flex-wrap gap-2.5">
+          <div className="mt-4 flex flex-wrap gap-2">
             <Link
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#29725a] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#1f5946]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[var(--accent-hover)]"
               href={`/linia/${encodeURIComponent(vehicle.line)}`}
             >
-              Wszystkie kursy linii {vehicle.line} →
+              <span>Wszystkie kursy linii {vehicle.line}</span>
+              <ArrowRight className="size-3.5" strokeWidth={2} />
             </Link>
             <Link
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#cfd9d3] bg-white px-4 py-2.5 text-sm font-semibold text-[#14211d] transition hover:border-[#29725a] hover:bg-[#f2f8f5]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent-border)]"
               href="/na-zywo"
             >
               Mapa całego miasta
@@ -503,58 +521,55 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
           </div>
         </div>
 
-        {/* Prawa kolumna: dedykowana mini-mapa tylko tego pojazdu + jego dokładna trasa ze strzałkami */}
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <div>
-              <p className="text-sm font-bold text-[#14211d]">
-                Mapa tego pojazdu i jego trasy
-              </p>
-              <p className="text-xs text-[#65736c]">
-                Widoczny tylko ten kurs (ze strzałkami kierunku jazdy) · GPS ZDiTM
-                {updatedTime ? ` · ${updatedTime}` : ""}
+              <p className="text-sm font-bold text-[var(--text-primary)]">Mapa pojazdu i trasy kursu</p>
+              <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+                GPS ZDiTM{updatedTime ? ` · ${updatedTime}` : ""} · odświeżanie co 10 s
               </p>
             </div>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={focusOnVehicle}
-                className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                   followVehicle
-                    ? "border-[#29725a] bg-[#29725a] text-white"
-                    : "border-[#cfd9d3] bg-white text-[#1f5c48] hover:border-[#29725a]"
+                    ? "border-[var(--accent)] bg-[var(--accent)] text-white"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
                 }`}
               >
-                🎯 Skup na pojeździe
+                <Crosshair className="size-3.5" strokeWidth={2} />
+                <span>Skup na pojeździe</span>
               </button>
               <button
                 type="button"
                 onClick={fitFullRoute}
-                className="rounded-xl border border-[#cfd9d3] bg-white px-3 py-1.5 text-xs font-bold text-[#34453e] transition hover:border-[#29725a] hover:bg-[#f2f8f5]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
               >
-                🗺️ Cała trasa
+                <MapIcon className="size-3.5" strokeWidth={2} />
+                <span>Cała trasa</span>
               </button>
             </div>
           </div>
 
-          <div className="relative overflow-hidden rounded-3xl border border-[#dce3de] bg-[#eef3f0] shadow-[0_12px_36px_rgba(20,33,29,0.06)]">
+          <div className="relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
             <div
-              className="h-[360px] w-full sm:h-[430px] lg:h-[470px]"
+              className="h-90 w-full sm:h-108 lg:h-116"
               ref={containerRef}
               aria-label={`Mapa pojazdu linii ${vehicle.line}`}
             />
           </div>
 
-          {/* Przebieg przystanków dokładnie tego kursu */}
           {tripStops.length > 0 && (
-            <div className="rounded-3xl border border-[#dce3de] bg-white p-4 sm:p-5">
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-[#14211d]">
-                  Przystanki tego kursu ({tripStops.length})
+                <h2 className="text-sm font-bold text-[var(--text-primary)] tabular-nums">
+                  Przystanki kursu ({tripStops.length})
                 </h2>
-                <span className="text-[11px] text-[#65736c]">Kliknij przystanek, aby zobaczyć tablicę</span>
+                <span className="text-[11px] text-[var(--text-secondary)]">Kliknij przystanek, aby otworzyć tablicę</span>
               </div>
-              <ol className="mt-3 max-h-64 space-y-1.5 overflow-y-auto pr-1 text-xs">
+              <ol className="mt-3 max-h-64 space-y-1 overflow-y-auto pr-1 text-xs">
                 {tripStops.map((stop, idx) => {
                   const isPassed = nextStopIdx > 0 && idx < nextStopIdx;
                   const isNext = idx === nextStopIdx;
@@ -563,38 +578,38 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
                     <li
                       key={`${stop.sequence}-${stop.externalId}`}
                       className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 transition ${
-                        isNext ? "bg-[#fff7e6] ring-1 ring-[#f2cc8f]" : "hover:bg-[#f4f8f6]"
+                        isNext ? "bg-[var(--warn-soft)] ring-1 ring-[var(--warn-border)]" : "hover:bg-[var(--bg-elevated)]"
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         <span
                           className="size-2.5 shrink-0 rounded-full"
                           style={{
-                            backgroundColor: isNext ? "#d97706" : isPassed ? "#b7c4be" : modeColor,
+                            backgroundColor: isNext ? "#d97706" : isPassed ? "#6b7280" : modeColor,
                             opacity: isPassed ? 0.55 : 1,
                           }}
                         />
                         <Link
                           href={`/przystanek/${encodeURIComponent(stop.externalId)}`}
-                          className={`truncate transition hover:text-[#29725a] hover:underline ${
+                          className={`truncate transition hover:text-[var(--accent-text)] hover:underline ${
                             isNext
-                              ? "font-bold text-[#9a4d08]"
+                              ? "font-bold text-[var(--warn-text)]"
                               : isPassed
-                                ? "text-[#7d8d86]"
+                                ? "text-[var(--text-muted)]"
                                 : isEdge
-                                  ? "font-bold text-[#14211d]"
-                                  : "font-medium text-[#2c3c35]"
+                                  ? "font-bold text-[var(--text-primary)]"
+                                  : "font-medium text-[var(--text-primary)]"
                           }`}
                         >
                           {stop.name}
                         </Link>
                         {isNext && (
-                          <span className="shrink-0 rounded-md bg-[#f59e0b]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#9a4d08]">
+                          <span className="shrink-0 rounded-md bg-[var(--warn-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--warn-text)]">
                             następny
                           </span>
                         )}
                       </div>
-                      <span className="shrink-0 font-semibold text-[#5a6a63] tabular-nums">
+                      <span className="shrink-0 font-semibold text-[var(--text-secondary)] tabular-nums">
                         {stop.time ?? ""}
                       </span>
                     </li>

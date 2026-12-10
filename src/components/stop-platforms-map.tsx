@@ -89,10 +89,10 @@ export function StopPlatformsMap({
       const hasTram = platform.lines.some((l) => l.mode === "TRAM");
       const hasBus = platform.lines.some((l) => l.mode !== "TRAM");
       const accent = isHighlighted
-        ? "#14211d"
+        ? "#111827"
         : hasTram && !hasBus
-          ? "#2563eb"
-          : "#1f7a5a";
+          ? "#2563EB"
+          : "#059669";
 
       const shortCode = platform.externalId.slice(-2);
       const safeId = escapeHtml(platform.externalId);
@@ -103,7 +103,7 @@ export function StopPlatformsMap({
             .map(
               (l) =>
                 `<span style="display:inline-block;padding:1px 5px;border-radius:4px;margin:1px 2px 1px 0;font-weight:700;font-size:10px;background:${
-                  l.mode === "TRAM" ? "#dbeafe;color:#1e40af" : "#dcfce7;color:#166534"
+                  l.mode === "TRAM" ? "#dbeafe;color:#1e40af" : "#d1fae5;color:#065f46"
                 };">${escapeHtml(l.line)}</span>`,
             )
             .join("")
@@ -116,14 +116,14 @@ export function StopPlatformsMap({
         zIndexOffset: isHighlighted ? 600 : 300,
         icon: L.divIcon({
           className: "",
-          html: `<div style="display:flex;align-items:center;justify-content:center;width:${isHighlighted ? 34 : 28}px;height:${isHighlighted ? 34 : 28}px;border-radius:999px;background:${accent};color:#fff;font-weight:800;font-size:${isHighlighted ? 11 : 10}px;border:${isHighlighted ? "3px solid #4ade80" : "2.5px solid #fff"};box-shadow:0 4px 12px rgba(20,33,29,0.34);cursor:pointer;">${escapeHtml(shortCode)}</div>`,
+          html: `<div style="display:flex;align-items:center;justify-content:center;width:${isHighlighted ? 34 : 28}px;height:${isHighlighted ? 34 : 28}px;border-radius:999px;background:${accent};color:#fff;font-weight:800;font-size:${isHighlighted ? 11 : 10}px;border:${isHighlighted ? "3px solid #34d399" : "2px solid #fff"};box-shadow:0 3px 10px rgba(0,0,0,0.4);cursor:pointer;">${escapeHtml(shortCode)}</div>`,
           iconSize: [isHighlighted ? 34 : 28, isHighlighted ? 34 : 28],
           iconAnchor: [isHighlighted ? 17 : 14, isHighlighted ? 17 : 14],
         }),
       })
         .bindTooltip(
           `<div style="min-width:150px;max-width:230px;white-space:normal;">
-            <div style="font-weight:800;font-size:12px;color:#14211d;">${safeName} · stan. ${safeId}${isHighlighted ? " (wybrany)" : ""}</div>
+            <div style="font-weight:800;font-size:12px;color:#111827;">${safeName} · stan. ${safeId}${isHighlighted ? " (wybrany)" : ""}</div>
             <div style="margin-top:4px;">${linesBadges}</div>
             ${dirs}
           </div>`,
@@ -157,21 +157,19 @@ export function StopPlatformsMap({
   if (platforms.length === 0) return null;
 
   return (
-    <div className="rounded-3xl border border-[#dce3de] bg-white p-4 shadow-[0_10px_30px_rgba(20,33,29,0.05)]">
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-bold text-[#14211d]">
-            {platforms.length > 1 ? `Stanowiska: ${stopName} (${platforms.length})` : `Lokalizacja: ${stopName}`}
-          </h2>
-          <p className="text-[11px] text-[#65736c]">
-            {platforms.length > 1
-              ? "Najedź lub kliknij słupek, żeby sprawdzić linie i przełączyć stanowisko."
-              : "Położenie tego słupka przystankowego na mapie."}
-          </p>
-        </div>
+    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
+      <div className="mb-3">
+        <h2 className="text-sm font-bold text-[var(--text-primary)]">
+          {platforms.length > 1 ? `Stanowiska: ${stopName} (${platforms.length})` : `Lokalizacja: ${stopName}`}
+        </h2>
+        <p className="text-[11px] text-[var(--text-secondary)]">
+          {platforms.length > 1
+            ? "Kliknij słupek na mapie lub poniżej, żeby przełączyć stanowisko."
+            : "Położenie tego słupka przystankowego na mapie."}
+        </p>
       </div>
 
-      <div className="overflow-hidden rounded-2xl border border-[#dce3de] bg-[#eef3f0]">
+      <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
         <div
           ref={containerRef}
           className="h-60 w-full sm:h-72"
@@ -185,10 +183,10 @@ export function StopPlatformsMap({
             <button
               type="button"
               onClick={onSelectAll}
-              className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition ${
+              className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
                 scope === "all"
-                  ? "border-[#29725a] bg-[#29725a] text-white"
-                  : "border-[#dce3de] bg-[#f8faf9] text-[#1f5c48] hover:border-[#29725a] hover:bg-[#edf6f1]"
+                  ? "border-[var(--accent)] bg-[var(--accent)] text-white"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
               }`}
             >
               Wszystkie ({platforms.length})
@@ -211,13 +209,13 @@ export function StopPlatformsMap({
                 }}
                 className={`rounded-xl border px-2.5 py-1.5 text-[11px] transition ${
                   isSelected
-                    ? "border-[#14211d] bg-[#14211d] font-bold text-white"
-                    : "border-[#dce3de] bg-[#f8faf9] text-[#2d3e37] hover:border-[#29725a] hover:bg-[#edf6f1]"
+                    ? "border-[var(--text-primary)] bg-[var(--text-primary)] font-bold text-[var(--bg-app)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
                 }`}
               >
-                <span className="font-bold">stan. {platform.externalId}</span>
+                <span className="font-bold tabular-nums">stan. {platform.externalId}</span>
                 {previewLines && (
-                  <span className={isSelected ? "ml-1.5 text-[#a7e0c6]" : "ml-1.5 text-[#5b6c65]"}>
+                  <span className={isSelected ? "ml-1.5 opacity-80" : "ml-1.5 text-[var(--text-secondary)]"}>
                     {previewLines}
                     {extraCount}
                   </span>

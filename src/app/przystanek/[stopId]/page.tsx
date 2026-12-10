@@ -12,12 +12,14 @@ export default async function StopPage({
   const [{ stopId }, sp] = await Promise.all([params, searchParams]);
   const initialScope = sp?.scope === "all" ? "all" : "single";
   return (
-    <div className="min-h-screen bg-[#f7f8f6] text-[#14211d]">
+    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)]">
       <SiteHeader />
-      <main className="mx-auto max-w-6xl px-4 pb-20 pt-5 sm:px-6 lg:px-8">
+      <main className="mx-auto max-w-6xl px-3 pb-24 pt-4 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-center gap-3">
           <SmartBackButton />
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#29725a]">Szczecin · przystanek</p>
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--accent-text)]">
+            Szczecin · przystanek
+          </p>
         </div>
         <DeparturesPanel stopId={stopId} initialScope={initialScope} />
       </main>

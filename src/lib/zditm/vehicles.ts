@@ -28,6 +28,7 @@ export type LiveVehicle = {
 
 export type LiveVehicleSummary = {
   id: number;
+  fleetNumber: string | null;
   model: string | null;
   lowFloor: boolean | null;
   occupancyStatus: string | null;
@@ -207,6 +208,7 @@ export function indexVehiclesByTripId(snapshot: LiveVehiclesSnapshot | null): Ma
     if (!v.tripId) continue;
     map.set(v.tripId, {
       id: v.id,
+      fleetNumber: v.fleetNumber,
       model: v.model,
       lowFloor: v.lowFloor,
       occupancyStatus: v.occupancyStatus,

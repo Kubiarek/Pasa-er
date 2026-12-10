@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Download, Share, X } from "lucide-react";
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -15,8 +16,6 @@ export function PwaRuntime() {
   const [dismissed, setDismissed] = useState(true);
 
   useEffect(() => {
-    // Rejestracja Service Workera WYŁĄCZNIE w produkcji; w trybie dev aktywnie go wyrejestrowujemy
-    // i czyścimy stary cache, żeby Turbopack nigdy nie ładował nieaktualnych chunków `(stale)`!
     if ("serviceWorker" in navigator) {
       if (process.env.NODE_ENV === "production") {
         navigator.serviceWorker.register("/sw.js").catch(() => undefined);
@@ -83,17 +82,21 @@ export function PwaRuntime() {
   if (dismissed || (!deferredPrompt && !showIosHint)) return null;
 
   return (
-    <div className="fixed right-4 bottom-20 left-4 z-50 mx-auto max-w-md rounded-2xl border border-[#c8ddd2] bg-[#14211d] px-4 py-3 text-white shadow-[0_18px_45px_rgba(20,33,29,0.28)] md:bottom-5">
+    <div className="fixed right-3 bottom-20 left-3 z-30 mx-auto max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-4 py-3 text-[var(--text-primary)] shadow-2xl md:bottom-5">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-xs font-bold text-[#9de3c3]">Zainstaluj aplikację Pasażer</p>
+          <p className="text-xs font-bold text-[var(--accent-text)]">Dodaj Pasażera do ekranu</p>
           {deferredPrompt ? (
-            <p className="mt-0.5 text-xs text-[#d2e0d9]">
-              Szybki start z ikony na ekranie — działa jak natywna aplikacja na telefonie, tablecie i komputerze.
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              Szybki start z ikony na ekranie głównym, jak natywna aplikacja.
             </p>
           ) : (
-            <p className="mt-0.5 text-xs text-[#d2e0d9]">
-              Na iPhonie/iPadzie kliknij <strong>Udostępnij ↑</strong> → <strong>Dodaj do ekranu początkowego</strong>.
+            <p className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-[var(--text-secondary)]">
+              <span>W Safari kliknij</span>
+              <Share className="inline size-3.5 text-[var(--text-primary)]" strokeWidth={2} />
+              <strong className="text-[var(--text-primary)]">Udostępnij</strong>
+              <span>→</span>
+              <strong className="text-[var(--text-primary)]">Dodaj do ekranu początkowego</strong>.
             </p>
           )}
         </div>
@@ -102,18 +105,19 @@ export function PwaRuntime() {
             <button
               type="button"
               onClick={() => void installApp()}
-              className="rounded-xl bg-[#79c5a6] px-3 py-1.5 text-xs font-bold text-[#14211d] transition hover:bg-[#9bd6be]"
+              className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[var(--accent-hover)]"
             >
-              Zainstaluj
+              <Download className="size-3.5" strokeWidth={2} />
+              <span>Instaluj</span>
             </button>
           )}
           <button
             type="button"
             aria-label="Zamknij podpowiedź instalacji"
             onClick={dismiss}
-            className="rounded-lg px-2 py-1 text-xs text-[#a9bdb4] hover:bg-white/10 hover:text-white"
+            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
-            ✕
+            <X className="size-4" strokeWidth={2} />
           </button>
         </div>
       </div>
