@@ -197,7 +197,13 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
         if (departure.departureSeconds === null) return [];
         const normalizedScheduledSeconds = departure.departureSeconds + departure.dayOffsetSeconds;
         const tripUpdate = departure.allowRealtime ? realtimeSnapshot?.updates.get(departure.trip.externalId) : undefined;
-        const { delaySeconds, cancelled } = resolveStopRealtime(tripUpdate, departure.sequence);
+        const { delaySeconds: rtDelaySeconds, cancelled } = resolveStopRealtime(tripUpdate, departure.sequence);
+        const liveVehicle = departure.allowRealtime
+          ? (vehiclesByTripId.get(departure.trip.externalId) ?? null)
+          : null;
+        // Czas na żywo pokazujemy wyłącznie, gdy pojazd faktycznie nadaje z radaru GPS (lub przy braku feedu pojazdów).
+        const hasLiveRadar = !vehiclesSnapshot || liveVehicle !== null;
+        const delaySeconds = !hasLiveRadar ? null : (rtDelaySeconds ?? liveVehicle?.delaySeconds ?? null);
         const actualSeconds = delaySeconds === null ? null : normalizedScheduledSeconds + delaySeconds;
         const effectiveSeconds = actualSeconds ?? normalizedScheduledSeconds;
 
@@ -223,7 +229,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
             mode: departure.trip.route.mode,
             headsign: departure.trip.headsign,
             tripId: departure.trip.externalId,
-            vehicleInfo: departure.allowRealtime ? (vehiclesByTripId.get(departure.trip.externalId) ?? null) : null,
+            vehicleInfo: liveVehicle,
           },
         }];
       })

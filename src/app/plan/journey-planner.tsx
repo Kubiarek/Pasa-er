@@ -1826,7 +1826,7 @@ export function JourneyPlanner() {
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               >
                 <BookmarkPlus className="size-3.5" strokeWidth={2} />
-                <span className="hidden sm:inline">Przypnij cel</span>
+                <span>Przypnij</span>
               </button>
               <button
                 type="button"
@@ -2018,10 +2018,18 @@ export function JourneyPlanner() {
                       {/* Nagłówek karty połączenia */}
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-3">
                         <div className="flex flex-wrap items-center gap-2">
-                          <div className="text-lg font-bold tracking-tight text-[var(--text-primary)] tabular-nums sm:text-xl">
-                            {toClock(journey.totalDepartureSeconds)}
-                            <span className="mx-1.5 text-[var(--text-muted)]">→</span>
-                            {toClock(journey.totalArrivalSeconds)}
+                          <div className="inline-flex items-center gap-1 text-lg font-bold tracking-tight text-[var(--text-primary)] tabular-nums sm:text-xl">
+                            {firstLeg && firstLeg.board.walkMinutes > 0 && (
+                              <span
+                                title={`Wyjdź o ${toClock(journey.totalDepartureSeconds)} (dojście ${firstLeg.board.walkMinutes} min, odjazd ${firstLeg.line} o ${toClock(firstLeg.departureSeconds)})`}
+                                className="mr-0.5 inline-flex text-[var(--accent-text)]"
+                              >
+                                <Footprints className="size-4" strokeWidth={2.1} />
+                              </span>
+                            )}
+                            <span>{toClock(journey.totalDepartureSeconds)}</span>
+                            <span className="mx-0.5 text-[var(--text-muted)]">→</span>
+                            <span>{toClock(journey.totalArrivalSeconds)}</span>
                           </div>
 
                           {(showDepDate || crossesMidnight) && (
@@ -2036,18 +2044,35 @@ export function JourneyPlanner() {
                             {journey.totalDurationMinutes} min
                           </span>
 
-                          {/* Licznik „Wyjdź za X min” na rekomendowanym połączeniu */}
+                          {/* Licznik „Wyjdź za X min” (gdy idziesz pieszo z adresu/GPS) albo „Odjazd za X min” (gdy startujesz z konkretnego przystanku) */}
                           {leaveInMin !== null ? (
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${
-                                leaveInMin <= 1
-                                  ? "bg-[var(--accent)] text-white"
-                                  : "border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                              }`}
-                            >
-                              <Footprints className="size-3" strokeWidth={2.2} />
-                              <span>{leaveInMin === 0 ? "Wyjdź teraz" : `Wyjdź za ${leaveInMin} min`}</span>
-                            </span>
+                            (() => {
+                              const hasOriginWalk = Boolean(firstLeg && firstLeg.board.walkMinutes > 0);
+                              return (
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${
+                                    leaveInMin <= 1
+                                      ? "bg-[var(--accent)] text-white"
+                                      : "border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                                  }`}
+                                >
+                                  {hasOriginWalk ? (
+                                    <Footprints className="size-3" strokeWidth={2.2} />
+                                  ) : (
+                                    <Clock className="size-3" strokeWidth={2.2} />
+                                  )}
+                                  <span>
+                                    {hasOriginWalk
+                                      ? leaveInMin === 0
+                                        ? "Wyjdź teraz"
+                                        : `Wyjdź za ${leaveInMin} min`
+                                      : leaveInMin === 0
+                                        ? "Odjazd teraz"
+                                        : `Odjazd za ${leaveInMin} min`}
+                                  </span>
+                                </span>
+                              );
+                            })()
                           ) : (
                             relBadge && (
                               <span
@@ -2148,9 +2173,9 @@ export function JourneyPlanner() {
                             <Footprints className="size-3.5 shrink-0 text-[var(--accent)]" strokeWidth={2} />
                             <span className="min-w-0">
                               <strong className="text-[var(--text-primary)] tabular-nums">
-                                {toClock(journey.totalDepartureSeconds)}
+                                Wyjdź o {toClock(journey.totalDepartureSeconds)}
                               </strong>{" "}
-                              Dojście {firstLeg.board.walkMinutes} min
+                              · dojście {firstLeg.board.walkMinutes} min
                               {firstLeg.board.walkMeters > 0 ? ` (${firstLeg.board.walkMeters} m)` : ""} →{" "}
                               <strong className="text-[var(--text-primary)]">{firstLeg.board.name}</strong>
                             </span>
@@ -2159,7 +2184,7 @@ export function JourneyPlanner() {
 
                         {journey.legs.map((leg, legIndex) => {
                           const delayBadge = formatDelayBadge(leg.delayMinutes);
-                          const timeShifted = leg.departureSeconds !== leg.scheduledDepartureSeconds;
+                          const timeShifted = toClock(leg.departureSeconds) !== toClock(leg.scheduledDepartureSeconds);
                           const legKey = `${journeyKey}-leg-${legIndex}`;
                           const isLegExpanded = Boolean(expandedLegKeys[legKey]);
                           const accentHex = lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
@@ -2180,30 +2205,37 @@ export function JourneyPlanner() {
                                   }`}
                                 >
                                   <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="flex flex-wrap items-center gap-1.5">
-                                      {isThreatened ? (
-                                        <ShieldAlert className="size-3.5 shrink-0" strokeWidth={2} />
-                                      ) : (
-                                        <ArrowRightLeft className="size-3.5 shrink-0" strokeWidth={2} />
-                                      )}
-                                      <strong className="font-semibold">
-                                        {isThreatened
-                                          ? "Przesiadka zagrożona"
-                                          : isTight
-                                            ? "Przesiadka na styk"
-                                            : "Przesiadka"}
-                                        : <span className="tabular-nums">{leg.transferWaitMinutes ?? 0} min</span>
-                                      </strong>
-                                      {leg.transferWalkMinutes && leg.transferWalkMinutes > 0 ? (
-                                        <span className="opacity-90">
-                                          · przejście {leg.transferWalkMinutes} min ({leg.transferWalkMeters ?? 0} m
-                                          {leg.transferWalkDirection ? `, ${leg.transferWalkDirection}` : ""}) → stan.{" "}
-                                          <strong className="font-mono">{leg.board.externalId}</strong>
-                                        </span>
-                                      ) : (
-                                        <span className="opacity-90">· ten sam słupek</span>
-                                      )}
-                                    </span>
+                                    <div className="min-w-0 space-y-0.5">
+                                      <div className="flex items-center gap-1.5">
+                                        {isThreatened ? (
+                                          <ShieldAlert className="size-3.5 shrink-0" strokeWidth={2} />
+                                        ) : (
+                                          <ArrowRightLeft className="size-3.5 shrink-0" strokeWidth={2} />
+                                        )}
+                                        <strong className="font-semibold">
+                                          {isThreatened
+                                            ? "Przesiadka zagrożona"
+                                            : isTight
+                                              ? "Przesiadka na styk"
+                                              : "Przesiadka"}
+                                          : <span className="tabular-nums">{leg.transferWaitMinutes ?? 0} min</span>
+                                        </strong>
+                                      </div>
+                                      <p className="text-[11px] opacity-90">
+                                        {leg.transferWalkMinutes && leg.transferWalkMinutes > 0 ? (
+                                          <>
+                                            Przejście {leg.transferWalkMinutes} min ({leg.transferWalkMeters ?? 0} m
+                                            {leg.transferWalkDirection ? `, ${leg.transferWalkDirection}` : ""}) → stan.{" "}
+                                            <strong className="font-mono">{leg.board.externalId}</strong>
+                                          </>
+                                        ) : (
+                                          <>
+                                            Ten sam słupek · stan.{" "}
+                                            <strong className="font-mono">{leg.board.externalId}</strong>
+                                          </>
+                                        )}
+                                      </p>
+                                    </div>
 
                                     {(isThreatened || isTight) && (
                                       <button
@@ -2349,16 +2381,16 @@ export function JourneyPlanner() {
                                         (stan. {leg.board.externalId})
                                       </span>
                                     </p>
-                                    <p className="flex flex-wrap items-center gap-1.5">
-                                      <span>
-                                        Wysiadasz:{" "}
-                                        <Link
-                                          href={`/przystanek/${encodeURIComponent(leg.alight.externalId)}`}
-                                          className="font-semibold text-[var(--text-primary)] hover:text-[var(--accent-text)] hover:underline"
-                                        >
-                                          {leg.alight.name}
-                                        </Link>
-                                      </span>
+                                    <p>
+                                      Wysiadasz:{" "}
+                                      <Link
+                                        href={`/przystanek/${encodeURIComponent(leg.alight.externalId)}`}
+                                        className="font-semibold text-[var(--text-primary)] hover:text-[var(--accent-text)] hover:underline"
+                                      >
+                                        {leg.alight.name}
+                                      </Link>
+                                    </p>
+                                    <div className="pt-0.5">
                                       <button
                                         type="button"
                                         aria-expanded={isLegExpanded}
@@ -2379,7 +2411,7 @@ export function JourneyPlanner() {
                                           <ChevronDown className="size-3" strokeWidth={2} />
                                         )}
                                       </button>
-                                    </p>
+                                    </div>
                                   </div>
 
                                   {isLegExpanded && leg.stops && leg.stops.length > 0 && (

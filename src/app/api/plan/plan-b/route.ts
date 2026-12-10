@@ -85,7 +85,7 @@ export async function POST(request: NextRequest) {
       },
       destination: body.destination,
       realtimeMap: realtimeSnapshot?.updates ?? null,
-      vehiclesByTripId: indexVehiclesByTripId(vehiclesSnapshot),
+      vehiclesByTripId: vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined,
       allAlerts: alertsSnapshot?.alerts ?? [],
       linesMeta,
     });

@@ -8,6 +8,7 @@ import { getLinesMeta, isOnDemandLine, ZDITM_ON_DEMAND_LEAD_MINUTES, ZDITM_ON_DE
 import { getRealtimeTripUpdates, resolveStopRealtime } from "@/lib/zditm/realtime";
 import { getActiveServiceIds } from "@/lib/zditm/schedule";
 import { formatGtfsTime, shiftDateKey, warsawClock } from "@/lib/zditm/service-date";
+import { getLiveVehicles, indexVehiclesByTripId } from "@/lib/zditm/vehicles";
 
 export const dynamic = "force-dynamic";
 
@@ -86,68 +87,72 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     const todayMinSeconds = Math.max(0, clock.secondsSinceMidnight - LATE_LOOKBACK_SECONDS);
     const prevMinSeconds = 86_400 + clock.secondsSinceMidnight - LATE_LOOKBACK_SECONDS;
 
-    const [todayDepartures, prevOvernightDepartures, nextEarlyDepartures, realtimeSnapshot] = selectedDbStopId
-      ? await Promise.all([
-          activeServiceIds.size
-            ? db.stopTime.findMany({
-                where: {
-                  stopId: selectedDbStopId,
-                  pickupAllowed: true,
-                  departureSeconds: { gte: todayMinSeconds },
-                  trip: {
-                    feedId: feed.id,
-                    route: { feedId: feed.id, shortName: canonicalLine },
-                    serviceId: { in: [...activeServiceIds] },
-                    headsign: selectedVariant.headsign,
-                    directionId: selectedVariant.directionId,
+    const [todayDepartures, prevOvernightDepartures, nextEarlyDepartures, realtimeSnapshot, vehiclesSnapshot] =
+      selectedDbStopId
+        ? await Promise.all([
+            activeServiceIds.size
+              ? db.stopTime.findMany({
+                  where: {
+                    stopId: selectedDbStopId,
+                    pickupAllowed: true,
+                    departureSeconds: { gte: todayMinSeconds },
+                    trip: {
+                      feedId: feed.id,
+                      route: { feedId: feed.id, shortName: canonicalLine },
+                      serviceId: { in: [...activeServiceIds] },
+                      headsign: selectedVariant.headsign,
+                      directionId: selectedVariant.directionId,
+                    },
                   },
-                },
-                select: { sequence: true, departureSeconds: true, trip: { select: { externalId: true } } },
-                orderBy: { departureSeconds: "asc" },
-                take: 40,
-              })
-            : Promise.resolve([]),
-          previousDay && prevActiveServiceIds.size
-            ? db.stopTime.findMany({
-                where: {
-                  stopId: selectedDbStopId,
-                  pickupAllowed: true,
-                  departureSeconds: { gte: prevMinSeconds },
-                  trip: {
-                    feedId: feed.id,
-                    route: { feedId: feed.id, shortName: canonicalLine },
-                    serviceId: { in: [...prevActiveServiceIds] },
-                    headsign: selectedVariant.headsign,
-                    directionId: selectedVariant.directionId,
+                  select: { sequence: true, departureSeconds: true, trip: { select: { externalId: true } } },
+                  orderBy: { departureSeconds: "asc" },
+                  take: 40,
+                })
+              : Promise.resolve([]),
+            previousDay && prevActiveServiceIds.size
+              ? db.stopTime.findMany({
+                  where: {
+                    stopId: selectedDbStopId,
+                    pickupAllowed: true,
+                    departureSeconds: { gte: prevMinSeconds },
+                    trip: {
+                      feedId: feed.id,
+                      route: { feedId: feed.id, shortName: canonicalLine },
+                      serviceId: { in: [...prevActiveServiceIds] },
+                      headsign: selectedVariant.headsign,
+                      directionId: selectedVariant.directionId,
+                    },
                   },
-                },
-                select: { sequence: true, departureSeconds: true, trip: { select: { externalId: true } } },
-                orderBy: { departureSeconds: "asc" },
-                take: 20,
-              })
-            : Promise.resolve([]),
-          nextActiveServiceIds.size
-            ? db.stopTime.findMany({
-                where: {
-                  stopId: selectedDbStopId,
-                  pickupAllowed: true,
-                  departureSeconds: { lte: clock.secondsSinceMidnight + 3600 },
-                  trip: {
-                    feedId: feed.id,
-                    route: { feedId: feed.id, shortName: canonicalLine },
-                    serviceId: { in: [...nextActiveServiceIds] },
-                    headsign: selectedVariant.headsign,
-                    directionId: selectedVariant.directionId,
+                  select: { sequence: true, departureSeconds: true, trip: { select: { externalId: true } } },
+                  orderBy: { departureSeconds: "asc" },
+                  take: 20,
+                })
+              : Promise.resolve([]),
+            nextActiveServiceIds.size
+              ? db.stopTime.findMany({
+                  where: {
+                    stopId: selectedDbStopId,
+                    pickupAllowed: true,
+                    departureSeconds: { lte: clock.secondsSinceMidnight + 3600 },
+                    trip: {
+                      feedId: feed.id,
+                      route: { feedId: feed.id, shortName: canonicalLine },
+                      serviceId: { in: [...nextActiveServiceIds] },
+                      headsign: selectedVariant.headsign,
+                      directionId: selectedVariant.directionId,
+                    },
                   },
-                },
-                select: { sequence: true, departureSeconds: true, trip: { select: { externalId: true } } },
-                orderBy: { departureSeconds: "asc" },
-                take: 25,
-              })
-            : Promise.resolve([]),
-          getRealtimeTripUpdates().catch(() => null),
-        ])
-      : [[], [], [], null];
+                  select: { sequence: true, departureSeconds: true, trip: { select: { externalId: true } } },
+                  orderBy: { departureSeconds: "asc" },
+                  take: 25,
+                })
+              : Promise.resolve([]),
+            getRealtimeTripUpdates().catch(() => null),
+            getLiveVehicles().catch(() => null),
+          ])
+        : [[], [], [], null, null];
+
+    const vehiclesByTripId = indexVehiclesByTripId(vehiclesSnapshot);
 
     const combinedDepartures = [
       ...prevOvernightDepartures.map((row) => ({ ...row, dayOffsetSeconds: -86_400, allowRealtime: true })),
@@ -161,7 +166,12 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
         if (departure.departureSeconds === null) return [];
         const normalizedScheduled = departure.departureSeconds + departure.dayOffsetSeconds;
         const tripUpdate = departure.allowRealtime ? realtimeSnapshot?.updates.get(departure.trip.externalId) : undefined;
-        const { delaySeconds, cancelled } = resolveStopRealtime(tripUpdate, departure.sequence);
+        const { delaySeconds: rtDelaySeconds, cancelled } = resolveStopRealtime(tripUpdate, departure.sequence);
+        const liveVehicle = departure.allowRealtime
+          ? (vehiclesByTripId.get(departure.trip.externalId) ?? null)
+          : null;
+        const hasLiveRadar = !vehiclesSnapshot || liveVehicle !== null;
+        const delaySeconds = !hasLiveRadar ? null : (rtDelaySeconds ?? liveVehicle?.delaySeconds ?? null);
         const actualSeconds = delaySeconds === null ? null : normalizedScheduled + delaySeconds;
         const effectiveSeconds = actualSeconds ?? normalizedScheduled;
 

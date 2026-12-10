@@ -841,18 +841,35 @@ export async function planRaptorJourneys(params: {
   const rtCache = new Map<string, { cancelled: boolean; delaySec: number | null }>();
 
   const getStopRealtime = (trip: CompactTrip, pos: number) => {
-    if (!realtimeMap) return { cancelled: false, delaySec: null as number | null };
     const key = `${trip.tripIdx}:${pos}`;
     const cached = rtCache.get(key);
     if (cached) return cached;
-    const update = realtimeMap.get(trip.externalId);
+
+    const update = realtimeMap?.get(trip.externalId);
     const resolved = resolveStopRealtime(update, trip.sequences[pos]);
-    const val = { cancelled: resolved.cancelled, delaySec: resolved.delaySeconds };
-    rtCache.set(key, val);
-    if (val.cancelled && !countedCancelledTrips.has(trip.externalId)) {
-      countedCancelledTrips.add(trip.externalId);
-      skippedCancelledCount += 1;
+
+    // Odwołanie kursu z GTFS-RT respektujemy zawsze (nawet zanim pojazd wyjedzie z zajezdni).
+    if (resolved.cancelled) {
+      const val = { cancelled: true, delaySec: null as number | null };
+      rtCache.set(key, val);
+      if (!countedCancelledTrips.has(trip.externalId)) {
+        countedCancelledTrips.add(trip.externalId);
+        skippedCancelledCount += 1;
+      }
+      return val;
     }
+
+    // Pokazujemy czasy „na żywo” / „na czas” WYŁĄCZNIE wtedy, gdy mamy aktywny radar GPS
+    // tego konkretnego pojazdu z ZDiTM (/api/v2/vehicles). ZDiTM w GTFS-RT potrafi wysyłać
+    // delay=0 dla przyszłych kursów 40+ min przed wyjazdem z pętli — bez radaru traktujemy je rozkładowo.
+    const liveVehicle = vehiclesByTripId ? vehiclesByTripId.get(trip.externalId) : undefined;
+    const hasRadarOrFallback = vehiclesByTripId === undefined || Boolean(liveVehicle);
+    const effectiveDelaySec = !hasRadarOrFallback
+      ? null
+      : (resolved.delaySeconds ?? liveVehicle?.delaySeconds ?? null);
+
+    const val = { cancelled: false, delaySec: effectiveDelaySec };
+    rtCache.set(key, val);
     return val;
   };
 

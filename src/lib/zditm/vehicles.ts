@@ -34,6 +34,7 @@ export type LiveVehicleSummary = {
   occupancyStatus: string | null;
   ticketMachine: TicketMachineInfo | null;
   stuck: boolean;
+  delaySeconds: number | null;
 };
 
 export type LiveVehiclesSnapshot = {
@@ -214,6 +215,7 @@ export function indexVehiclesByTripId(snapshot: LiveVehiclesSnapshot | null): Ma
       occupancyStatus: v.occupancyStatus,
       ticketMachine: v.ticketMachine,
       stuck: v.stuck,
+      delaySeconds: v.delaySeconds,
     });
   }
   return map;

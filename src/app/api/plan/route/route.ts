@@ -157,7 +157,7 @@ export async function POST(request: NextRequest) {
         getLinesMeta(),
       ]);
 
-      const vehiclesByTripId = indexVehiclesByTripId(vehiclesSnapshot);
+      const vehiclesByTripId = vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined;
       const excludeKeys = new Set(Array.isArray(cursor.excludeKeys) ? cursor.excludeKeys : []);
       const cursorShared = {
         feedId: feed.id,
@@ -288,7 +288,7 @@ export async function POST(request: NextRequest) {
       getLinesMeta(),
     ]);
 
-    const vehiclesByTripId = indexVehiclesByTripId(vehiclesSnapshot);
+    const vehiclesByTripId = vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined;
     const sharedArgs = {
       feedId: feed.id,
       serviceDate,
