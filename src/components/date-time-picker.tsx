@@ -229,7 +229,7 @@ export function DateTimePicker({
       }
     } else {
       const current = nowWarsawDateTime(0);
-      onChange({ date: date || current.date, time: time || current.time, timeType: "depart", isLiveNow: false });
+      onChange({ date: current.date, time: current.time, timeType: "depart", isLiveNow: true });
     }
   };
 
@@ -297,17 +297,16 @@ export function DateTimePicker({
               onClick={() => {
                 setCalendarOpen(false);
                 const now = nowWarsawDateTime(0);
-                // Jeśli wcześniej wybrana godzina (np. z Jutra 08:00) już dziś minęła, nie ustawiaj przeszłości!
+                if (timeType === "depart") {
+                  onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
+                  return;
+                }
                 const currentTimeVal = time || now.time;
                 if (currentTimeVal < now.time) {
-                  if (timeType === "arrive") {
-                    const nextArrive = nowWarsawDateTime(30, true);
-                    onChange({ date: nextArrive.date, time: nextArrive.time, timeType: "arrive", isLiveNow: false });
-                  } else {
-                    onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
-                  }
+                  const nextArrive = nowWarsawDateTime(30, true);
+                  onChange({ date: nextArrive.date, time: nextArrive.time, timeType: "arrive", isLiveNow: false });
                 } else {
-                  onChange({ date: todayKey, time: currentTimeVal, timeType, isLiveNow: false });
+                  onChange({ date: now.date, time: currentTimeVal, timeType: "arrive", isLiveNow: false });
                 }
               }}
               className={`rounded-lg px-3 py-1.5 transition ${
@@ -417,21 +416,21 @@ export function DateTimePicker({
                       disabled={isPast}
                       onClick={() => {
                         const now = nowWarsawDateTime(0);
-                        const chosenTime = cellDate !== todayKey && isLiveNow ? "08:00" : time || "08:00";
-                        if (cellDate === now.date && chosenTime < now.time) {
-                          if (timeType === "arrive") {
+                        if (cellDate === now.date && timeType === "depart") {
+                          onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
+                        } else {
+                          const chosenTime = cellDate !== todayKey && isLiveNow ? "08:00" : time || "08:00";
+                          if (cellDate === now.date && chosenTime < now.time) {
                             const nextArrive = nowWarsawDateTime(30, true);
                             onChange({ date: nextArrive.date, time: nextArrive.time, timeType: "arrive", isLiveNow: false });
                           } else {
-                            onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
+                            onChange({
+                              date: cellDate,
+                              time: chosenTime,
+                              timeType,
+                              isLiveNow: false,
+                            });
                           }
-                        } else {
-                          onChange({
-                            date: cellDate,
-                            time: chosenTime,
-                            timeType,
-                            isLiveNow: false,
-                          });
                         }
                         setCalendarOpen(false);
                       }}
