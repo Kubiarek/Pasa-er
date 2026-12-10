@@ -41,13 +41,25 @@ export type LiveVehiclesSnapshot = {
   vehicles: LiveVehicle[];
 };
 
-const FETCH_TIMEOUT_MS = 10_000;
-const CACHE_TTL_MS = 8_000;
+const FETCH_TIMEOUT_MS = 2_800;
+const CACHE_TTL_MS = 10_000;
+const STALE_TTL_MS = 3 * 60_000;
+const FAIL_BACKOFF_MS = 30_000;
 
 type RecordValue = Record<string, unknown>;
 
-let cachedSnapshot: { data: LiveVehiclesSnapshot; savedAt: number } | null = null;
-let inFlight: Promise<LiveVehiclesSnapshot> | null = null;
+type VehiclesCacheState = {
+  cached: { data: LiveVehiclesSnapshot; savedAt: number } | null;
+  failedAt: number;
+  inFlight: Promise<LiveVehiclesSnapshot> | null;
+};
+
+const globalForVehicles = globalThis as unknown as { __pasazerVehiclesCache?: VehiclesCacheState };
+const state: VehiclesCacheState = (globalForVehicles.__pasazerVehiclesCache ??= {
+  cached: null,
+  failedAt: 0,
+  inFlight: null,
+});
 
 function isRecord(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null;
@@ -149,22 +161,41 @@ async function fetchLiveVehicles(): Promise<LiveVehiclesSnapshot> {
  * i deduplikacją równoległych żądań (chroni limit 100 zapytań/min ZDiTM).
  */
 export async function getLiveVehicles(): Promise<LiveVehiclesSnapshot> {
-  if (cachedSnapshot && Date.now() - cachedSnapshot.savedAt < CACHE_TTL_MS) {
-    return cachedSnapshot.data;
+  const now = Date.now();
+  if (state.cached && now - state.cached.savedAt < CACHE_TTL_MS) {
+    return state.cached.data;
   }
 
-  if (!inFlight) {
-    inFlight = fetchLiveVehicles()
-      .then((data) => {
-        cachedSnapshot = { data, savedAt: Date.now() };
-        return data;
-      })
-      .finally(() => {
-        inFlight = null;
-      });
+  if (state.failedAt && now - state.failedAt < FAIL_BACKOFF_MS) {
+    if (state.cached && now - state.cached.savedAt < STALE_TTL_MS) return state.cached.data;
+    throw new Error("ZDiTM vehicles API chwilowo niedostępne (backoff).");
   }
 
-  return inFlight;
+  const refresh = () => {
+    if (!state.inFlight) {
+      state.inFlight = fetchLiveVehicles()
+        .then((data) => {
+          state.cached = { data, savedAt: Date.now() };
+          state.failedAt = 0;
+          return data;
+        })
+        .catch((err: unknown) => {
+          state.failedAt = Date.now();
+          throw err;
+        })
+        .finally(() => {
+          state.inFlight = null;
+        });
+    }
+    return state.inFlight;
+  };
+
+  if (state.cached && now - state.cached.savedAt < STALE_TTL_MS) {
+    void refresh().catch(() => undefined);
+    return state.cached.data;
+  }
+
+  return refresh();
 }
 
 /**

@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
 
 import { escapeHtml, formatTransitMode } from "@/lib/format";
+import { addDirectionArrows, routeColorForMode } from "@/lib/map-arrows";
 import type { LiveVehicleItem } from "./live-dashboard";
 
 type Stop = { id: string; name: string; latitude: number; longitude: number };
@@ -42,6 +43,7 @@ export function LiveMap({
   // 1. Jednorazowe utworzenie mapy Leaflet
   useEffect(() => {
     let active = true;
+    let rafId: number | null = null;
 
     async function createMap() {
       const L = await import("leaflet");
@@ -66,13 +68,16 @@ export function LiveMap({
       vehicleLayerRef.current = L.layerGroup().addTo(map);
       stopLayerRef.current = L.layerGroup().addTo(map);
       routeLayerRef.current = L.layerGroup().addTo(map);
-      requestAnimationFrame(() => map.invalidateSize());
+      rafId = requestAnimationFrame(() => {
+        if (active && mapRef.current === map) map.invalidateSize();
+      });
       setReady(true);
     }
 
     void createMap();
     return () => {
       active = false;
+      if (rafId !== null) cancelAnimationFrame(rafId);
       mapRef.current?.remove();
       mapRef.current = null;
       leafletRef.current = null;
@@ -120,9 +125,9 @@ export function LiveMap({
         const response = await fetch(`/api/zditm/network?line=${encodeURIComponent(normalizedLine)}&stops=0`, {
           signal: controller.signal,
         });
-        if (!response.ok) return;
+        if (!response.ok || controller.signal.aborted) return;
         const network = (await response.json()) as { shape: RouteShape };
-        setShape(network.shape);
+        if (!controller.signal.aborted) setShape(network.shape);
       } catch {
         // Ignoruj przerwane zapytania
       }
@@ -134,18 +139,40 @@ export function LiveMap({
     };
   }, [line]);
 
-  // 4. Rysowanie kształtu trasy (tylko gdy zmieni się shape lub wyczyszczono filtr linii)
+  // 6. Aktualizacja wyłącznie warstwy pojazdów po każdym odświeżeniu danych lub zmianie filtrów
+  const normalizedLine = line.trim().toLowerCase();
+  const filteredVehicles = useMemo(
+    () =>
+      (vehicles ?? []).filter((vehicle) => {
+        const mode = vehicle.mode?.toUpperCase();
+        const modeMatches =
+          (mode === "BUS" && showBuses) ||
+          (mode === "TRAM" && showTrams) ||
+          (mode !== "BUS" && mode !== "TRAM" && (showBuses || showTrams));
+        return modeMatches && (!normalizedLine || vehicle.line.toLowerCase() === normalizedLine);
+      }),
+    [normalizedLine, showBuses, showTrams, vehicles],
+  );
+
+  // 4. Rysowanie kształtu trasy (z kolorem odpowiednim dla trybu i strzałkami kierunku!)
   useEffect(() => {
     if (!ready || !leafletRef.current || !routeLayerRef.current) return;
     const L = leafletRef.current;
     routeLayerRef.current.clearLayers();
-    if (!line.trim() || !shape) return;
+    if (!normalizedLine || !shape) return;
 
-    L.polyline(
-      shape.points.map(([longitude, latitude]) => [latitude, longitude] as [number, number]),
-      { color: "#29725a", weight: 5, opacity: 0.8 },
-    ).addTo(routeLayerRef.current);
-  }, [line, ready, shape]);
+    const lineVehicle = filteredVehicles.find((v) => v.line.toLowerCase() === normalizedLine);
+    const color = routeColorForMode(lineVehicle?.mode ?? null);
+    const latLngs = shape.points.map(([longitude, latitude]) => [latitude, longitude] as [number, number]);
+
+    L.polyline(latLngs, { color: "#ffffff", weight: 8, opacity: 0.85, lineCap: "round", lineJoin: "round" }).addTo(
+      routeLayerRef.current,
+    );
+    L.polyline(latLngs, { color, weight: 4.5, opacity: 0.92, lineCap: "round", lineJoin: "round" }).addTo(
+      routeLayerRef.current,
+    );
+    addDirectionArrows(L, routeLayerRef.current, latLngs, color, { stepMeters: 600, maxArrows: 14 });
+  }, [filteredVehicles, normalizedLine, ready, shape]);
 
   // 5. Renderowanie widocznych przystanków (tylko w aktualnym oknie mapy i od zoom >= 14)
   const renderVisibleStops = useCallback(() => {
@@ -198,17 +225,6 @@ export function LiveMap({
       map.off("moveend zoomend", renderVisibleStops);
     };
   }, [ready, renderVisibleStops]);
-
-  // 6. Aktualizacja wyłącznie warstwy pojazdów po każdym odświeżeniu danych lub zmianie filtrów
-  const normalizedLine = line.trim().toLowerCase();
-  const filteredVehicles = (vehicles ?? []).filter((vehicle) => {
-    const mode = vehicle.mode?.toUpperCase();
-    const modeMatches =
-      (mode === "BUS" && showBuses) ||
-      (mode === "TRAM" && showTrams) ||
-      (mode !== "BUS" && mode !== "TRAM" && (showBuses || showTrams));
-    return modeMatches && (!normalizedLine || vehicle.line.toLowerCase() === normalizedLine);
-  });
 
   useEffect(() => {
     if (!ready || !leafletRef.current || !vehicleLayerRef.current) return;
@@ -273,7 +289,7 @@ export function LiveMap({
           <p className="text-xs text-[#65736c]">
             <span className="mr-1 inline-block size-2 rounded-full bg-[#29725a]" />
             autobus{" "}
-            <span className="ml-3 mr-1 inline-block size-2 rounded-xs bg-[#315fa5]" />
+            <span className="ml-3 mr-1 inline-block size-2 rounded-xs bg-[#2563eb]" />
             tramwaj{" "}
             <span className="ml-3 mr-1 inline-block size-2 rounded-full bg-[#c85c35]" />
             opóźnione
@@ -295,7 +311,7 @@ export function LiveMap({
           <label className="flex items-center gap-2">
             Linia{" "}
             <input
-              className="w-20 rounded-lg border border-[#cfd9d3] px-2 py-1.5 outline-none focus:border-[#29725a]"
+              className="w-20 rounded-lg border border-[#cfd9d3] px-2 py-1.5 text-base outline-none focus:border-[#29725a] sm:text-sm"
               onChange={(event) => {
                 setLine(event.target.value);
                 if (!event.target.value.trim()) setShape(null);

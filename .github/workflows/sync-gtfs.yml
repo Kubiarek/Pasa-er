@@ -1,0 +1,34 @@
+name: Sync ZDiTM GTFS
+
+on:
+  schedule:
+    # Codziennie w nocy ok. 04:15–05:15 czasu polskiego (03:15 UTC)
+    - cron: "15 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  import-gtfs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Push Prisma schema
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npx prisma db push
+
+      - name: Import latest ZDiTM Szczecin GTFS network
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run gtfs:import-network

@@ -69,3 +69,86 @@ export function formatTicketMachine(
   if (machine.coins) return "Biletomat (monety)";
   return "Brak biletomatu";
 }
+
+export function currentWarsawSeconds(date: Date = new Date()): number {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Warsaw",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const pick = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((part) => part.type === type)?.value ?? "0");
+  const hour = pick("hour") % 24;
+  return hour * 3600 + pick("minute") * 60 + pick("second");
+}
+
+export function parseClockToSeconds(clock: string | null | undefined): number | null {
+  if (!clock) return null;
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(clock.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  const s = match[3] ? Number(match[3]) : 0;
+  if (!Number.isFinite(h) || !Number.isFinite(m) || !Number.isFinite(s)) return null;
+  return h * 3600 + m * 60 + s;
+}
+
+export function formatCountdownDiff(diffSeconds: number): string | null {
+  if (diffSeconds >= -45 && diffSeconds <= 45) return "teraz";
+  if (diffSeconds > 45 && diffSeconds <= 3600) {
+    return `za ${Math.max(1, Math.round(diffSeconds / 60))} min`;
+  }
+  return null;
+}
+
+export type RelativeDepartureBadge = {
+  label: string;
+  state: "past" | "now" | "soon";
+};
+
+export function formatDepartureRelative(diffSeconds: number): RelativeDepartureBadge | null {
+  if (diffSeconds >= -45 && diffSeconds <= 45) {
+    return { label: "teraz", state: "now" };
+  }
+  if (diffSeconds > 45 && diffSeconds <= 3600) {
+    return { label: `za ${Math.max(1, Math.round(diffSeconds / 60))} min`, state: "soon" };
+  }
+  if (diffSeconds < -45 && diffSeconds >= -7200) {
+    const minsAgo = Math.max(1, Math.round(-diffSeconds / 60));
+    if (minsAgo < 60) {
+      return { label: `odjechał ${minsAgo} min temu`, state: "past" };
+    }
+    const h = Math.floor(minsAgo / 60);
+    const m = minsAgo % 60;
+    return {
+      label: m > 0 ? `odjechał ${h} godz. ${m} min temu` : `odjechał ${h} godz. temu`,
+      state: "past",
+    };
+  }
+  return null;
+}
+
+export function formatCountdownSeconds(
+  targetSeconds: number,
+  nowSeconds: number | null,
+  isToday: boolean,
+): string | null {
+  if (!isToday || nowSeconds === null) return null;
+  return formatCountdownDiff(targetSeconds - nowSeconds);
+}
+
+export function formatCountdownFromClock(
+  clock: string | null | undefined,
+  nowSeconds: number | null,
+  isToday: boolean,
+): string | null {
+  if (!isToday || nowSeconds === null) return null;
+  const target = parseClockToSeconds(clock);
+  if (target === null) return null;
+  let diff = target - nowSeconds;
+  if (diff < -12 * 3600) diff += 86400;
+  if (diff > 12 * 3600) diff -= 86400;
+  return formatCountdownDiff(diff);
+}

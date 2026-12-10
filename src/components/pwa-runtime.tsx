@@ -15,9 +15,23 @@ export function PwaRuntime() {
   const [dismissed, setDismissed] = useState(true);
 
   useEffect(() => {
-    // Rejestracja Service Workera (tylko w przeglądarce ze wsparciem SW)
+    // Rejestracja Service Workera WYŁĄCZNIE w produkcji; w trybie dev aktywnie go wyrejestrowujemy
+    // i czyścimy stary cache, żeby Turbopack nigdy nie ładował nieaktualnych chunków `(stale)`!
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+      if (process.env.NODE_ENV === "production") {
+        navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+      } else {
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+          .catch(() => undefined);
+        if ("caches" in window) {
+          caches
+            .keys()
+            .then((keys) => Promise.all(keys.filter((k) => k.startsWith("pasazer-")).map((k) => caches.delete(k))))
+            .catch(() => undefined);
+        }
+      }
     }
 
     const isStandalone =

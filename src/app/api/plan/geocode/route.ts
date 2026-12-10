@@ -29,8 +29,14 @@ const CACHE_TTL_MS = 86_400_000;
 const MAX_CACHE_ENTRIES = 300;
 const MIN_REQUEST_GAP_MS = 1_000;
 
-const cache = new Map<string, { savedAt: number; results: GeocodeResult[] }>();
-let lastRequestAt = 0;
+const globalForGeocode = globalThis as unknown as {
+  __pasazerGeocodeCache?: Map<string, { savedAt: number; results: GeocodeResult[] }>;
+  __pasazerGeocodeLastReq?: number;
+};
+const cache = (globalForGeocode.__pasazerGeocodeCache ??= new Map<
+  string,
+  { savedAt: number; results: GeocodeResult[] }
+>());
 
 function saveCache(key: string, results: GeocodeResult[]) {
   if (cache.has(key)) cache.delete(key);
@@ -88,7 +94,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ results: cached.results, source: "cache" });
   }
 
-  const elapsed = Date.now() - lastRequestAt;
+  const elapsed = Date.now() - (globalForGeocode.__pasazerGeocodeLastReq ?? 0);
   if (elapsed < MIN_REQUEST_GAP_MS) {
     const retryAfterMs = MIN_REQUEST_GAP_MS - elapsed;
     return NextResponse.json(
@@ -98,14 +104,19 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    lastRequestAt = Date.now();
+    globalForGeocode.__pasazerGeocodeLastReq = Date.now();
+    const hasMunicipality =
+      /\b(szczecin|police|mierzyn|dobra|kołbaskowo|kolbaskowo|radziszewo|przecław|przeclaw|warzymice|bezrzecze|wołczkowo|wolczkowo|tanowo|pilchowo|za[łl]om)\b/i.test(
+        query,
+      );
     const url = new URL("https://nominatim.openstreetmap.org/search");
-    url.searchParams.set("q", `${query}, Szczecin`);
+    url.searchParams.set("q", hasMunicipality ? query : `${query}, Szczecin`);
     url.searchParams.set("format", "jsonv2");
     url.searchParams.set("addressdetails", "1");
     url.searchParams.set("limit", "5");
     url.searchParams.set("countrycodes", "pl");
-    url.searchParams.set("viewbox", "14.43,53.50,14.72,53.32");
+    // Pełna aglomeracja obsługiwana przez ZDiTM Szczecin (w tym Police, Załom, Radziszewo, Mierzyn, Dobra)
+    url.searchParams.set("viewbox", "14.38,53.58,14.80,53.28");
     url.searchParams.set("bounded", "1");
 
     const response = await fetch(url, {

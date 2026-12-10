@@ -6,10 +6,9 @@ import { formatTransitMode } from "@/lib/format";
 import { zditm } from "@/lib/zditm/config";
 import { getStopsSearchIndex, normalizePolishSearch, type CachedStopEntry } from "@/lib/zditm/stops-index";
 
-type StopDirectionRow = {
+type StopLineRow = {
   stopId: string;
   shortName: string;
-  headsign: string | null;
 };
 
 function rankStopName(normalizedName: string, normalizedQuery: string): number {
@@ -69,50 +68,27 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Tryb ogólnej wyszukiwarki (linie + stanowiska przystankowe, również bez polskich znaków).
+    // Tryb ogólnej wyszukiwarki w nagłówku:
+    // - linie (np. 8, B, 75),
+    // - ujednolicone przystanki (1 wynik = cały zespół przystankowy, np. „Osiedle Słoneczne · 7 stanowisk”),
+    // - oraz bezpośrednie wyszukiwanie po 4-5-cyfrowym numerze konkretnego słupka (np. 85054).
     const isSingleLineQuery = query.length === 1 && /^[a-z0-9]$/i.test(query);
+    const isPoleCodeQuery = /^\d{4,5}$/.test(query);
+
     const [allStops, routes] = await Promise.all([
       isSingleLineQuery ? Promise.resolve<CachedStopEntry[]>([]) : getStopsSearchIndex(feed.id),
-      db.route.findMany({
-        where: {
-          feedId: feed.id,
-          shortName: isSingleLineQuery ? { equals: query, mode: "insensitive" } : { contains: query, mode: "insensitive" },
-        },
-        select: { shortName: true, mode: true },
-        orderBy: { shortName: "asc" },
-        take: 20,
-      }),
+      isPoleCodeQuery
+        ? Promise.resolve([])
+        : db.route.findMany({
+            where: {
+              feedId: feed.id,
+              shortName: isSingleLineQuery ? { equals: query, mode: "insensitive" } : { contains: query, mode: "insensitive" },
+            },
+            select: { shortName: true, mode: true },
+            orderBy: { shortName: "asc" },
+            take: 20,
+          }),
     ]);
-
-    const rankedStops = allStops
-      .filter((stop) => queryTokens.every((token) => stop.normalized.includes(token)))
-      .sort((a, b) => {
-        const rankDiff = rankStopName(a.normalized, normQuery) - rankStopName(b.normalized, normQuery);
-        if (rankDiff !== 0) return rankDiff;
-        return a.name.localeCompare(b.name, "pl-PL") || a.externalId.localeCompare(b.externalId);
-      })
-      .slice(0, 12);
-
-    const stopDirections = rankedStops.length
-      ? await db.$queryRaw<StopDirectionRow[]>`
-          SELECT DISTINCT st."stopId", r."shortName", t."headsign"
-          FROM "StopTime" st
-          JOIN "Trip" t ON t."id" = st."tripId"
-          JOIN "Route" r ON r."id" = t."routeId"
-          WHERE st."stopId" IN (${Prisma.join(rankedStops.map((s) => s.id))})
-          ORDER BY r."shortName" ASC
-        `
-      : [];
-
-    const directionsByStopId = new Map<string, StopDirectionRow[]>();
-    for (const row of stopDirections) {
-      let list = directionsByStopId.get(row.stopId);
-      if (!list) {
-        list = [];
-        directionsByStopId.set(row.stopId, list);
-      }
-      list.push(row);
-    }
 
     const uniqueLines = Array.from(new Map(routes.map((route) => [route.shortName, route])).values())
       .sort((a, b) => {
@@ -120,7 +96,134 @@ export async function GET(request: NextRequest) {
         const exactB = b.shortName.toLowerCase() === query.toLowerCase() ? 0 : 1;
         return exactA - exactB || a.shortName.localeCompare(b.shortName, "pl-PL", { numeric: true });
       })
-      .slice(0, 6);
+      .slice(0, 5);
+
+    // Jeśli użytkownik wpisał dokładny 4-5 cyfrowy kod stanowiska (np. 85054), zwróć ten konkretny słupek
+    if (isPoleCodeQuery) {
+      const matchedPoles = allStops
+        .filter((stop) => stop.externalId.includes(query))
+        .sort((a, b) => a.externalId.localeCompare(b.externalId))
+        .slice(0, 6);
+
+      const poleLines = matchedPoles.length
+        ? await db.$queryRaw<StopLineRow[]>`
+            SELECT DISTINCT st."stopId", r."shortName"
+            FROM "StopTime" st
+            JOIN "Trip" t ON t."id" = st."tripId"
+            JOIN "Route" r ON r."id" = t."routeId"
+            WHERE st."stopId" IN (${Prisma.join(matchedPoles.map((s) => s.id))})
+              AND st."pickupAllowed" = true
+          `
+        : [];
+
+      const linesByStop = new Map<string, string[]>();
+      for (const row of poleLines) {
+        let list = linesByStop.get(row.stopId);
+        if (!list) {
+          list = [];
+          linesByStop.set(row.stopId, list);
+        }
+        list.push(row.shortName);
+      }
+
+      return NextResponse.json({
+        results: matchedPoles.map((stop) => {
+          const lines = (linesByStop.get(stop.id) ?? []).sort((a, b) => a.localeCompare(b, "pl", { numeric: true }));
+          return {
+            type: "stop" as const,
+            label: stop.name,
+            detail: lines.length
+              ? `stan. ${stop.externalId} · linie ${lines.slice(0, 6).join(", ")}${lines.length > 6 ? "…" : ""}`
+              : `stan. ${stop.externalId}`,
+            href: `/przystanek/${encodeURIComponent(stop.externalId)}`,
+          };
+        }),
+      });
+    }
+
+    // Normalne wyszukiwanie nazwy przystanku: grupujemy wszystkie słupki w JEDEN czytelny wynik!
+    const groupedStops = new Map<
+      string,
+      { name: string; normalized: string; stops: CachedStopEntry[] }
+    >();
+
+    for (const stop of allStops) {
+      if (!queryTokens.every((token) => stop.normalized.includes(token))) continue;
+      const key = stop.name.trim().toLocaleLowerCase("pl-PL");
+      let entry = groupedStops.get(key);
+      if (!entry) {
+        entry = { name: stop.name.trim(), normalized: stop.normalized, stops: [] };
+        groupedStops.set(key, entry);
+      }
+      entry.stops.push(stop);
+    }
+
+    const topGroups = Array.from(groupedStops.values())
+      .sort((a, b) => {
+        const rankDiff = rankStopName(a.normalized, normQuery) - rankStopName(b.normalized, normQuery);
+        if (rankDiff !== 0) return rankDiff;
+        if (b.stops.length !== a.stops.length) return b.stops.length - a.stops.length;
+        return a.name.localeCompare(b.name, "pl-PL");
+      })
+      .slice(0, 7);
+
+    const allMatchedStopIds = topGroups.flatMap((g) => g.stops.map((s) => s.id));
+    const groupLinesRows = allMatchedStopIds.length
+      ? await db.$queryRaw<StopLineRow[]>`
+          SELECT DISTINCT st."stopId", r."shortName"
+          FROM "StopTime" st
+          JOIN "Trip" t ON t."id" = st."tripId"
+          JOIN "Route" r ON r."id" = t."routeId"
+          WHERE st."stopId" IN (${Prisma.join(allMatchedStopIds)})
+            AND st."pickupAllowed" = true
+        `
+      : [];
+
+    const linesByStopId = new Map<string, Set<string>>();
+    for (const row of groupLinesRows) {
+      let set = linesByStopId.get(row.stopId);
+      if (!set) {
+        set = new Set();
+        linesByStopId.set(row.stopId, set);
+      }
+      set.add(row.shortName);
+    }
+
+    const stopResults = topGroups.map((group) => {
+      // Wybierz najbardziej aktywny słupek jako główny ID (a dla węzłów wielostanowiskowych otwórz widok `?scope=all`!)
+      const sortedPoles = [...group.stops].sort((a, b) => {
+        const countA = linesByStopId.get(a.id)?.size ?? 0;
+        const countB = linesByStopId.get(b.id)?.size ?? 0;
+        if (countB !== countA) return countB - countA;
+        return a.externalId.localeCompare(b.externalId);
+      });
+      const mainPole = sortedPoles[0];
+      const allLines = new Set<string>();
+      for (const s of group.stops) {
+        for (const l of linesByStopId.get(s.id) ?? []) allLines.add(l);
+      }
+      const sortedLines = [...allLines].sort((a, b) => a.localeCompare(b, "pl", { numeric: true }));
+      const polesCount = group.stops.length;
+      const polesText =
+        polesCount === 1
+          ? `stan. ${mainPole.externalId}`
+          : polesCount < 5
+            ? `${polesCount} stanowiska`
+            : `${polesCount} stanowisk`;
+      const linesPreview = sortedLines.length
+        ? ` · linie ${sortedLines.slice(0, 6).join(", ")}${sortedLines.length > 6 ? "…" : ""}`
+        : "";
+
+      return {
+        type: "stop" as const,
+        label: group.name,
+        detail: `${polesText}${linesPreview}`,
+        href:
+          polesCount > 1
+            ? `/przystanek/${encodeURIComponent(mainPole.externalId)}?scope=all`
+            : `/przystanek/${encodeURIComponent(mainPole.externalId)}`,
+      };
+    });
 
     return NextResponse.json({
       results: [
@@ -130,19 +233,7 @@ export async function GET(request: NextRequest) {
           detail: formatTransitMode(route.mode, false),
           href: `/linia/${encodeURIComponent(route.shortName)}`,
         })),
-        ...rankedStops.map((stop) => {
-          const rows = directionsByStopId.get(stop.id) ?? [];
-          const lines = Array.from(new Set(rows.map((row) => row.shortName)));
-          const detail = lines.length
-            ? `stan. ${stop.externalId} · linie ${lines.slice(0, 5).join(", ")}${lines.length > 5 ? "…" : ""}`
-            : `stan. ${stop.externalId}`;
-          return {
-            type: "stop" as const,
-            label: stop.name,
-            detail,
-            href: `/przystanek/${encodeURIComponent(stop.externalId)}`,
-          };
-        }),
+        ...stopResults,
       ],
     });
   } catch {

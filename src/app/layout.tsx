@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 
 import { MobileBottomNav } from "@/components/mobile-bottom-nav";
 import { PwaRuntime } from "@/components/pwa-runtime";
+import { NavigationTracker } from "@/components/smart-back";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -50,7 +51,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="pl"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col pb-16 md:pb-0">
+      <body className="min-h-full flex flex-col pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0">
+        <NavigationTracker />
         {children}
         <MobileBottomNav />
         <PwaRuntime />

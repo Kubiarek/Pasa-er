@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import type { Map as LeafletMap, Marker as LeafletMarker } from "leaflet";
+import type { LayerGroup, Map as LeafletMap, Marker as LeafletMarker } from "leaflet";
 
 import { escapeHtml, formatOccupancy, formatTicketMachine, formatTransitMode } from "@/lib/format";
+import { addDirectionArrows, routeColorForMode, type LatLngTuple } from "@/lib/map-arrows";
 
 type Vehicle = {
   id: number;
@@ -19,10 +21,36 @@ type Vehicle = {
   headsign: string | null;
   nextStop: string | null;
   previousStop: string | null;
+  tripId: string | null;
   delayMinutes: number | null;
   stuck: boolean;
-  position: { latitude: number; longitude: number; velocity: number | null };
+  position: { latitude: number; longitude: number; bearing: number | null; velocity: number | null };
   updatedAt: string | null;
+};
+
+type TripStop = {
+  externalId: string;
+  name: string;
+  lat: number;
+  lon: number;
+  sequence: number;
+  time: string | null;
+};
+
+type VehicleTripPayload = {
+  vehicle: Vehicle;
+  trip: {
+    tripId: string;
+    headsign: string | null;
+    startStopName: string | null;
+    endStopName: string | null;
+    staleTripEndTime?: string | null;
+    stops: TripStop[];
+  } | null;
+  shape: {
+    points: LatLngTuple[];
+    source: "gtfs-shape" | "stops";
+  };
 };
 
 function delayLabel(delay: number | null) {
@@ -33,98 +61,315 @@ function delayLabel(delay: number | null) {
   return `${delay} min opóźnienia`;
 }
 
+function normalizeName(v: string | null | undefined): string {
+  return (v ?? "")
+    .trim()
+    .toLocaleLowerCase("pl-PL")
+    .replace(/ł/g, "l")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
 export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
+  const router = useRouter();
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
   const markerRef = useRef<LeafletMarker | null>(null);
-  const leafletRef = useRef<typeof import("leaflet") | null>(null);
-  const [vehicle, setVehicle] = useState<Vehicle | null>(null);
+  const layersRef = useRef<{
+    L: typeof import("leaflet");
+    route: LayerGroup;
+    stops: LayerGroup;
+  } | null>(null);
+  const fittedTripRef = useRef<string | null>(null);
+  const followVehicleRef = useRef(false);
+
+  const [payload, setPayload] = useState<VehicleTripPayload | null>(null);
   const [missing, setMissing] = useState(false);
+  const [mapReady, setMapReady] = useState(false);
+  const [followVehicle, setFollowVehicle] = useState(false);
 
   useEffect(() => {
-    const parsedId = Number(vehicleId);
-    if (!Number.isFinite(parsedId)) {
-      const timer = window.setTimeout(() => setMissing(true), 0);
-      return () => window.clearTimeout(timer);
-    }
+    followVehicleRef.current = followVehicle;
+  }, [followVehicle]);
 
+  // 1. Pobierz pełne dane pojazdu + DOKŁADNY przebieg jego kursu (w tym warianty skrócone jak 66 -> Bagienna)
+  useEffect(() => {
     let active = true;
-    async function load() {
-      const response = await fetch("/api/zditm/vehicles", { cache: "no-store" });
-      if (!response.ok) throw new Error("Request failed");
-      const data: { vehicles: Vehicle[] } = await response.json();
-      const found = data.vehicles.find((item) => item.id === parsedId) ?? null;
-      if (active) {
-        setVehicle(found);
-        setMissing(!found);
+
+    async function loadDetail() {
+      try {
+        const response = await fetch(`/api/zditm/vehicles/${encodeURIComponent(vehicleId)}`, { cache: "no-store" });
+        if (!active) return;
+        if (response.status === 404 || response.status === 400) {
+          setMissing(true);
+          setPayload(null);
+          return;
+        }
+        if (!response.ok) throw new Error("Request failed");
+        const next = (await response.json()) as VehicleTripPayload;
+        if (!active) return;
+        setPayload(next);
+        setMissing(false);
+      } catch {
+        if (active) setMissing(true);
       }
     }
-    void load().catch(() => active && setMissing(true));
-    const interval = window.setInterval(() => void load().catch(() => undefined), 10_000);
+
+    void loadDetail();
+
+    // Co 10 s aktualizuj pozycję GPS pojazdu; jeśli zmienił kurs (`tripId`), pobierz od nowa nową trasę!
+    let consecutiveMisses = 0;
+    const interval = window.setInterval(async () => {
+      try {
+        const res = await fetch("/api/zditm/vehicles", { cache: "no-store" });
+        if (!active || !res.ok) return;
+        const list = (await res.json()) as { vehicles: Vehicle[] };
+        const found = list.vehicles.find((v) => v.id === Number(vehicleId)) ?? null;
+        if (!found) {
+          consecutiveMisses += 1;
+          // Wymagaj 2 kolejnych braków sygnału (~20 s), żeby chwilowy glitch feedu nie niszczył mapy
+          if (consecutiveMisses >= 2) {
+            setMissing(true);
+            setPayload(null);
+          }
+          return;
+        }
+        consecutiveMisses = 0;
+        setPayload((prev) => {
+          if (!prev) return prev;
+          if (prev.vehicle.tripId !== found.tripId) {
+            void loadDetail();
+          }
+          return { ...prev, vehicle: found };
+        });
+      } catch {
+        // Ignoruj przejściowe błędy sieciowe
+      }
+    }, 10_000);
+
     return () => {
       active = false;
       window.clearInterval(interval);
     };
   }, [vehicleId]);
 
-  // Czyszczenie mapy przy odmontowaniu LUB gdy pojazd chwilowo zniknie z GPS (zapobiega martwej referencji DOM po powrocie sygnału).
+  const hasVehicle = Boolean(payload?.vehicle);
+
+  // 2. Jednorazowa inicjalizacja mapy, gdy pojazd jest widoczny
   useEffect(() => {
-    if (!vehicle) {
+    if (!hasVehicle) {
       mapRef.current?.remove();
       mapRef.current = null;
       markerRef.current = null;
+      layersRef.current = null;
+      fittedTripRef.current = null;
+      return;
     }
-  }, [vehicle]);
+    if (mapRef.current || !containerRef.current) return;
+
+    let active = true;
+    let rafId: number | null = null;
+    async function initMap() {
+      const L = await import("leaflet");
+      if (!active || !containerRef.current || mapRef.current) return;
+
+      const map = L.map(containerRef.current, {
+        center: [53.4285, 14.5528],
+        zoom: 13,
+        zoomControl: false,
+        minZoom: 10,
+        maxZoom: 19,
+      });
+      L.control.zoom({ position: "topright" }).addTo(map);
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: "© OpenStreetMap contributors",
+      }).addTo(map);
+
+      mapRef.current = map;
+      layersRef.current = {
+        L,
+        route: L.layerGroup().addTo(map),
+        stops: L.layerGroup().addTo(map),
+      };
+      rafId = requestAnimationFrame(() => {
+        if (active && mapRef.current === map) map.invalidateSize();
+      });
+      setMapReady(true);
+    }
+
+    void initMap();
+    return () => {
+      active = false;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [hasVehicle]);
 
   useEffect(() => {
     return () => {
       mapRef.current?.remove();
       mapRef.current = null;
       markerRef.current = null;
-      leafletRef.current = null;
+      layersRef.current = null;
     };
   }, []);
 
-  // Aktualizacja pozycji istniejącego markera zamiast niszczenia mapy co 10 s.
+  // 3. Narysuj trasę TEGO KONKRETNEGO KURSU ze strzałkami kierunku i przystankami (Start -> Koniec)
   useEffect(() => {
-    if (!vehicle || !containerRef.current) return;
-    let active = true;
+    if (!mapReady || !payload || !mapRef.current || !layersRef.current) return;
 
-    async function syncMap() {
-      const L = leafletRef.current ?? (await import("leaflet"));
-      if (!active || !containerRef.current) return;
-      leafletRef.current = L;
+    const { L, route, stops: stopLayer } = layersRef.current;
+    route.clearLayers();
+    stopLayer.clearLayers();
 
-      const coords: [number, number] = [vehicle!.position.latitude, vehicle!.position.longitude];
-      const safeLine = escapeHtml(vehicle!.line);
-      const icon = L.divIcon({
-        className: "",
-        html: `<span class="vehicle-marker ${vehicle!.mode === "TRAM" ? "vehicle-marker--tram" : ""} ${(vehicle!.delayMinutes ?? 0) > 0 ? "vehicle-marker--delayed" : ""}">${safeLine}</span>`,
-        iconSize: [32, 32],
-        iconAnchor: [16, 16],
-      });
+    const { vehicle, trip, shape } = payload;
+    const color = routeColorForMode(vehicle.mode);
+    const pts = shape.points.length >= 2 ? shape.points : [];
 
-      if (!mapRef.current) {
-        const map = L.map(containerRef.current, { center: coords, zoom: 15, zoomControl: false });
-        L.control.zoom({ position: "topright" }).addTo(map);
-        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          maxZoom: 19,
-          attribution: "© OpenStreetMap contributors",
-        }).addTo(map);
-        markerRef.current = L.marker(coords, { icon }).addTo(map);
-        mapRef.current = map;
-        requestAnimationFrame(() => map.invalidateSize());
-      } else {
-        markerRef.current?.setLatLng(coords).setIcon(icon);
-        mapRef.current.panTo(coords, { animate: true });
-      }
+    if (pts.length >= 2) {
+      L.polyline(pts, {
+        color: "#ffffff",
+        weight: 9,
+        opacity: 0.85,
+        lineCap: "round",
+        lineJoin: "round",
+      }).addTo(route);
+
+      L.polyline(pts, {
+        color,
+        weight: 5,
+        opacity: 0.95,
+        lineCap: "round",
+        lineJoin: "round",
+      }).addTo(route);
+
+      // Mini-strzałki kierunku jazdy co ~550 m wzdłuż polilinii
+      addDirectionArrows(L, route, pts, color, { stepMeters: 500, maxArrows: 16 });
     }
 
-    void syncMap();
-    return () => {
-      active = false;
-    };
-  }, [vehicle]);
+    const tripStops = trip?.stops ?? [];
+    const nextStopNorm = normalizeName(vehicle.nextStop);
+    const nextStopIdx = nextStopNorm
+      ? tripStops.findIndex((s) => normalizeName(s.name) === nextStopNorm)
+      : -1;
+
+    tripStops.forEach((stop, idx) => {
+      const isFirst = idx === 0;
+      const isLast = idx === tripStops.length - 1;
+      const isPassed = nextStopIdx > 0 && idx < nextStopIdx;
+      const isNext = idx === nextStopIdx;
+      const safeName = escapeHtml(stop.name);
+      const safeTime = stop.time ? ` · ${escapeHtml(stop.time)}` : "";
+
+      if (isFirst || isLast) {
+        L.marker([stop.lat, stop.lon], {
+          zIndexOffset: 450,
+          icon: L.divIcon({
+            className: "",
+            html: `<div style="display:flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:999px;background:${isFirst ? color : "#14211d"};color:#fff;font-weight:800;font-size:10px;border:2px solid #fff;box-shadow:0 3px 10px rgba(20,33,29,0.32);white-space:nowrap;">${isFirst ? "START" : "KONIEC"}</div>`,
+            iconSize: [52, 22],
+            iconAnchor: [26, 11],
+          }),
+        })
+          .bindTooltip(
+            `<strong>${isFirst ? "Początek kursu" : "Koniec kursu"}:</strong> ${safeName}${safeTime}`,
+            { direction: "top", offset: [0, -10] },
+          )
+          .on("click", () => router.push(`/przystanek/${encodeURIComponent(stop.externalId)}`))
+          .addTo(stopLayer);
+        return;
+      }
+
+      L.circleMarker([stop.lat, stop.lon], {
+        radius: isNext ? 6.5 : 4.2,
+        color: isNext ? "#d97706" : isPassed ? "#8fa098" : color,
+        weight: isNext ? 3 : 2,
+        fillColor: isNext ? "#fef3c7" : "#ffffff",
+        fillOpacity: isPassed ? 0.65 : 1,
+      })
+        .bindTooltip(
+          `<strong>${safeName}</strong>${safeTime}${isNext ? " · <em>następny przystanek</em>" : isPassed ? " · <em>minięty</em>" : ""}`,
+          { direction: "top", offset: [0, -6] },
+        )
+        .on("click", () => router.push(`/przystanek/${encodeURIComponent(stop.externalId)}`))
+        .addTo(stopLayer);
+    });
+
+    // Dopasuj widok mapy do całej trasy przy pierwszym załadowaniu danego kursu
+    const tripKey = trip?.tripId ?? `pos-${vehicle.id}`;
+    if (fittedTripRef.current !== tripKey) {
+      fittedTripRef.current = tripKey;
+      const allPts: LatLngTuple[] = [
+        ...pts,
+        [vehicle.position.latitude, vehicle.position.longitude],
+      ];
+      if (allPts.length >= 2) {
+        const bounds = L.latLngBounds(allPts);
+        if (bounds.isValid()) {
+          mapRef.current.fitBounds(bounds, { padding: [36, 36], maxZoom: 15 });
+        }
+      } else {
+        mapRef.current.setView([vehicle.position.latitude, vehicle.position.longitude], 15);
+      }
+      const currentMap = mapRef.current;
+      requestAnimationFrame(() => {
+        if (mapRef.current === currentMap) currentMap?.invalidateSize();
+      });
+    }
+  }, [mapReady, payload, router]);
+
+  // 4. Aktualizuj wyłącznie marker GPS tego jednego pojazdu (co 10 s)
+  useEffect(() => {
+    if (!mapReady || !payload || !mapRef.current || !layersRef.current) return;
+    const { L } = layersRef.current;
+    const { vehicle } = payload;
+
+    const coords: LatLngTuple = [vehicle.position.latitude, vehicle.position.longitude];
+    const safeLine = escapeHtml(vehicle.line);
+    const safeMode = escapeHtml(formatTransitMode(vehicle.mode));
+    const safeHeadsign = escapeHtml(vehicle.headsign ?? "");
+    const icon = L.divIcon({
+      className: "",
+      html: `<span class="vehicle-marker ${vehicle.mode === "TRAM" ? "vehicle-marker--tram" : ""} ${(vehicle.delayMinutes ?? 0) > 0 ? "vehicle-marker--delayed" : ""}" style="box-shadow:0 0 0 5px rgba(41,114,90,0.28),0 5px 14px rgba(20,33,29,0.38);">${safeLine}</span>`,
+      iconSize: [34, 34],
+      iconAnchor: [17, 17],
+    });
+
+    if (!markerRef.current) {
+      markerRef.current = L.marker(coords, { icon, zIndexOffset: 900 })
+        .bindTooltip(`<strong>● ${safeMode} ${safeLine}</strong>${safeHeadsign ? ` → ${safeHeadsign}` : ""}`, {
+          direction: "top",
+          offset: [0, -14],
+        })
+        .addTo(mapRef.current);
+    } else {
+      markerRef.current.setLatLng(coords).setIcon(icon);
+    }
+
+    if (followVehicleRef.current) {
+      mapRef.current.panTo(coords, { animate: true });
+    }
+  }, [mapReady, payload]);
+
+  const focusOnVehicle = () => {
+    if (!payload || !mapRef.current) return;
+    setFollowVehicle(true);
+    mapRef.current.setView([payload.vehicle.position.latitude, payload.vehicle.position.longitude], 15, {
+      animate: true,
+    });
+  };
+
+  const fitFullRoute = () => {
+    if (!payload || !mapRef.current || !layersRef.current) return;
+    setFollowVehicle(false);
+    const pts: LatLngTuple[] = [
+      ...payload.shape.points,
+      [payload.vehicle.position.latitude, payload.vehicle.position.longitude],
+    ];
+    if (pts.length >= 2) {
+      mapRef.current.fitBounds(layersRef.current.L.latLngBounds(pts), { padding: [36, 36], maxZoom: 15 });
+    }
+  };
 
   if (missing) {
     return (
@@ -133,8 +378,9 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
       </p>
     );
   }
-  if (!vehicle) return <p className="mt-10 text-[#65736c]">Pobieranie danych pojazdu…</p>;
+  if (!payload) return <p className="mt-10 text-[#65736c]">Pobieranie pozycji i dokładnej trasy pojazdu…</p>;
 
+  const { vehicle, trip } = payload;
   const modeLabel = formatTransitMode(vehicle.mode);
   const occupancy = formatOccupancy(vehicle.occupancyStatus);
   const ticketMachineLabel = formatTicketMachine(vehicle.ticketMachine);
@@ -144,72 +390,220 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
       )
     : null;
 
+  const tripStops = trip?.stops ?? [];
+  const nextStopNorm = normalizeName(vehicle.nextStop);
+  const nextStopIdx = nextStopNorm
+    ? tripStops.findIndex((s) => normalizeName(s.name) === nextStopNorm)
+    : -1;
+  const modeColor = routeColorForMode(vehicle.mode);
+
   return (
-    <section className="mt-8 grid gap-8 lg:grid-cols-[1fr_0.9fr]">
-      <div>
-        <p className="text-sm font-semibold text-[#29725a]">{modeLabel} · na żywo</p>
-        <h1 className="mt-1 text-4xl font-semibold tracking-tight">Linia {vehicle.line}</h1>
-        <p className="mt-2 text-lg text-[#52615b]">{vehicle.headsign ?? "Kierunek w trakcie aktualizacji"}</p>
-        {vehicle.stuck && (
-          <p className="mt-4 rounded-xl border border-[#e8c7bb] bg-[#fff7f4] px-4 py-3 text-sm text-[#82371f]">
-            Pojazd stoi w miejscu (możliwy korek lub utrudnienie na trasie).
-          </p>
-        )}
-        <dl className="mt-8 divide-y divide-[#dce3de] border-y border-[#dce3de]">
-          <div className="flex justify-between gap-5 py-4">
-            <dt className="text-[#65736c]">Numer taborowy</dt>
-            <dd className="font-semibold">{vehicle.fleetNumber ?? "brak danych ZDiTM"}</dd>
+    <section className="mt-6 space-y-6">
+      <div className="grid gap-6 lg:grid-cols-[0.95fr_1.15fr] lg:items-start">
+        {/* Lewa kolumna: dane pojazdu i status na żywo */}
+        <div className="rounded-3xl border border-[#dce3de] bg-white p-5 shadow-[0_12px_36px_rgba(20,33,29,0.05)] sm:p-6">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="rounded-lg px-2.5 py-1 text-sm font-bold text-white"
+              style={{ backgroundColor: modeColor }}
+            >
+              Linia {vehicle.line}
+            </span>
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#29725a]">
+              {modeLabel} · na żywo
+            </span>
           </div>
-          {vehicle.model && (
-            <div className="flex justify-between gap-5 py-4">
-              <dt className="text-[#65736c]">Pojazd</dt>
-              <dd className="text-right font-semibold">
-                {vehicle.model}
-                {vehicle.lowFloor === true ? " · niskopodłogowy" : ""}
+
+          <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-[#14211d] sm:text-3xl">
+            {trip?.endStopName ? `Kierunek: ${trip.endStopName}` : (vehicle.headsign ?? "Kierunek w aktualizacji")}
+          </h1>
+
+          {trip?.startStopName && trip?.endStopName && (
+            <p className="mt-1.5 text-xs font-medium text-[#52615b]">
+              Dokładna trasa tego kursu: <strong className="text-[#14211d]">{trip.startStopName}</strong> →{" "}
+              <strong className="text-[#14211d]">{trip.endStopName}</strong> ({tripStops.length} przystanków)
+            </p>
+          )}
+
+          {trip?.staleTripEndTime && (
+            <p className="mt-4 rounded-xl border border-[#f0c7a8] bg-[#fff6ee] px-4 py-3 text-xs leading-5 text-[#7c3515]">
+              <strong>⚠️ Możliwy błąd nadajnika GPS ZDiTM:</strong> ten kurs planowo zakończył się o{" "}
+              <strong>{trip.staleTripEndTime}</strong> — pojazd prawdopodobnie stoi już na zajezdni lub pętli, ale nadal
+              wysyła sygnał w systemie ZDiTM.
+            </p>
+          )}
+
+          {vehicle.stuck && (
+            <p className="mt-4 rounded-xl border border-[#e8c7bb] bg-[#fff7f4] px-4 py-3 text-xs font-medium text-[#82371f]">
+              ⚠️ Pojazd stoi w miejscu (możliwy korek lub utrudnienie na trasie).
+            </p>
+          )}
+
+          <dl className="mt-5 divide-y divide-[#edf1ee] border-y border-[#edf1ee] text-sm">
+            <div className="flex justify-between gap-4 py-3">
+              <dt className="text-[#65736c]">Następny przystanek</dt>
+              <dd className="text-right font-bold text-[#14211d]">{vehicle.nextStop ?? "brak danych"}</dd>
+            </div>
+            <div className="flex justify-between gap-4 py-3">
+              <dt className="text-[#65736c]">Status punktualności</dt>
+              <dd
+                className={`font-semibold ${
+                  (vehicle.delayMinutes ?? 0) > 0 ? "text-[#9c4630]" : "text-[#1f5c48]"
+                }`}
+              >
+                {delayLabel(vehicle.delayMinutes)}
               </dd>
             </div>
-          )}
-          <div className="flex justify-between gap-5 py-4">
-            <dt className="text-[#65736c]">Następny przystanek</dt>
-            <dd className="text-right font-semibold">{vehicle.nextStop ?? "brak danych"}</dd>
+            <div className="flex justify-between gap-4 py-3">
+              <dt className="text-[#65736c]">Numer taborowy</dt>
+              <dd className="font-semibold">{vehicle.fleetNumber ?? "brak danych"}</dd>
+            </div>
+            {vehicle.model && (
+              <div className="flex justify-between gap-4 py-3">
+                <dt className="text-[#65736c]">Pojazd</dt>
+                <dd className="text-right font-semibold">
+                  {vehicle.model}
+                  {vehicle.lowFloor === true ? " · niskopodłogowy" : ""}
+                </dd>
+              </div>
+            )}
+            {occupancy && (
+              <div className="flex justify-between gap-4 py-3">
+                <dt className="text-[#65736c]">Zatłoczenie (na żywo)</dt>
+                <dd className="font-semibold">{occupancy.label}</dd>
+              </div>
+            )}
+            {ticketMachineLabel && (
+              <div className="flex justify-between gap-4 py-3">
+                <dt className="text-[#65736c]">Biletomat</dt>
+                <dd className="font-semibold">{ticketMachineLabel}</dd>
+              </div>
+            )}
+            {vehicle.operator && (
+              <div className="flex justify-between gap-4 py-3">
+                <dt className="text-[#65736c]">Przewoźnik</dt>
+                <dd className="text-right font-semibold">{vehicle.operator}</dd>
+              </div>
+            )}
+          </dl>
+
+          <div className="mt-5 flex flex-wrap gap-2.5">
+            <Link
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#29725a] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#1f5946]"
+              href={`/linia/${encodeURIComponent(vehicle.line)}`}
+            >
+              Wszystkie kursy linii {vehicle.line} →
+            </Link>
+            <Link
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#cfd9d3] bg-white px-4 py-2.5 text-sm font-semibold text-[#14211d] transition hover:border-[#29725a] hover:bg-[#f2f8f5]"
+              href="/na-zywo"
+            >
+              Mapa całego miasta
+            </Link>
           </div>
-          <div className="flex justify-between gap-5 py-4">
-            <dt className="text-[#65736c]">Status</dt>
-            <dd className="font-semibold">{delayLabel(vehicle.delayMinutes)}</dd>
+        </div>
+
+        {/* Prawa kolumna: dedykowana mini-mapa tylko tego pojazdu + jego dokładna trasa ze strzałkami */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div>
+              <p className="text-sm font-bold text-[#14211d]">
+                Mapa tego pojazdu i jego trasy
+              </p>
+              <p className="text-xs text-[#65736c]">
+                Widoczny tylko ten kurs (ze strzałkami kierunku jazdy) · GPS ZDiTM
+                {updatedTime ? ` · ${updatedTime}` : ""}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={focusOnVehicle}
+                className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                  followVehicle
+                    ? "border-[#29725a] bg-[#29725a] text-white"
+                    : "border-[#cfd9d3] bg-white text-[#1f5c48] hover:border-[#29725a]"
+                }`}
+              >
+                🎯 Skup na pojeździe
+              </button>
+              <button
+                type="button"
+                onClick={fitFullRoute}
+                className="rounded-xl border border-[#cfd9d3] bg-white px-3 py-1.5 text-xs font-bold text-[#34453e] transition hover:border-[#29725a] hover:bg-[#f2f8f5]"
+              >
+                🗺️ Cała trasa
+              </button>
+            </div>
           </div>
-          {occupancy && (
-            <div className="flex justify-between gap-5 py-4">
-              <dt className="text-[#65736c]">Zatłoczenie (na żywo)</dt>
-              <dd className="font-semibold">{occupancy.label}</dd>
+
+          <div className="relative overflow-hidden rounded-3xl border border-[#dce3de] bg-[#eef3f0] shadow-[0_12px_36px_rgba(20,33,29,0.06)]">
+            <div
+              className="h-[360px] w-full sm:h-[430px] lg:h-[470px]"
+              ref={containerRef}
+              aria-label={`Mapa pojazdu linii ${vehicle.line}`}
+            />
+          </div>
+
+          {/* Przebieg przystanków dokładnie tego kursu */}
+          {tripStops.length > 0 && (
+            <div className="rounded-3xl border border-[#dce3de] bg-white p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-[#14211d]">
+                  Przystanki tego kursu ({tripStops.length})
+                </h2>
+                <span className="text-[11px] text-[#65736c]">Kliknij przystanek, aby zobaczyć tablicę</span>
+              </div>
+              <ol className="mt-3 max-h-64 space-y-1.5 overflow-y-auto pr-1 text-xs">
+                {tripStops.map((stop, idx) => {
+                  const isPassed = nextStopIdx > 0 && idx < nextStopIdx;
+                  const isNext = idx === nextStopIdx;
+                  const isEdge = idx === 0 || idx === tripStops.length - 1;
+                  return (
+                    <li
+                      key={`${stop.sequence}-${stop.externalId}`}
+                      className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 transition ${
+                        isNext ? "bg-[#fff7e6] ring-1 ring-[#f2cc8f]" : "hover:bg-[#f4f8f6]"
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className="size-2.5 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: isNext ? "#d97706" : isPassed ? "#b7c4be" : modeColor,
+                            opacity: isPassed ? 0.55 : 1,
+                          }}
+                        />
+                        <Link
+                          href={`/przystanek/${encodeURIComponent(stop.externalId)}`}
+                          className={`truncate transition hover:text-[#29725a] hover:underline ${
+                            isNext
+                              ? "font-bold text-[#9a4d08]"
+                              : isPassed
+                                ? "text-[#7d8d86]"
+                                : isEdge
+                                  ? "font-bold text-[#14211d]"
+                                  : "font-medium text-[#2c3c35]"
+                          }`}
+                        >
+                          {stop.name}
+                        </Link>
+                        {isNext && (
+                          <span className="shrink-0 rounded-md bg-[#f59e0b]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#9a4d08]">
+                            następny
+                          </span>
+                        )}
+                      </div>
+                      <span className="shrink-0 font-semibold text-[#5a6a63] tabular-nums">
+                        {stop.time ?? ""}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
             </div>
           )}
-          {ticketMachineLabel && (
-            <div className="flex justify-between gap-5 py-4">
-              <dt className="text-[#65736c]">Biletomat</dt>
-              <dd className="font-semibold">{ticketMachineLabel}</dd>
-            </div>
-          )}
-          {vehicle.operator && (
-            <div className="flex justify-between gap-5 py-4">
-              <dt className="text-[#65736c]">Przewoźnik</dt>
-              <dd className="text-right font-semibold">{vehicle.operator}</dd>
-            </div>
-          )}
-        </dl>
-        <Link
-          className="mt-7 inline-flex rounded-xl bg-[#29725a] px-5 py-3 font-semibold text-white hover:bg-[#205a47]"
-          href={`/linia/${encodeURIComponent(vehicle.line)}`}
-        >
-          Zobacz rozkład linii {vehicle.line}
-        </Link>
-      </div>
-      <div>
-        <p className="mb-3 text-sm font-semibold text-[#52615b]">Aktualna pozycja pojazdu</p>
-        <div className="h-[55vh] min-h-[320px] overflow-hidden rounded-3xl border border-[#dce3de] bg-white lg:h-[420px]" ref={containerRef} />
-        <p className="mt-3 text-xs text-[#65736c]">
-          Pozycja pochodzi z GPS ZDiTM{updatedTime ? ` (ostatni sygnał ${updatedTime})` : ""} i jest odświeżana co około
-          10 sekund.
-        </p>
+        </div>
       </div>
     </section>
   );

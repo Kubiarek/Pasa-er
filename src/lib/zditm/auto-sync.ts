@@ -33,7 +33,7 @@ async function runCheck(trigger: string) {
 export function startZditmAutoSync() {
   if (globalForSync.zditmAutoSyncStarted) return;
   if (process.env.NEXT_PHASE === "phase-production-build") return;
-  if (process.env.DISABLE_GTFS_AUTO_SYNC === "true") return;
+  if (process.env.DISABLE_GTFS_AUTO_SYNC === "true" || process.env.VERCEL === "1") return;
   if (!process.env.DATABASE_URL) return;
 
   globalForSync.zditmAutoSyncStarted = true;
@@ -54,7 +54,7 @@ export function startZditmAutoSync() {
  * nie było sprawdzane (np. po wygaśnięciu rozkładu w bazie).
  */
 export function triggerZditmAutoSyncIfStale() {
-  if (process.env.DISABLE_GTFS_AUTO_SYNC === "true" || !process.env.DATABASE_URL) return;
+  if (process.env.DISABLE_GTFS_AUTO_SYNC === "true" || process.env.VERCEL === "1" || !process.env.DATABASE_URL) return;
   const last = globalForSync.zditmLastCheckAt ?? 0;
   if (Date.now() - last < 15 * 60_000) return;
   void runCheck("on-demand");

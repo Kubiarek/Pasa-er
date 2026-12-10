@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { DateTimePicker, type TimeType } from "@/components/date-time-picker";
 import { JourneyDetailsModal } from "@/components/journey-details-modal";
+import { updatePlannerTrail } from "@/components/smart-back";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "@/components/vehicle-amenities";
 import {
   clearRecentPlaces,
@@ -15,6 +16,7 @@ import {
   type FavoriteStopItem,
   type RecentPlaceItem,
 } from "@/lib/favorites";
+import { currentWarsawSeconds, formatDepartureRelative, type RelativeDepartureBadge } from "@/lib/format";
 
 type TravelStyle = "optimal" | "rush" | "relaxed";
 
@@ -55,6 +57,8 @@ type LegStop = {
   externalId: string;
   time: string;
   scheduledTime: string;
+  lat: number;
+  lon: number;
 };
 
 type Leg = {
@@ -91,6 +95,10 @@ type JourneyAlert = {
 };
 
 type Journey = {
+  journeyKey: string;
+  serviceDate: string;
+  departureDate: string;
+  arrivalDate: string;
   legs: Leg[];
   totalDurationMinutes: number;
   totalDepartureSeconds: number;
@@ -102,6 +110,7 @@ type Journey = {
   hasTightTransfer: boolean;
   earlierByMinutes?: number;
   arriveBeforeMinutes?: number;
+  arriveLateByMinutes?: number;
   bunchingNote?: string;
   alerts: JourneyAlert[];
 };
@@ -115,6 +124,12 @@ type PlanResponse = {
   journeys: Journey[];
   walkingOption: WalkingOption | null;
   message: string | null;
+  autoRolledToNextDay?: boolean;
+  arriveMissed?: boolean;
+  earliestPossibleArrivalTime?: string | null;
+  earliestLateByMinutes?: number | null;
+  canMakeItInRush?: boolean;
+  nowSeconds?: number;
   isToday: boolean;
   date: string;
   time: string;
@@ -161,11 +176,28 @@ const toClock = (seconds: number) => {
   return `${String(Math.floor(normalized / 3600)).padStart(2, "0")}:${String(Math.floor((normalized % 3600) / 60)).padStart(2, "0")}`;
 };
 
-function shiftDate(dateKey: string, deltaDays: number) {
-  const base = new Date(`${dateKey}T00:00:00.000Z`);
-  if (Number.isNaN(base.getTime())) return dateKey;
-  base.setUTCDate(base.getUTCDate() + deltaDays);
-  return base.toISOString().slice(0, 10);
+function formatDayPill(dateKey: string, todayKey: string, tomorrowKey: string): string {
+  if (dateKey === todayKey) return "dziś";
+  if (dateKey === tomorrowKey) return "jutro";
+  const parsed = new Date(`${dateKey}T12:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime())) return dateKey;
+  return new Intl.DateTimeFormat("pl-PL", { day: "numeric", month: "short", timeZone: "UTC" }).format(parsed);
+}
+
+function formatJourneyRelative(
+  journey: Journey,
+  todayKey: string,
+  nowSec: number | null,
+): RelativeDepartureBadge | null {
+  if (!todayKey || nowSec === null) return null;
+  const todayMs = Date.parse(`${todayKey}T00:00:00.000Z`);
+  const depDateMs = Date.parse(`${journey.departureDate}T00:00:00.000Z`);
+  if (Number.isNaN(todayMs) || Number.isNaN(depDateMs)) return null;
+  const dayOffset = Math.round((depDateMs - todayMs) / 86_400_000);
+  if (dayOffset < -1 || dayOffset > 1) return null;
+  const depClockSec = ((Math.round(journey.totalDepartureSeconds) % 86_400) + 86_400) % 86_400;
+  const diff = depClockSec + dayOffset * 86_400 - nowSec;
+  return formatDepartureRelative(diff);
 }
 
 function formatDelayBadge(delayMinutes: number | null) {
@@ -201,10 +233,42 @@ function PlaceField({
   const [searchingAddress, setSearchingAddress] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [nearestCache, setNearestCache] = useState<{
+    key: string;
+    name: string;
+    walkMinutes: number;
+    meters: number;
+  } | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const trimmed = query.trim();
+  const coordKey =
+    value && typeof value.latitude === "number" && typeof value.longitude === "number"
+      ? `${value.latitude.toFixed(5)},${value.longitude.toFixed(5)}`
+      : null;
+
+  useEffect(() => {
+    if (!coordKey || !value || typeof value.latitude !== "number" || typeof value.longitude !== "number") return;
+    const controller = new AbortController();
+    fetch(`/api/zditm/nearest-stop?lat=${value.latitude}&lon=${value.longitude}`, {
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { nearest?: { name: string; walkMinutes: number; meters: number } | null } | null) => {
+        if (controller.signal.aborted || !payload?.nearest) return;
+        setNearestCache({
+          key: coordKey,
+          name: payload.nearest.name,
+          walkMinutes: payload.nearest.walkMinutes,
+          meters: payload.nearest.meters,
+        });
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [coordKey, value]);
+
+  const nearestForCurrent = coordKey && nearestCache?.key === coordKey ? nearestCache : null;
 
   useEffect(() => {
     const onPointerDown = (event: MouseEvent) => {
@@ -404,6 +468,12 @@ function PlaceField({
           <div className="min-w-0 flex-1 overflow-hidden">
             <span className="block truncate font-semibold text-[#164435]">{value.label}</span>
             {value.subtitle && <span className="block truncate text-[11px] text-[#4d7264]">{value.subtitle}</span>}
+            {nearestForCurrent && (
+              <span className="mt-0.5 block truncate text-[11px] font-medium text-[#27634d]">
+                🚶 Najbliższy przystanek: <strong>{nearestForCurrent.name}</strong> · ok.{" "}
+                {nearestForCurrent.walkMinutes} min ({nearestForCurrent.meters} m)
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -540,36 +610,308 @@ export function JourneyPlanner() {
   const [favoriteStops, setFavoriteStops] = useState<FavoriteStopItem[]>([]);
   const [recentPlaces, setRecentPlaces] = useState<RecentPlaceItem[]>([]);
   const [expandedLegKeys, setExpandedLegKeys] = useState<Record<string, boolean>>({});
-  const [selectedJourney, setSelectedJourney] = useState<Journey | null>(null);
+  const [selectedModal, setSelectedModal] = useState<{ journey: Journey; tab: "stops" | "map" } | null>(null);
+  const [formCollapsedMobile, setFormCollapsedMobile] = useState(false);
+  const [loadingMore, setLoadingMore] = useState<"earlier" | "later" | null>(null);
+  const [noMoreEarlier, setNoMoreEarlier] = useState(false);
+  const [noMoreLater, setNoMoreLater] = useState(false);
+  const [listExpanded, setListExpanded] = useState(false);
+  const [nowSec, setNowSec] = useState<number | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
   const activeRequestRef = useRef<AbortController | null>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const historyRef = useRef<HistoryItem[]>([]);
+
+  useEffect(() => {
+    historyRef.current = history;
+  }, [history]);
 
   const toggleLegStops = (legKey: string) => {
     setExpandedLegKeys((prev) => ({ ...prev, [legKey]: !prev[legKey] }));
   };
 
+  const syncUrlParams = useCallback(
+    (params: {
+      origin: Place;
+      destination: Place;
+      date: string;
+      time: string;
+      timeType: TimeType;
+      mode: TravelStyle;
+      showMore: boolean;
+    }) => {
+      if (typeof window === "undefined") return;
+      const search = new URLSearchParams();
+      search.set("from", params.origin.label);
+      if (typeof params.origin.latitude === "number" && typeof params.origin.longitude === "number") {
+        search.set("fromLat", params.origin.latitude.toFixed(5));
+        search.set("fromLon", params.origin.longitude.toFixed(5));
+      }
+      search.set("to", params.destination.label);
+      if (typeof params.destination.latitude === "number" && typeof params.destination.longitude === "number") {
+        search.set("toLat", params.destination.latitude.toFixed(5));
+        search.set("toLon", params.destination.longitude.toFixed(5));
+      }
+      search.set("date", params.date);
+      search.set("time", params.time);
+      if (params.timeType !== "depart") search.set("timeType", params.timeType);
+      if (params.mode !== "optimal") search.set("mode", params.mode);
+      if (params.showMore) search.set("more", "1");
+
+      const nextUrl = `${window.location.pathname}?${search.toString()}`;
+      window.history.replaceState(null, "", nextUrl);
+      updatePlannerTrail(nextUrl);
+    },
+    [],
+  );
+
+  const plan = useCallback(
+    async (options?: {
+      originOverride?: Place;
+      destinationOverride?: Place;
+      direction?: "earlier" | "later";
+      requestedDate?: string;
+      requestedTime?: string;
+      timeTypeOverride?: TimeType;
+      modeOverride?: TravelStyle;
+      showMoreOverride?: boolean;
+      remember?: boolean;
+      silent?: boolean;
+      autoCollapse?: boolean;
+    }) => {
+      const start = options?.originOverride ?? origin;
+      const end = options?.destinationOverride ?? destination;
+      if (!start || !end) {
+        setError("Wybierz przystanek lub miejsce początkowe i docelowe.");
+        return;
+      }
+
+      const direction = options?.direction ?? "later";
+      const nextTimeType = options?.timeTypeOverride ?? timeType;
+      const requestedDate = options?.requestedDate ?? (date || toDate(0));
+      const requestedTime =
+        options?.requestedTime ??
+        (nextTimeType === "depart" && isLiveNow && !options?.requestedTime ? toTime(0) : time || toTime(0));
+      const mode = options?.modeOverride ?? travelStyle;
+      const nextShowMore = options?.showMoreOverride ?? showMore;
+      const remember = options?.remember ?? true;
+      const silent = options?.silent ?? false;
+      const autoCollapse = options?.autoCollapse ?? !silent;
+
+      activeRequestRef.current?.abort();
+      const controller = new AbortController();
+      activeRequestRef.current = controller;
+
+      if (!silent) {
+        setError("");
+        setPlanning(true);
+      }
+      try {
+        const response = await fetch("/api/plan/route", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            origin: start,
+            destination: end,
+            date: requestedDate,
+            time: requestedTime,
+            timeType: nextTimeType,
+            direction,
+            mode,
+            showMore: nextShowMore,
+          }),
+        });
+        const payload = (await response.json()) as PlanResponse & { error?: string };
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          if (!silent) setError(payload.error ?? "Nie udało się wyszukać trasy.");
+          return;
+        }
+        setDate(payload.date);
+        setTime(requestedTime);
+        setData(payload);
+        setNowSec(currentWarsawSeconds());
+
+        if (!silent) {
+          setExpandedLegKeys({});
+          setSelectedModal(null);
+          setLoadingMore(null);
+          setNoMoreEarlier(false);
+          setNoMoreLater(false);
+          setListExpanded(false);
+          syncUrlParams({
+            origin: start,
+            destination: end,
+            date: payload.date,
+            time: requestedTime,
+            timeType: nextTimeType,
+            mode,
+            showMore: nextShowMore,
+          });
+          if (autoCollapse) {
+            setFormCollapsedMobile(true);
+            if (typeof window !== "undefined" && window.innerWidth < 768) {
+              requestAnimationFrame(() => {
+                resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+              });
+            }
+          }
+        }
+
+        if (remember) {
+          const next: HistoryItem[] = [
+            { origin: start, destination: end },
+            ...historyRef.current.filter(
+              (item) => item.origin.label !== start.label || item.destination.label !== end.label,
+            ),
+          ].slice(0, 5);
+          setHistory(next);
+          localStorage.setItem("pasazer-journey-history", JSON.stringify(next));
+        }
+      } catch (err) {
+        if ((err as Error).name !== "AbortError" && !silent) {
+          setError("Nie udało się połączyć z planerem podróży.");
+        }
+      } finally {
+        if (!controller.signal.aborted && !silent) setPlanning(false);
+      }
+    },
+    [date, destination, isLiveNow, origin, showMore, syncUrlParams, time, timeType, travelStyle],
+  );
+
+  // Inicjalizacja dat, zegara odliczania, ulubionych/historii i odczyt udostępnionego linku z URL
+  const initialPlanRef = useRef(plan);
+  useEffect(() => {
+    initialPlanRef.current = plan;
+  }, [plan]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const t0 = toDate(0);
+      const currentClock = toTime(0);
       setTodayKey(t0);
       setTomorrowKey(toDate(1));
       setDayAfterKey(toDate(2));
-      setDate(t0);
-      setTime(toTime(0));
+      setNowSec(currentWarsawSeconds());
       setFavoriteStops(readFavoriteStops());
       setRecentPlaces(readRecentPlaces());
+
       try {
         const raw = JSON.parse(localStorage.getItem("pasazer-journey-history") ?? "[]") as HistoryItem[];
         setHistory(Array.isArray(raw) ? raw.slice(0, 5) : []);
       } catch {
         setHistory([]);
       }
+
+      const params = new URLSearchParams(window.location.search);
+      const fromLabel = params.get("from")?.trim();
+      const toLabel = params.get("to")?.trim();
+
+      if (fromLabel && toLabel) {
+        const fromLat = Number(params.get("fromLat"));
+        const fromLon = Number(params.get("fromLon"));
+        const toLat = Number(params.get("toLat"));
+        const toLon = Number(params.get("toLon"));
+
+        const urlOrigin: Place =
+          params.has("fromLat") && params.has("fromLon") && Number.isFinite(fromLat) && Number.isFinite(fromLon)
+            ? {
+                label: fromLabel,
+                latitude: fromLat,
+                longitude: fromLon,
+                kind: fromLabel === "Moja lokalizacja" ? "location" : "place",
+              }
+            : { label: fromLabel, stopName: fromLabel, kind: "stop" };
+
+        const urlDest: Place =
+          params.has("toLat") && params.has("toLon") && Number.isFinite(toLat) && Number.isFinite(toLon)
+            ? {
+                label: toLabel,
+                latitude: toLat,
+                longitude: toLon,
+                kind: toLabel === "Moja lokalizacja" ? "location" : "place",
+              }
+            : { label: toLabel, stopName: toLabel, kind: "stop" };
+
+        const rawDate = params.get("date");
+        const urlDate = rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : t0;
+        const rawTime = params.get("time");
+        const urlTime = rawTime && /^\d{2}:\d{2}$/.test(rawTime) ? rawTime : currentClock;
+        const urlTimeType: TimeType = params.get("timeType") === "arrive" ? "arrive" : "depart";
+        const rawMode = params.get("mode");
+        const urlMode: TravelStyle = rawMode === "rush" || rawMode === "relaxed" ? rawMode : "optimal";
+        const urlMore = params.get("more") === "1";
+
+        setOrigin(urlOrigin);
+        setDestination(urlDest);
+        setDate(urlDate);
+        setTime(urlTime);
+        setTimeType(urlTimeType);
+        setTravelStyle(urlMode);
+        setShowMore(urlMore);
+        setIsLiveNow(!rawTime && urlDate === t0 && urlTimeType === "depart");
+
+        void initialPlanRef.current({
+          originOverride: urlOrigin,
+          destinationOverride: urlDest,
+          requestedDate: urlDate,
+          requestedTime: urlTime,
+          timeTypeOverride: urlTimeType,
+          modeOverride: urlMode,
+          showMoreOverride: urlMore,
+          remember: false,
+          autoCollapse: true,
+        });
+      } else {
+        setDate(t0);
+        setTime(currentClock);
+      }
     }, 0);
+
+    const clockInterval = window.setInterval(() => {
+      setNowSec(currentWarsawSeconds());
+      const nextToday = toDate(0);
+      setTodayKey((prev) => {
+        if (prev && prev !== nextToday) {
+          setTomorrowKey(toDate(1));
+          setDayAfterKey(toDate(2));
+        }
+        return nextToday;
+      });
+    }, 15_000);
     const unsub = subscribeFavoriteStops(() => setFavoriteStops(readFavoriteStops()));
     return () => {
       window.clearTimeout(timer);
+      window.clearInterval(clockInterval);
       unsub();
     };
   }, []);
+
+  // Ciche odświeżanie wyników co 30 s w trybie „Odjazd teraz” (pauzuje, gdy użytkownik rozszerzył listę lub otworzył modal)
+  useEffect(() => {
+    if (
+      !data ||
+      !data.isToday ||
+      !isLiveNow ||
+      data.timeType !== "depart" ||
+      !origin ||
+      !destination ||
+      selectedModal ||
+      listExpanded
+    ) {
+      return;
+    }
+    const interval = window.setInterval(() => {
+      void plan({
+        requestedDate: toDate(0),
+        requestedTime: toTime(0),
+        remember: false,
+        silent: true,
+      });
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, [data, destination, isLiveNow, listExpanded, origin, plan, selectedModal]);
 
   const handleSelectOrigin = (place: Place | null) => {
     setOrigin(place);
@@ -586,98 +928,45 @@ export function JourneyPlanner() {
     setRecentPlaces([]);
   };
 
-  const plan = async (options?: {
-    originOverride?: Place;
-    destinationOverride?: Place;
-    direction?: "earlier" | "later";
-    requestedDate?: string;
-    requestedTime?: string;
-    timeTypeOverride?: TimeType;
-    modeOverride?: TravelStyle;
-    showMoreOverride?: boolean;
-    remember?: boolean;
-  }) => {
-    const start = options?.originOverride ?? origin;
-    const end = options?.destinationOverride ?? destination;
-    if (!start || !end) {
-      setError("Wybierz przystanek lub miejsce początkowe i docelowe.");
-      return;
-    }
-
-    const direction = options?.direction ?? "later";
-    const nextTimeType = options?.timeTypeOverride ?? timeType;
-    const requestedDate = options?.requestedDate ?? (date || toDate(0));
-    const requestedTime =
-      options?.requestedTime ??
-      (nextTimeType === "depart" && isLiveNow && !options?.requestedTime ? toTime(0) : time || toTime(0));
-    const mode = options?.modeOverride ?? travelStyle;
-    const nextShowMore = options?.showMoreOverride ?? showMore;
-    const remember = options?.remember ?? true;
-
-    activeRequestRef.current?.abort();
-    const controller = new AbortController();
-    activeRequestRef.current = controller;
-
-    setError("");
-    setPlanning(true);
+  const copyShareLink = async () => {
+    const url = window.location.href;
     try {
-      const response = await fetch("/api/plan/route", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          origin: start,
-          destination: end,
-          date: requestedDate,
-          time: requestedTime,
-          timeType: nextTimeType,
-          direction,
-          mode,
-          showMore: nextShowMore,
-        }),
-      });
-      const payload = (await response.json()) as PlanResponse & { error?: string };
-      if (controller.signal.aborted) return;
-      if (!response.ok) {
-        setError(payload.error ?? "Nie udało się wyszukać trasy.");
-        return;
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const el = document.createElement("textarea");
+        el.value = url;
+        el.style.position = "fixed";
+        el.style.opacity = "0";
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand("copy");
+        document.body.removeChild(el);
       }
-      setDate(payload.date);
-      setTime(requestedTime);
-      setData(payload);
-      setExpandedLegKeys({});
-      setSelectedJourney(null);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // Ignoruj, jeśli przeglądarka blokuje schowek
+    }
+  };
 
-      if (remember) {
-        const next: HistoryItem[] = [
-          { origin: start, destination: end },
-          ...history.filter((item) => item.origin.label !== start.label || item.destination.label !== end.label),
-        ].slice(0, 5);
-        setHistory(next);
-        localStorage.setItem("pasazer-journey-history", JSON.stringify(next));
-      }
-    } catch (err) {
-      if ((err as Error).name !== "AbortError") {
-        setError("Nie udało się połączyć z planerem podróży.");
-      }
-    } finally {
-      if (!controller.signal.aborted) setPlanning(false);
+  const selectStyle = (next: TravelStyle) => {
+    setTravelStyle(next);
+    if (origin && destination && data) {
+      void plan({ modeOverride: next, remember: false, autoCollapse: false });
     }
   };
 
   const toggleStyle = (target: "rush" | "relaxed") => {
     const next: TravelStyle = travelStyle === target ? "optimal" : target;
-    setTravelStyle(next);
-    if (origin && destination && data) {
-      void plan({ modeOverride: next, remember: false });
-    }
+    selectStyle(next);
   };
 
   const toggleShowMore = () => {
     const next = !showMore;
     setShowMore(next);
     if (origin && destination && data) {
-      void plan({ showMoreOverride: next, remember: false });
+      void plan({ showMoreOverride: next, remember: false, autoCollapse: false });
     }
   };
 
@@ -692,6 +981,7 @@ export function JourneyPlanner() {
         requestedTime: next.time,
         timeTypeOverride: next.timeType,
         remember: false,
+        autoCollapse: false,
       });
     }
   };
@@ -702,52 +992,90 @@ export function JourneyPlanner() {
     setOrigin(prevDest);
     setDestination(prevOrigin);
     if (data && prevOrigin && prevDest) {
-      void plan({ originOverride: prevDest, destinationOverride: prevOrigin, remember: false });
+      void plan({ originOverride: prevDest, destinationOverride: prevOrigin, remember: false, autoCollapse: false });
     }
   };
 
-  const paginate = (direction: "earlier" | "later") => {
-    if (!data || !data.journeys.length) return;
+  // Rozrastająca się chronologiczna lista (jak w Jakdojade):
+  // NIGDY nie zmienia wybranej godziny/daty w planerze — dokłada dokładnie kolejne/poprzednie kursy po kolei!
+  // W trybie „Przyjazd na” (gdy zdążysz na czas) lista jest posortowana malejąco od docelowej godziny:
+  // #1 na górze = „Najlepszy wyjazd”, pod nim maks. 1 wcześniejszy zapas, na górze „↑ Późniejsze”, na dole „↓ Wcześniejsze”.
+  const loadMore = async (edge: "earlier" | "later") => {
+    if (!data || !data.journeys.length || loadingMore || planning) return;
 
-    if (data.timeType === "arrive") {
-      const [h, m] = data.time.split(":").map(Number);
-      const currentTargetSec = (Number.isInteger(h) ? h : 8) * 3600 + (Number.isInteger(m) ? m : 0) * 60;
-      const earliestArr = Math.min(...data.journeys.map((j) => j.totalArrivalSeconds));
-      const targetSeconds =
-        direction === "earlier"
-          ? Math.min(currentTargetSec - 15 * 60, earliestArr - 60)
-          : currentTargetSec + 15 * 60;
-      const targetDate =
-        targetSeconds < 0 ? shiftDate(data.date, -1) : targetSeconds >= 86_400 ? shiftDate(data.date, 1) : data.date;
-      setIsLiveNow(false);
-      void plan({
-        timeTypeOverride: "arrive",
-        requestedDate: targetDate,
-        requestedTime: toClock(targetSeconds),
-        remember: false,
+    const isArriveDesc = data.timeType === "arrive" && !data.arriveMissed;
+    const isTopEdge = isArriveDesc ? edge === "later" : edge === "earlier";
+    const anchor = isTopEdge ? data.journeys[0] : data.journeys[data.journeys.length - 1];
+    if (!anchor) return;
+
+    const cursorKind =
+      data.timeType === "arrive"
+        ? edge === "earlier"
+          ? ("before_arrival" as const)
+          : ("after_arrival" as const)
+        : edge === "earlier"
+          ? ("before_departure" as const)
+          : ("after_departure" as const);
+
+    const cursorSeconds = data.timeType === "arrive" ? anchor.totalArrivalSeconds : anchor.totalDepartureSeconds;
+    const anchorOtherSeconds = data.timeType === "arrive" ? anchor.totalDepartureSeconds : anchor.totalArrivalSeconds;
+    const excludeKeys = data.journeys.map((j) => j.journeyKey);
+
+    setLoadingMore(edge);
+    setError("");
+    try {
+      const response = await fetch("/api/plan/route", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          origin: data.origin,
+          destination: data.destination,
+          date: data.date,
+          time: data.time,
+          timeType: data.timeType,
+          mode: data.mode,
+          showMore: data.showMore,
+          cursor: {
+            kind: cursorKind,
+            date: anchor.serviceDate,
+            seconds: cursorSeconds,
+            anchorOtherSeconds,
+            excludeKeys,
+          },
+        }),
       });
-      return;
-    }
+      const payload = (await response.json()) as PlanResponse & { error?: string };
+      if (!response.ok) {
+        setError(payload.error ?? "Nie udało się załadować kolejnych połączeń.");
+        return;
+      }
 
-    const mainJourneys = data.journeys.filter((j) => j.earlierByMinutes === undefined);
-    const pool = mainJourneys.length ? mainJourneys : data.journeys;
+      const existingKeys = new Set(data.journeys.map((j) => j.journeyKey));
+      const fresh = (payload.journeys ?? []).filter((j) => !existingKeys.has(j.journeyKey));
 
-    if (direction === "earlier") {
-      const firstDeparture = Math.min(
-        ...pool.map((journey) => journey.legs[0]?.departureSeconds ?? Number.MAX_SAFE_INTEGER),
-      );
-      if (!Number.isFinite(firstDeparture)) return;
-      const targetSeconds = firstDeparture - 60;
-      const targetDate = targetSeconds < 0 ? shiftDate(data.date, -1) : data.date;
-      setIsLiveNow(false);
-      void plan({ direction: "earlier", requestedDate: targetDate, requestedTime: toClock(targetSeconds), remember: false });
-    } else {
-      const lastDeparture = Math.max(...pool.map((journey) => journey.legs[0]?.departureSeconds ?? -1));
-      if (lastDeparture < 0) return;
-      const targetSeconds = lastDeparture + 60;
-      const targetDate = targetSeconds >= 86_400 ? shiftDate(data.date, 1) : data.date;
-      setIsLiveNow(false);
-      void plan({ direction: "later", requestedDate: targetDate, requestedTime: toClock(targetSeconds), remember: false });
+      if (fresh.length === 0) {
+        if (edge === "earlier") setNoMoreEarlier(true);
+        else setNoMoreLater(true);
+        return;
+      }
+
+      setListExpanded(true);
+      setData((prev) => {
+        if (!prev) return prev;
+        const prevKeys = new Set(prev.journeys.map((j) => j.journeyKey));
+        const uniqueFresh = fresh.filter((j) => !prevKeys.has(j.journeyKey));
+        if (uniqueFresh.length === 0) return prev;
+        const orderedFresh = isArriveDesc ? [...uniqueFresh].reverse() : uniqueFresh;
+        return {
+          ...prev,
+          realtimeFetchedAt: payload.realtimeFetchedAt ?? prev.realtimeFetchedAt,
+          journeys: isTopEdge ? [...orderedFresh, ...prev.journeys] : [...prev.journeys, ...orderedFresh],
+        };
+      });
+    } catch {
+      setError("Nie udało się załadować kolejnych połączeń.");
+    } finally {
+      setLoadingMore(null);
     }
   };
 
@@ -766,7 +1094,47 @@ export function JourneyPlanner() {
 
   return (
     <section className="min-w-0">
-      <div className="rounded-3xl border border-[#dce3de] bg-white p-5 shadow-[0_18px_50px_rgba(20,33,29,0.07)] sm:p-6">
+      {/* Kompaktowy pasek podsumowania na telefonie po wyszukaniu (oszczędza pół ekranu!) */}
+      {formCollapsedMobile && data && origin && destination && (
+        <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-[#cde0d6] bg-white px-3.5 py-3 shadow-[0_8px_24px_rgba(20,33,29,0.06)] md:hidden">
+          <button
+            type="button"
+            onClick={() => setFormCollapsedMobile(false)}
+            className="min-w-0 flex-1 text-left"
+          >
+            <p className="truncate text-sm font-bold text-[#14211d]">
+              {origin.label} → {destination.label}
+            </p>
+            <p className="mt-0.5 truncate text-xs text-[#55665e]">
+              {timeType === "arrive" ? `Przyjazd na ${time}` : isLiveNow ? `Odjazd teraz (${time})` : `Odjazd ${time}`}
+              {date && todayKey && date !== todayKey ? ` · ${date}` : ""}
+            </p>
+          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={swapEndpoints}
+              aria-label="Zamień kierunek"
+              className="flex size-9 items-center justify-center rounded-xl border border-[#d6e0da] bg-[#f7f9f8] text-sm font-bold text-[#29725a]"
+            >
+              ⇄
+            </button>
+            <button
+              type="button"
+              onClick={() => setFormCollapsedMobile(false)}
+              className="rounded-xl bg-[#edf6f1] px-3 py-2 text-xs font-bold text-[#1f5c48]"
+            >
+              Edytuj
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div
+        className={`rounded-3xl border border-[#dce3de] bg-white p-4 shadow-[0_18px_50px_rgba(20,33,29,0.07)] sm:p-6 ${
+          formCollapsedMobile && data ? "hidden md:block" : "block"
+        }`}
+      >
         {/* Skąd ↔ Dokąd — minmax(0, 1fr) gwarantuje brak rozpychania przy długich adresach OSM */}
         <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-end">
           <PlaceField
@@ -876,7 +1244,11 @@ export function JourneyPlanner() {
 
       {/* Ostatnie trasy — 1 klik i jedziesz */}
       {history.length > 0 && (
-        <div className="mt-4 flex flex-wrap items-center gap-2">
+        <div
+          className={`mt-4 flex flex-wrap items-center gap-2 ${
+            formCollapsedMobile && data ? "hidden md:flex" : "flex"
+          }`}
+        >
           <span className="text-xs font-semibold text-[#65736c]">Ostatnie:</span>
           {history.map((item, index) => (
             <button
@@ -889,12 +1261,14 @@ export function JourneyPlanner() {
                 const nowTime = toTime(0);
                 setDate(nowDate);
                 setTime(nowTime);
+                setTimeType("depart");
                 setIsLiveNow(true);
                 void plan({
                   originOverride: item.origin,
                   destinationOverride: item.destination,
                   requestedDate: nowDate,
                   requestedTime: nowTime,
+                  timeTypeOverride: "depart",
                 });
               }}
               className="max-w-xs truncate rounded-full border border-[#dce3de] bg-white px-3 py-1.5 text-xs font-medium text-[#2d3c36] transition hover:border-[#29725a] hover:bg-[#f2f8f5]"
@@ -913,27 +1287,54 @@ export function JourneyPlanner() {
 
       {/* Wyniki podróży */}
       {data && (
-        <div className="mt-6 space-y-4">
-          {/* Pasek nagłówka wyników + przełącznik „Więcej wariantów” */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+        <div ref={resultsRef} className="mt-5 scroll-mt-20 space-y-3.5 sm:mt-6 sm:space-y-4">
+          {/* Szybki przełącznik trybu pod kciuk na telefonie (bez rozwijania formularza) */}
+          <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[#dce3de] bg-white p-1 shadow-2xs md:hidden">
+            {(
+              [
+                { id: "optimal", label: "✨ Optymalny" },
+                { id: "rush", label: "⚡ Szybko" },
+                { id: "relaxed", label: "☕ Spokojnie" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={travelStyle === opt.id}
+                onClick={() => selectStyle(opt.id)}
+                className={`rounded-xl py-2 text-xs font-bold transition ${
+                  travelStyle === opt.id
+                    ? opt.id === "rush"
+                      ? "bg-[#c85c35] text-white shadow-2xs"
+                      : "bg-[#29725a] text-white shadow-2xs"
+                    : "text-[#4c5d56] hover:bg-[#f2f6f4]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Pasek nagłówka wyników + akcje */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-1">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-lg font-bold text-[#14211d]">
+                <h2 className="hidden truncate text-lg font-bold text-[#14211d] md:block">
                   {data.origin.label} → {data.destination.label}
                 </h2>
-                <span className="rounded-full bg-[#e8f2ec] px-2.5 py-0.5 text-[11px] font-bold text-[#205a47]">
+                <span className="hidden rounded-full bg-[#e8f2ec] px-2.5 py-0.5 text-[11px] font-bold text-[#205a47] md:inline-flex">
                   {data.mode === "rush" ? "⚡ Spieszy mi się" : data.mode === "relaxed" ? "☕ Spokojna" : "✨ Optymalny"}
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-[#5d6c65]">
                 {data.timeType === "arrive" ? (
                   <>
-                    <strong className="text-[#14211d]">Przyjazd do {data.time}</strong> ({data.date})
-                    {data.isToday && data.realtimeAvailable && fetchedClock ? ` · dane na żywo (${fetchedClock})` : ""}
+                    <strong className="text-[#14211d]">Przyjazd na {data.time}</strong> ({data.date})
+                    {data.isToday && data.realtimeAvailable && fetchedClock ? ` · na żywo (${fetchedClock})` : ""}
                   </>
                 ) : data.isToday ? (
                   data.realtimeAvailable ? (
-                    `Czasy na żywo ZDiTM${fetchedClock ? ` (${fetchedClock})` : ""} · uwzględnia opóźnienia, przyspieszenia i odwołania`
+                    `Czasy na żywo ZDiTM${fetchedClock ? ` (${fetchedClock})` : ""} · auto-odświeżanie co 30 s`
                   ) : (
                     "Planowy rozkład ZDiTM (dane na żywo chwilowo niedostępne)"
                   )
@@ -943,28 +1344,83 @@ export function JourneyPlanner() {
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               {data.skippedCancelledCount > 0 && (
-                <span className="rounded-full bg-[#fce7e0] px-2.5 py-1 text-xs font-semibold text-[#8e361d]">
-                  Pominięto odwołane kursy
+                <span className="rounded-full bg-[#fce7e0] px-2.5 py-1 text-[11px] font-semibold text-[#8e361d]">
+                  Pominięto odwołane
                 </span>
               )}
+              <button
+                type="button"
+                disabled={planning}
+                onClick={() =>
+                  void plan({
+                    requestedDate: isLiveNow && data.timeType === "depart" ? toDate(0) : data.date,
+                    requestedTime: isLiveNow && data.timeType === "depart" ? toTime(0) : data.time,
+                    remember: false,
+                    autoCollapse: false,
+                  })
+                }
+                title="Odśwież czasy na żywo"
+                className="inline-flex items-center gap-1 rounded-full border border-[#cfd9d3] bg-white px-3 py-1.5 text-xs font-semibold text-[#2e4039] transition hover:border-[#29725a] hover:bg-[#edf6f1] disabled:opacity-50"
+              >
+                <span className={planning ? "inline-block animate-spin" : ""} aria-hidden="true">
+                  ↻
+                </span>
+                <span>Odśwież</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void copyShareLink()}
+                title="Kopiuj link do tej trasy"
+                className="inline-flex items-center gap-1 rounded-full border border-[#cfd9d3] bg-white px-3 py-1.5 text-xs font-semibold text-[#2e4039] transition hover:border-[#29725a] hover:bg-[#edf6f1]"
+              >
+                <span aria-hidden="true">{copiedLink ? "✓" : "🔗"}</span>
+                <span>{copiedLink ? "Skopiowano" : "Udostępnij"}</span>
+              </button>
               <button
                 type="button"
                 aria-pressed={showMore}
                 onClick={toggleShowMore}
                 title="Pokaż więcej kombinacji oraz alternatywy z krótkim podejściem do sąsiedniej linii"
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
                   showMore
                     ? "border-[#29725a] bg-[#29725a] text-white"
                     : "border-[#cfd9d3] bg-white text-[#2e4039] hover:border-[#29725a] hover:bg-[#edf6f1]"
                 }`}
               >
                 <span aria-hidden="true">🧭</span>
-                <span>{showMore ? "Wszystkie warianty: WŁ." : "Więcej opcji i dojść"}</span>
+                <span>{showMore ? "Więcej opcji: WŁ." : "Więcej opcji i dojść"}</span>
               </button>
             </div>
           </div>
+
+          {/* Baner „Przyjazd na”: nie zdążysz na wybraną godzinę + najszybsze możliwe po czasie */}
+          {data.arriveMissed && data.journeys.length > 0 && (
+            <div className="rounded-2xl border border-[#f0c7a8] bg-[#fff6ee] px-4 py-3.5 text-xs text-[#7c3515]">
+              <p className="text-sm font-bold text-[#6e2c0e]">
+                ⏱ Nie zdążysz dotrzeć na {data.time}.
+              </p>
+              <p className="mt-1 leading-5">
+                Najwcześniejsze możliwe dotarcie to{" "}
+                <strong className="font-bold text-[#14211d]">{data.earliestPossibleArrivalTime}</strong>
+                {typeof data.earliestLateByMinutes === "number" && data.earliestLateByMinutes > 0
+                  ? ` (+${data.earliestLateByMinutes} min po czasie)`
+                  : ""}
+                . Poniżej pokazujemy kolejne dostępne połączenia od najszybszego.
+              </p>
+              {data.canMakeItInRush && data.mode !== "rush" && (
+                <button
+                  type="button"
+                  onClick={() => selectStyle("rush")}
+                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl bg-[#c85c35] px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#ad4b27]"
+                >
+                  <span>⚡ Zdążysz na czas w trybie „Spieszy mi się” — przełącz</span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Pasek postępu podczas przeliczania trybu / godziny */}
           {planning && (
@@ -1000,47 +1456,118 @@ export function JourneyPlanner() {
               </div>
             ) : (
               <>
+                {/* Przycisk na górze listy: w „Odjazd” -> wcześniejsze; w „Przyjazd na” (na czas) -> późniejsze po wybranej godzinie */}
+                {!(data.timeType === "arrive" && data.arriveMissed) && (() => {
+                  const isArriveDesc = data.timeType === "arrive" && !data.arriveMissed;
+                  const topEdge: "earlier" | "later" = isArriveDesc ? "later" : "earlier";
+                  const topDone = isArriveDesc ? noMoreLater : noMoreEarlier;
+                  return (
+                    <div className="flex justify-center">
+                      {topDone ? (
+                        <p className="py-1 text-xs font-medium text-[#75847d]">
+                          {isArriveDesc
+                            ? "Brak późniejszych połączeń w najbliższych godzinach"
+                            : data.isToday && data.timeType === "depart"
+                              ? "Brak wcześniejszych kursów (podgląd wstecz obejmuje maks. 2 godz.)"
+                              : "Brak wcześniejszych możliwych połączeń"}
+                        </p>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={planning || loadingMore !== null}
+                          onClick={() => void loadMore(topEdge)}
+                          className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-[#d6e0da] bg-white px-4 py-2.5 text-xs font-bold text-[#2b4038] shadow-2xs transition hover:border-[#29725a] hover:bg-[#f2f8f5] disabled:opacity-50 sm:w-auto sm:px-6"
+                        >
+                          <span aria-hidden="true">{loadingMore === topEdge ? "⏳" : "↑"}</span>
+                          <span>
+                            {loadingMore === topEdge
+                              ? isArriveDesc
+                                ? "Szukam późniejszych…"
+                                : "Szukam wcześniejszych…"
+                              : isArriveDesc
+                                ? `Pokaż późniejsze przyjazdy (po ${data.time})`
+                                : "Pokaż wcześniejsze odjazdy"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {data.journeys.map((journey, index) => {
                   const firstLeg = journey.legs[0];
                   const lastLeg = journey.legs[journey.legs.length - 1];
                   const hasLive = journey.legs.some((leg) => leg.realtimeApplied);
                   const isLookback = typeof journey.earlierByMinutes === "number";
-                  const journeyKey = `${journey.legs.map((l) => l.tripExternalId).join("-")}-${index}`;
+                  const relBadge = formatJourneyRelative(journey, todayKey, nowSec);
+                  const isDeparted = relBadge?.state === "past";
+                  const showDepDate = Boolean(todayKey && journey.departureDate && journey.departureDate !== data.date);
+                  const crossesMidnight = Boolean(
+                    journey.departureDate && journey.arrivalDate && journey.arrivalDate !== journey.departureDate,
+                  );
+                  const journeyKey = `${journey.journeyKey}-${index}`;
 
                   return (
                     <article
                       key={journeyKey}
                       className={`overflow-hidden rounded-3xl border bg-white shadow-[0_8px_28px_rgba(20,33,29,0.05)] transition ${
-                        isLookback
-                          ? "border-dashed border-[#c7d3cc] bg-[#fbfcfb]"
-                          : "border-[#dce3de] hover:border-[#bdd3c7]"
+                        isDeparted
+                          ? "border-dashed border-[#d8cfd0] bg-[#fcfbfb] opacity-85"
+                          : isLookback
+                            ? "border-dashed border-[#c7d3cc] bg-[#fbfcfb]"
+                            : "border-[#dce3de] hover:border-[#bdd3c7]"
                       }`}
                     >
                       {isLookback && (
-                        <div className="border-b border-[#e8eeea] bg-[#f3f6f4] px-5 py-2 text-xs font-semibold text-[#4c5d56]">
+                        <div className="border-b border-[#e8eeea] bg-[#f3f6f4] px-4 py-2 text-xs font-semibold text-[#4c5d56] sm:px-5">
                           🕒 {journey.earlierByMinutes} min wcześniej — opcja tuż przed wybraną godziną (szybszy dojazd)
                         </div>
                       )}
 
                       {journey.bunchingNote && (
-                        <div className="border-b border-[#d5eadf] bg-[#edf8f2] px-5 py-2 text-xs font-semibold text-[#1c5742]">
+                        <div className="border-b border-[#d5eadf] bg-[#edf8f2] px-4 py-2 text-xs font-semibold text-[#1c5742] sm:px-5">
                           💺 {journey.bunchingNote}
                         </div>
                       )}
 
                       {/* Nagłówek karty połączenia */}
-                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf1ee] bg-[#fafcfb] px-5 py-4">
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <div className="text-2xl font-bold tracking-tight text-[#14211d] tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#edf1ee] bg-[#fafcfb] px-4 py-3.5 sm:gap-3 sm:px-5 sm:py-4">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="text-xl font-bold tracking-tight text-[#14211d] tabular-nums sm:text-2xl">
                             {toClock(journey.totalDepartureSeconds)}
-                            <span className="mx-1.5 text-[#8a9992]">→</span>
+                            <span className="mx-1 text-[#8a9992] sm:mx-1.5">→</span>
                             {toClock(journey.totalArrivalSeconds)}
                           </div>
-                          <span className="rounded-xl bg-[#edf3ef] px-2.5 py-1 text-sm font-bold text-[#1f5c48]">
+                          {(showDepDate || crossesMidnight) && (
+                            <span className="rounded-lg bg-[#eef2f0] px-2 py-0.5 text-[11px] font-semibold text-[#52625b]">
+                              {crossesMidnight
+                                ? `${formatDayPill(journey.departureDate, todayKey, tomorrowKey)} → ${formatDayPill(journey.arrivalDate, todayKey, tomorrowKey)}`
+                                : formatDayPill(journey.departureDate, todayKey, tomorrowKey)}
+                            </span>
+                          )}
+                          <span className="rounded-xl bg-[#edf3ef] px-2 py-0.5 text-xs font-bold text-[#1f5c48] sm:px-2.5 sm:py-1 sm:text-sm">
                             {journey.totalDurationMinutes} min
                           </span>
+                          {relBadge && (
+                            <span
+                              className={`rounded-xl px-2 py-0.5 text-xs font-bold tabular-nums sm:py-1 ${
+                                relBadge.state === "now"
+                                  ? "bg-[#29725a] text-white"
+                                  : relBadge.state === "past"
+                                    ? "bg-[#f8e6e2] text-[#9c3e26]"
+                                    : "bg-[#e3f3eb] text-[#1c5c46]"
+                              }`}
+                            >
+                              {relBadge.label}
+                            </span>
+                          )}
+                          {typeof journey.arriveLateByMinutes === "number" && journey.arriveLateByMinutes > 0 && (
+                            <span className="rounded-xl bg-[#fff1e6] px-2 py-0.5 text-xs font-bold text-[#9c461f] sm:px-2.5 sm:py-1">
+                              ⏱ +{journey.arriveLateByMinutes} min po czasie
+                            </span>
+                          )}
                           {typeof journey.arriveBeforeMinutes === "number" && (
-                            <span className="rounded-xl bg-[#eef2f6] px-2.5 py-1 text-xs font-semibold text-[#2c4356]">
+                            <span className="rounded-xl bg-[#eef2f6] px-2 py-0.5 text-xs font-semibold text-[#2c4356] sm:px-2.5 sm:py-1">
                               {journey.arriveBeforeMinutes === 0
                                 ? "🎯 Punktualnie"
                                 : `🎯 ${journey.arriveBeforeMinutes} min zapasu`}
@@ -1101,13 +1628,19 @@ export function JourneyPlanner() {
                       </div>
 
                       {/* Etapy podróży */}
-                      <div className="space-y-3.5 px-5 py-4">
+                      <div className="space-y-3 px-4 py-3.5 sm:space-y-3.5 sm:px-5 sm:py-4">
                         {firstLeg && firstLeg.board.walkMinutes > 0 && (
-                          <p className="text-xs font-medium text-[#54645d]">
-                            🚶 Dojście pieszo ok. {firstLeg.board.walkMinutes} min
-                            {firstLeg.board.walkMeters > 0 ? ` (${firstLeg.board.walkMeters} m)` : ""} na przystanek{" "}
-                            <span className="font-semibold text-[#14211d]">{firstLeg.board.name}</span>
-                          </p>
+                          <div className="rounded-xl border border-[#e3ece7] bg-[#f5f9f7] px-3 py-2 text-xs font-medium text-[#3c4e46]">
+                            <span className="mr-1.5 font-bold text-[#14211d] tabular-nums">
+                              {toClock(journey.totalDepartureSeconds)}
+                            </span>
+                            🚶 <strong>Wyjdź pieszo</strong> (ok. {firstLeg.board.walkMinutes} min
+                            {firstLeg.board.walkMeters > 0 ? ` · ${firstLeg.board.walkMeters} m` : ""}) →{" "}
+                            <span className="font-bold text-[#14211d] tabular-nums">
+                              {toClock(firstLeg.departureSeconds)}
+                            </span>{" "}
+                            przystanek <span className="font-semibold text-[#14211d]">{firstLeg.board.name}</span>
+                          </div>
                         )}
 
                         {journey.legs.map((leg, legIndex) => {
@@ -1163,7 +1696,7 @@ export function JourneyPlanner() {
                                         leg.onDemand
                                           ? "bg-[#5b3ca8] text-white hover:bg-[#492e8a]"
                                           : leg.mode === "TRAM"
-                                            ? "bg-[#315fa5] text-white hover:bg-[#264b84]"
+                                            ? "bg-[#2563eb] text-white hover:bg-[#1d4ed8]"
                                             : "bg-[#29725a] text-white hover:bg-[#1f5946]"
                                       }`}
                                     >
@@ -1267,8 +1800,8 @@ export function JourneyPlanner() {
                                             : "border-[#9982d4] bg-white"
                                           : leg.mode === "TRAM"
                                             ? isEdge
-                                              ? "bg-[#315fa5]"
-                                              : "border-[#87a8d9] bg-white"
+                                              ? "bg-[#2563eb]"
+                                              : "border-[#6091f2] bg-white"
                                             : isEdge
                                               ? "bg-[#29725a]"
                                               : "border-[#84bca3] bg-white";
@@ -1311,11 +1844,17 @@ export function JourneyPlanner() {
                         })}
 
                         {lastLeg && lastLeg.alight.walkMinutes > 0 && (
-                          <p className="text-xs font-medium text-[#54645d]">
-                            🚶 Dojście pieszo do celu ok. {lastLeg.alight.walkMinutes} min
-                            {lastLeg.alight.walkMeters > 0 ? ` (${lastLeg.alight.walkMeters} m)` : ""} z przystanku{" "}
-                            <span className="font-semibold text-[#14211d]">{lastLeg.alight.name}</span>
-                          </p>
+                          <div className="rounded-xl border border-[#e3ece7] bg-[#f5f9f7] px-3 py-2 text-xs font-medium text-[#3c4e46]">
+                            <span className="mr-1.5 font-bold text-[#14211d] tabular-nums">
+                              {toClock(lastLeg.arrivalSeconds)}
+                            </span>
+                            🚶 <strong>Dojście do celu</strong> (ok. {lastLeg.alight.walkMinutes} min
+                            {lastLeg.alight.walkMeters > 0 ? ` · ${lastLeg.alight.walkMeters} m` : ""}) z przystanku{" "}
+                            <span className="font-semibold text-[#14211d]">{lastLeg.alight.name}</span> →{" "}
+                            <span className="font-bold text-[#14211d] tabular-nums">
+                              {toClock(journey.totalArrivalSeconds)}
+                            </span>
+                          </div>
                         )}
 
                         {journey.alerts.length > 0 && (
@@ -1328,55 +1867,87 @@ export function JourneyPlanner() {
                           </div>
                         )}
 
-                        <div className="flex items-center justify-between gap-2 border-t border-[#eef2ef] pt-3">
-                          <span className="text-[11px] text-[#75847d]">
-                            Kliknij liczbę przystanków przy odcinku albo otwórz pełny widok trasy
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#eef2ef] pt-3">
+                          <span className="hidden text-[11px] text-[#75847d] sm:inline">
+                            Kliknij liczbę przystanków przy odcinku albo otwórz pełny widok trasy i mapę
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedJourney(journey)}
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#edf6f1] px-3.5 py-2 text-xs font-bold text-[#1f5c48] transition hover:bg-[#dceee4]"
-                          >
-                            <span>Szczegóły połączenia</span>
-                            <span aria-hidden="true">→</span>
-                          </button>
+                          <div className="flex w-full items-center justify-end sm:w-auto">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedModal({ journey, tab: "stops" })}
+                              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#edf6f1] px-4 py-2 text-xs font-bold text-[#1f5c48] transition hover:bg-[#dceee4] sm:w-auto"
+                            >
+                              <span>Szczegóły i mapa</span>
+                              <span aria-hidden="true">→</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </article>
                   );
                 })}
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <button
-                    type="button"
-                    disabled={planning}
-                    onClick={() => paginate("earlier")}
-                    className="rounded-xl border border-[#cfd9d3] bg-white px-4 py-2.5 text-sm font-semibold text-[#14211d] transition hover:border-[#29725a] hover:bg-[#f2f8f5] disabled:opacity-50"
-                  >
-                    {data.timeType === "arrive" ? "← Dotrzyj wcześniej" : "← Pokaż wcześniejsze"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={planning}
-                    onClick={() => paginate("later")}
-                    className="rounded-xl bg-[#14211d] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#29725a] disabled:opacity-50"
-                  >
-                    {data.timeType === "arrive" ? "Dotrzyj później →" : "Pokaż późniejsze →"}
-                  </button>
-                </div>
+                {/* Przycisk na dole listy: w „Przyjazd na” (na czas) -> wcześniejsze z większym zapasem; w pozostałych -> późniejsze */}
+                {(() => {
+                  const isArriveDesc = data.timeType === "arrive" && !data.arriveMissed;
+                  const bottomEdge: "earlier" | "later" = isArriveDesc ? "earlier" : "later";
+                  const bottomDone = isArriveDesc ? noMoreEarlier : noMoreLater;
+                  return (
+                    <div className="flex justify-center pt-1">
+                      {bottomDone ? (
+                        <p className="py-2 text-xs font-medium text-[#75847d]">
+                          {isArriveDesc
+                            ? "Brak wcześniejszych możliwych połączeń"
+                            : "Brak kolejnych połączeń w najbliższych godzinach"}
+                        </p>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={planning || loadingMore !== null}
+                          onClick={() => void loadMore(bottomEdge)}
+                          className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[#14211d] px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#29725a] disabled:opacity-50 sm:w-auto sm:px-8"
+                        >
+                          <span aria-hidden="true">{loadingMore === bottomEdge ? "⏳" : "↓"}</span>
+                          <span>
+                            {loadingMore === bottomEdge
+                              ? isArriveDesc
+                                ? "Szukam wcześniejszych…"
+                                : "Szukam późniejszych…"
+                              : isArriveDesc
+                                ? "Pokaż wcześniejsze przyjazdy (większy zapas)"
+                                : data.timeType === "arrive"
+                                  ? "Pokaż późniejsze przyjazdy"
+                                  : "Pokaż późniejsze odjazdy"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
               </>
             )}
           </div>
         </div>
       )}
 
-      {selectedJourney && data && (
+      {selectedModal && data && (
         <JourneyDetailsModal
-          journey={selectedJourney}
+          journey={selectedModal.journey}
           originLabel={data.origin.label}
           destinationLabel={data.destination.label}
+          originCoord={
+            typeof data.origin.latitude === "number" && typeof data.origin.longitude === "number"
+              ? [data.origin.latitude, data.origin.longitude]
+              : null
+          }
+          destCoord={
+            typeof data.destination.latitude === "number" && typeof data.destination.longitude === "number"
+              ? [data.destination.latitude, data.destination.longitude]
+              : null
+          }
+          initialTab={selectedModal.tab}
           mode={data.mode}
-          onClose={() => setSelectedJourney(null)}
+          onClose={() => setSelectedModal(null)}
         />
       )}
     </section>

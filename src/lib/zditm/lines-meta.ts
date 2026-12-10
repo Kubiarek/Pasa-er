@@ -12,9 +12,20 @@ export const ZDITM_ON_DEMAND_LEAD_MINUTES = 30;
 
 const LINES_API_URL = "https://www.zditm.szczecin.pl/api/v2/lines";
 const CACHE_TTL_MS = 6 * 3_600_000; // 6 godzin
+const FAIL_BACKOFF_MS = 60_000;
 
-let cachedLines: { map: Map<string, LineMeta>; savedAt: number } | null = null;
-let inFlight: Promise<Map<string, LineMeta>> | null = null;
+type LinesMetaCacheState = {
+  cached: { map: Map<string, LineMeta>; savedAt: number } | null;
+  failedAt: number;
+  inFlight: Promise<Map<string, LineMeta>> | null;
+};
+
+const globalForLinesMeta = globalThis as unknown as { __pasazerLinesMetaCache?: LinesMetaCacheState };
+const state: LinesMetaCacheState = (globalForLinesMeta.__pasazerLinesMetaCache ??= {
+  cached: null,
+  failedAt: 0,
+  inFlight: null,
+});
 
 type RawLineItem = {
   number?: unknown;
@@ -29,7 +40,7 @@ async function fetchLinesMeta(): Promise<Map<string, LineMeta>> {
       Accept: "application/json",
       "User-Agent": "Pasazer/0.1 (Szczecin transit assistant)",
     },
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(3_000),
   });
   if (!response.ok) throw new Error(`ZDiTM lines API zwróciło HTTP ${response.status}.`);
 
@@ -53,22 +64,31 @@ async function fetchLinesMeta(): Promise<Map<string, LineMeta>> {
  * dla linii na telefon, np. 904, 908 oraz podtyp: FAST, REPLACEMENT itp.).
  */
 export async function getLinesMeta(): Promise<Map<string, LineMeta>> {
-  if (cachedLines && Date.now() - cachedLines.savedAt < CACHE_TTL_MS) {
-    return cachedLines.map;
+  const now = Date.now();
+  if (state.cached && now - state.cached.savedAt < CACHE_TTL_MS) {
+    return state.cached.map;
   }
 
-  if (!inFlight) {
-    inFlight = fetchLinesMeta()
+  if (state.failedAt && now - state.failedAt < FAIL_BACKOFF_MS) {
+    return state.cached?.map ?? new Map<string, LineMeta>();
+  }
+
+  if (!state.inFlight) {
+    state.inFlight = fetchLinesMeta()
       .then((map) => {
-        cachedLines = { map, savedAt: Date.now() };
+        state.cached = { map, savedAt: Date.now() };
+        state.failedAt = 0;
         return map;
       })
-      .catch(() => cachedLines?.map ?? new Map<string, LineMeta>())
+      .catch(() => {
+        state.failedAt = Date.now();
+        return state.cached?.map ?? new Map<string, LineMeta>();
+      })
       .finally(() => {
-        inFlight = null;
+        state.inFlight = null;
       });
   }
-  return inFlight;
+  return state.inFlight;
 }
 
 /**

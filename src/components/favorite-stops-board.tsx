@@ -9,10 +9,13 @@ import {
   toggleFavoriteStop,
   type FavoriteStopItem,
 } from "@/lib/favorites";
+import { currentWarsawSeconds, formatCountdownSeconds } from "@/lib/format";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "./vehicle-amenities";
 
 type MiniDeparture = {
   scheduledTime: string;
+  effectiveSeconds?: number;
+  isNextDay?: boolean;
   actualTime: string | null;
   delayMinutes: number | null;
   cancelled: boolean;
@@ -34,6 +37,7 @@ export function FavoriteStopsBoard() {
   const [favorites, setFavorites] = useState<FavoriteStopItem[]>([]);
   const [boards, setBoards] = useState<Record<string, StopBoardState>>({});
   const [hydrated, setHydrated] = useState(false);
+  const [nowSec, setNowSec] = useState<number | null>(null);
 
   const syncFavorites = useCallback(() => {
     setFavorites(readFavoriteStops());
@@ -42,11 +46,14 @@ export function FavoriteStopsBoard() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setFavorites(readFavoriteStops());
+      setNowSec(currentWarsawSeconds());
       setHydrated(true);
     }, 0);
+    const clockTick = window.setInterval(() => setNowSec(currentWarsawSeconds()), 15_000);
     const unsub = subscribeFavoriteStops(syncFavorites);
     return () => {
       window.clearTimeout(timer);
+      window.clearInterval(clockTick);
       unsub();
     };
   }, [syncFavorites]);
@@ -135,12 +142,12 @@ export function FavoriteStopsBoard() {
                 <div className="flex items-center justify-between gap-2 border-b border-[#edf1ee] bg-[#fafcfb] px-4 py-3">
                   <Link
                     href={`/przystanek/${encodeURIComponent(fav.stopId)}`}
-                    className="min-w-0 flex-1"
+                    className="group min-w-0 flex-1"
                   >
-                    <h3 className="truncate text-sm font-bold text-[#14211d] hover:text-[#29725a]">
-                      {fav.name}
+                    <h3 className="truncate text-sm font-bold text-[#14211d] transition group-hover:text-[#29725a]">
+                      {fav.name} <span className="text-xs font-semibold text-[#29725a] opacity-75 group-hover:opacity-100">↗</span>
                     </h3>
-                    <span className="text-[11px] text-[#6d7c75]">stanowisko {fav.stopId}</span>
+                    <span className="text-[11px] text-[#6d7c75]">stanowisko {fav.stopId} · otwórz tablicę</span>
                   </Link>
                   <button
                     type="button"
@@ -160,45 +167,81 @@ export function FavoriteStopsBoard() {
                   ) : state.departures.length === 0 ? (
                     <p className="py-3 text-xs text-[#6d7c75]">Brak kolejnych odjazdów na dziś.</p>
                   ) : (
-                    state.departures.map((dep, idx) => (
-                      <div key={`${dep.tripId}-${idx}`} className="py-2.5">
-                        <div className="flex items-center justify-between gap-2.5">
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <span
-                              className={`flex h-7 min-w-8 shrink-0 items-center justify-center rounded-lg px-1.5 text-xs font-bold ${
-                                dep.mode === "TRAM"
-                                  ? "bg-[#e3ecf9] text-[#234a85]"
-                                  : "bg-[#e2f0e9] text-[#1f604a]"
-                              }`}
-                            >
-                              {dep.line}
-                            </span>
-                            <span className="truncate text-xs font-semibold text-[#14211d]">
-                              {dep.headsign ?? "Kierunek w aktualizacji"}
-                            </span>
-                          </div>
-                          <div className="shrink-0 text-right tabular-nums">
-                            <span
-                              className={`text-sm font-bold ${
-                                dep.cancelled
-                                  ? "text-[#9c4630] line-through"
-                                  : (dep.delayMinutes ?? 0) > 0
-                                    ? "text-[#a34a31]"
-                                    : "text-[#14211d]"
-                              }`}
-                            >
-                              {dep.actualTime ?? dep.scheduledTime}
-                            </span>
-                            {dep.delayMinutes !== null && dep.delayMinutes > 0 && (
-                              <span className="ml-1 text-[10px] font-bold text-[#a34a31]">
-                                +{dep.delayMinutes}m
+                    state.departures.map((dep, idx) => {
+                      const countdown =
+                        !dep.cancelled && typeof dep.effectiveSeconds === "number"
+                          ? formatCountdownSeconds(dep.effectiveSeconds, nowSec, true)
+                          : null;
+                      return (
+                        <div key={`${dep.tripId}-${idx}`} className="py-2.5">
+                          <div className="flex items-center justify-between gap-2.5">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <Link
+                                href={`/linia/${encodeURIComponent(dep.line)}`}
+                                title={`Zobacz trasę i odjazdy linii ${dep.line}`}
+                                className={`flex h-7 min-w-8 shrink-0 items-center justify-center rounded-lg px-1.5 text-xs font-bold transition ${
+                                  dep.mode === "TRAM"
+                                    ? "bg-[#e3ecf9] text-[#234a85] hover:bg-[#cfe0f8]"
+                                    : "bg-[#e2f0e9] text-[#1f604a] hover:bg-[#cde7da]"
+                                }`}
+                              >
+                                {dep.line}
+                              </Link>
+                              <Link
+                                href={
+                                  dep.vehicleInfo?.id
+                                    ? `/pojazd/${dep.vehicleInfo.id}`
+                                    : `/przystanek/${encodeURIComponent(fav.stopId)}`
+                                }
+                                title={
+                                  dep.vehicleInfo?.id
+                                    ? `Śledź ten pojazd (${dep.line}) na żywo`
+                                    : `Wszystkie odjazdy z ${fav.name}`
+                                }
+                                className="truncate text-xs font-semibold text-[#14211d] transition hover:text-[#29725a] hover:underline"
+                              >
+                                {dep.headsign ?? "Kierunek w aktualizacji"}
+                              </Link>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5 text-right tabular-nums">
+                              {countdown && (
+                                <span
+                                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                    countdown === "teraz"
+                                      ? "bg-[#29725a] text-white"
+                                      : "bg-[#e7f3ed] text-[#1f604a]"
+                                  }`}
+                                >
+                                  {countdown}
+                                </span>
+                              )}
+                              {dep.isNextDay && (
+                                <span className="rounded-md bg-[#eef2f0] px-1.5 py-0.5 text-[10px] font-semibold text-[#56665f]">
+                                  jutro
+                                </span>
+                              )}
+                              <span
+                                className={`text-sm font-bold ${
+                                  dep.cancelled
+                                    ? "text-[#9c4630] line-through"
+                                    : (dep.delayMinutes ?? 0) > 0
+                                      ? "text-[#a34a31]"
+                                      : "text-[#14211d]"
+                                }`}
+                              >
+                                {dep.actualTime ?? dep.scheduledTime}
                               </span>
-                            )}
+                              {dep.delayMinutes !== null && dep.delayMinutes > 0 && (
+                                <span className="text-[10px] font-bold text-[#a34a31]">
+                                  +{dep.delayMinutes}m
+                                </span>
+                              )}
+                            </div>
                           </div>
+                          <VehicleAmenities info={dep.vehicleInfo} compact />
                         </div>
-                        <VehicleAmenities info={dep.vehicleInfo} compact />
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </article>

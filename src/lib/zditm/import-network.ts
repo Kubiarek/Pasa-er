@@ -12,8 +12,10 @@ export type SyncResult =
   | { status: "skipped"; reason: string }
   | { status: "imported"; stops: number; routes: number; trips: number; stopTimes: number; validFrom: string | null; validUntil: string | null };
 
-let inFlightSync: Promise<SyncResult> | null = null;
-let lastKnownEtag: string | null = null;
+const globalForSync = globalThis as unknown as {
+  __pasazerInFlightSync?: Promise<SyncResult> | null;
+  __pasazerLastKnownEtag?: string | null;
+};
 
 function feedText(zip: AdmZip, filename: string): string {
   const entry = zip.getEntry(filename);
@@ -69,7 +71,7 @@ async function runSync(options: { force?: boolean }): Promise<SyncResult> {
     "User-Agent": "Pasazer/0.1 (Szczecin transit assistant)",
   };
   if (!force && hasCompleteData && existingFeed) {
-    if (lastKnownEtag) headers["If-None-Match"] = lastKnownEtag;
+    if (globalForSync.__pasazerLastKnownEtag) headers["If-None-Match"] = globalForSync.__pasazerLastKnownEtag;
     headers["If-Modified-Since"] = existingFeed.importedAt.toUTCString();
   }
 
@@ -305,7 +307,7 @@ async function runSync(options: { force?: boolean }): Promise<SyncResult> {
     { maxWait: 15_000, timeout: 180_000 },
   );
 
-  lastKnownEtag = response.headers.get("etag");
+  globalForSync.__pasazerLastKnownEtag = response.headers.get("etag");
   invalidateGtfsShapesCache();
   invalidateRaptorCache();
   invalidateStopsSearchIndex();
@@ -326,10 +328,10 @@ async function runSync(options: { force?: boolean }): Promise<SyncResult> {
  * Równoległe wywołania współdzielą jedną operację (brak wyścigu zapisów).
  */
 export function syncZditmNetwork(options: { force?: boolean } = {}): Promise<SyncResult> {
-  if (!inFlightSync) {
-    inFlightSync = runSync(options).finally(() => {
-      inFlightSync = null;
+  if (!globalForSync.__pasazerInFlightSync) {
+    globalForSync.__pasazerInFlightSync = runSync(options).finally(() => {
+      globalForSync.__pasazerInFlightSync = null;
     });
   }
-  return inFlightSync;
+  return globalForSync.__pasazerInFlightSync;
 }

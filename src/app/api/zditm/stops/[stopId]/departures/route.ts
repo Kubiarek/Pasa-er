@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { getServiceAlerts, matchServiceAlerts } from "@/lib/zditm/alerts";
 import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
 import { zditm } from "@/lib/zditm/config";
 import { getRealtimeTripUpdates, resolveStopRealtime } from "@/lib/zditm/realtime";
 import { getActiveServiceIds } from "@/lib/zditm/schedule";
-import { formatGtfsTime, parseClockTime, parseDateKey, shiftDateKey, warsawClock } from "@/lib/zditm/service-date";
+import { formatGtfsTime, shiftDateKey, warsawClock } from "@/lib/zditm/service-date";
 import { getLiveVehicles, indexVehiclesByTripId } from "@/lib/zditm/vehicles";
 
 type RouteContext = { params: Promise<{ stopId: string }> };
@@ -18,26 +19,10 @@ const NIGHT_OVERFLOW_CUTOFF_SECONDS = 4 * 3600;
 export async function GET(request: NextRequest, { params }: RouteContext) {
   try {
     const { stopId: externalId } = await params;
+    const lineFilter = request.nextUrl.searchParams.get("line")?.trim() || null;
+    const requestedScope = request.nextUrl.searchParams.get("scope") === "all" ? "all" : "single";
     const clock = warsawClock();
-
-    const requestedDateParam = request.nextUrl.searchParams.get("date");
-    const parsedDate = requestedDateParam ? parseDateKey(requestedDateParam) : null;
-    if (requestedDateParam && !parsedDate) {
-      return NextResponse.json({ error: "Nieprawidłowa data." }, { status: 400 });
-    }
-
-    const scheduleDate = parsedDate?.date ?? clock.date;
-    const scheduleDateKey = parsedDate?.dateKey ?? clock.dateKey;
-    const weekday = parsedDate?.weekday ?? clock.weekday;
-
-    const requestedAfterParam = request.nextUrl.searchParams.get("after");
-    const parsedAfter = requestedAfterParam ? parseClockTime(requestedAfterParam) : null;
-    if (requestedAfterParam && parsedAfter === null) {
-      return NextResponse.json({ error: "Nieprawidłowa godzina." }, { status: 400 });
-    }
-
-    const plannedSeconds = parsedAfter ?? clock.secondsSinceMidnight;
-    const isToday = scheduleDateKey === clock.dateKey;
+    const nowSec = clock.secondsSinceMidnight;
 
     const feed = await db.transitFeed.findUnique({
       where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
@@ -51,108 +36,184 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
       triggerZditmAutoSyncIfStale();
     }
 
-    const includePreviousDayOvernight = plannedSeconds < NIGHT_OVERFLOW_CUTOFF_SECONDS;
-    const includeNextDayEarly = plannedSeconds >= 22 * 3600;
-    const previousDay = includePreviousDayOvernight ? shiftDateKey(scheduleDateKey, -1) : null;
-    const nextDay = includeNextDayEarly ? shiftDateKey(scheduleDateKey, 1) : null;
+    const includePreviousDayOvernight = nowSec < NIGHT_OVERFLOW_CUTOFF_SECONDS;
+    const previousDay = includePreviousDayOvernight ? shiftDateKey(clock.dateKey, -1) : null;
+    const nextDay = shiftDateKey(clock.dateKey, 1);
 
     const [stop, activeServiceIds, prevActiveServiceIds, nextActiveServiceIds] = await Promise.all([
       db.stop.findUnique({
         where: { feedId_externalId: { feedId: feed.id, externalId } },
-        select: { id: true, externalId: true, name: true },
+        select: { id: true, externalId: true, name: true, latitude: true, longitude: true },
       }),
-      getActiveServiceIds(feed.id, scheduleDate, weekday),
+      getActiveServiceIds(feed.id, clock.date, clock.weekday),
       previousDay ? getActiveServiceIds(feed.id, previousDay.date, previousDay.weekday) : Promise.resolve(new Set<string>()),
-      nextDay ? getActiveServiceIds(feed.id, nextDay.date, nextDay.weekday) : Promise.resolve(new Set<string>()),
+      getActiveServiceIds(feed.id, nextDay.date, nextDay.weekday),
     ]);
     if (!stop) return NextResponse.json({ error: "Nie znaleziono przystanku." }, { status: 404 });
 
-    const lookback = isToday ? LATE_LOOKBACK_SECONDS : 0;
-    const todayMinSeconds = Math.max(0, plannedSeconds - lookback);
-    const prevMinSeconds = 86_400 + plannedSeconds - lookback;
+    // Pobierz wszystkie stanowiska (słupki) tego samego zespołu przystankowego (np. wszystkie perony Placu Rodła!)
+    const siblingStops = await db.stop.findMany({
+      where: { feedId: feed.id, name: { equals: stop.name, mode: "insensitive" } },
+      select: { id: true, externalId: true, name: true, latitude: true, longitude: true },
+      orderBy: { externalId: "asc" },
+    });
+    const siblingIds = siblingStops.map((s) => s.id);
+    const platformServiceIds = new Set([...activeServiceIds, ...nextActiveServiceIds]);
 
-    const [todayRows, prevOvernightRows, nextEarlyRows, realtimeSnapshot, vehiclesSnapshot, alertsSnapshot] = await Promise.all([
+    const siblingRouteMeta = siblingIds.length
+      ? await db.$queryRaw<{ stopId: string; shortName: string; mode: string; headsign: string | null }[]>`
+          SELECT DISTINCT st."stopId", r."shortName", r."mode"::text AS "mode", t."headsign"
+          FROM "StopTime" st
+          JOIN "Trip" t ON t."id" = st."tripId"
+          JOIN "Route" r ON r."id" = t."routeId"
+          WHERE st."stopId" IN (${Prisma.join(siblingIds)})
+            AND st."pickupAllowed" = true
+            AND t."feedId" = ${feed.id}
+            ${platformServiceIds.size ? Prisma.sql`AND t."serviceId" IN (${Prisma.join([...platformServiceIds])})` : Prisma.empty}
+        `
+      : [];
+
+    const linesByStopId = new Map<string, Map<string, string>>();
+    const headsignsByStopId = new Map<string, Set<string>>();
+    for (const row of siblingRouteMeta) {
+      let lineMap = linesByStopId.get(row.stopId);
+      if (!lineMap) {
+        lineMap = new Map();
+        linesByStopId.set(row.stopId, lineMap);
+      }
+      lineMap.set(row.shortName, row.mode);
+      if (row.headsign) {
+        let hs = headsignsByStopId.get(row.stopId);
+        if (!hs) {
+          hs = new Set();
+          headsignsByStopId.set(row.stopId, hs);
+        }
+        hs.add(row.headsign);
+      }
+    }
+
+    const platforms = siblingStops.map((s) => {
+      const lMap = linesByStopId.get(s.id);
+      const lines = lMap
+        ? [...lMap.entries()]
+            .map(([line, mode]) => ({ line, mode }))
+            .sort((a, b) => a.line.localeCompare(b.line, "pl", { numeric: true }))
+        : [];
+      const headsigns = [...(headsignsByStopId.get(s.id) ?? [])].slice(0, 4);
+      return {
+        externalId: s.externalId,
+        name: s.name,
+        lat: Number(s.latitude),
+        lon: Number(s.longitude),
+        isCurrent: s.externalId === stop.externalId,
+        lines,
+        headsigns,
+      };
+    });
+
+    const isAllScope = requestedScope === "all" && siblingIds.length > 1;
+    const targetStopIds = isAllScope ? siblingIds : [stop.id];
+
+    const availableLines = isAllScope
+      ? Array.from(
+          new Map(
+            platforms.flatMap((p) => p.lines).map((item) => [item.line, item]),
+          ).values(),
+        ).sort((a, b) => a.line.localeCompare(b.line, "pl", { numeric: true }))
+      : (platforms.find((p) => p.isCurrent)?.lines ?? []);
+
+    const todayMinSeconds = Math.max(0, nowSec - LATE_LOOKBACK_SECONDS);
+    const prevMinSeconds = 86_400 + nowSec - LATE_LOOKBACK_SECONDS;
+    const routeWhere = lineFilter
+      ? { route: { feedId: feed.id, shortName: { equals: lineFilter, mode: "insensitive" as const } } }
+      : {};
+
+    const selectDeparture = {
+      sequence: true,
+      departureSeconds: true,
+      stop: { select: { externalId: true } },
+      trip: { select: { headsign: true, externalId: true, route: { select: { externalId: true, shortName: true, mode: true } } } },
+    };
+
+    // Pobierz kroczące najbliższe 24h od TERAZ (wczorajsze nocne + reszta dziś + jutro do now+24h)
+    const [todayRows, prevOvernightRows, nextDayRows, realtimeSnapshot, vehiclesSnapshot, alertsSnapshot] = await Promise.all([
       activeServiceIds.size
         ? db.stopTime.findMany({
             where: {
-              stopId: stop.id,
+              stopId: { in: targetStopIds },
               pickupAllowed: true,
               departureSeconds: { gte: todayMinSeconds },
-              trip: { feedId: feed.id, serviceId: { in: [...activeServiceIds] } },
+              trip: { feedId: feed.id, serviceId: { in: [...activeServiceIds] }, ...routeWhere },
             },
-            select: {
-              sequence: true,
-              departureSeconds: true,
-              trip: { select: { headsign: true, externalId: true, route: { select: { externalId: true, shortName: true, mode: true } } } },
-            },
+            select: selectDeparture,
             orderBy: { departureSeconds: "asc" },
-            take: 40,
+            take: isAllScope ? 90 : 45,
           })
         : Promise.resolve([]),
       previousDay && prevActiveServiceIds.size
         ? db.stopTime.findMany({
             where: {
-              stopId: stop.id,
+              stopId: { in: targetStopIds },
               pickupAllowed: true,
               departureSeconds: { gte: prevMinSeconds },
-              trip: { feedId: feed.id, serviceId: { in: [...prevActiveServiceIds] } },
+              trip: { feedId: feed.id, serviceId: { in: [...prevActiveServiceIds] }, ...routeWhere },
             },
-            select: {
-              sequence: true,
-              departureSeconds: true,
-              trip: { select: { headsign: true, externalId: true, route: { select: { externalId: true, shortName: true, mode: true } } } },
-            },
+            select: selectDeparture,
             orderBy: { departureSeconds: "asc" },
-            take: 20,
+            take: isAllScope ? 40 : 20,
           })
         : Promise.resolve([]),
-      nextDay && nextActiveServiceIds.size
+      nextActiveServiceIds.size
         ? db.stopTime.findMany({
             where: {
-              stopId: stop.id,
+              stopId: { in: targetStopIds },
               pickupAllowed: true,
-              departureSeconds: { lte: 2 * 3600 },
-              trip: { feedId: feed.id, serviceId: { in: [...nextActiveServiceIds] } },
+              departureSeconds: { lte: nowSec + 3600 },
+              trip: { feedId: feed.id, serviceId: { in: [...nextActiveServiceIds] }, ...routeWhere },
             },
-            select: {
-              sequence: true,
-              departureSeconds: true,
-              trip: { select: { headsign: true, externalId: true, route: { select: { externalId: true, shortName: true, mode: true } } } },
-            },
+            select: selectDeparture,
             orderBy: { departureSeconds: "asc" },
-            take: 15,
+            take: isAllScope ? 60 : 25,
           })
         : Promise.resolve([]),
-      isToday ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
-      isToday ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
+      getRealtimeTripUpdates().catch(() => null),
+      getLiveVehicles().catch(() => null),
       getServiceAlerts().catch(() => null),
     ]);
 
     const vehiclesByTripId = indexVehiclesByTripId(vehiclesSnapshot);
 
     const combinedRows = [
-      ...prevOvernightRows.map((row) => ({ ...row, dayOffsetSeconds: -86_400 })),
-      ...todayRows.map((row) => ({ ...row, dayOffsetSeconds: 0 })),
-      ...nextEarlyRows.map((row) => ({ ...row, dayOffsetSeconds: 86_400 })),
+      ...prevOvernightRows.map((row) => ({ ...row, dayOffsetSeconds: -86_400, allowRealtime: true })),
+      ...todayRows.map((row) => ({ ...row, dayOffsetSeconds: 0, allowRealtime: true })),
+      ...nextDayRows.map((row) => ({ ...row, dayOffsetSeconds: 86_400, allowRealtime: nowSec >= 22 * 3600 })),
     ];
 
+    const seenKeys = new Set<string>();
     const departures = combinedRows
       .flatMap((departure) => {
         if (departure.departureSeconds === null) return [];
         const normalizedScheduledSeconds = departure.departureSeconds + departure.dayOffsetSeconds;
-        const tripUpdate = realtimeSnapshot?.updates.get(departure.trip.externalId);
+        const tripUpdate = departure.allowRealtime ? realtimeSnapshot?.updates.get(departure.trip.externalId) : undefined;
         const { delaySeconds, cancelled } = resolveStopRealtime(tripUpdate, departure.sequence);
         const actualSeconds = delaySeconds === null ? null : normalizedScheduledSeconds + delaySeconds;
         const effectiveSeconds = actualSeconds ?? normalizedScheduledSeconds;
 
-        // Odfiltruj kursy, które już faktycznie odjechały (po uwzględnieniu opóźnienia live).
-        if (effectiveSeconds < plannedSeconds) return [];
+        // Odfiltruj kursy, które już faktycznie odjechały oraz te poza oknem 24h od teraz
+        if (effectiveSeconds < nowSec || effectiveSeconds > nowSec + 86_400) return [];
+
+        const dedupKey = `${departure.stop.externalId}:${departure.trip.externalId}:${normalizedScheduledSeconds}`;
+        if (seenKeys.has(dedupKey)) return [];
+        seenKeys.add(dedupKey);
 
         return [{
           sortSeconds: effectiveSeconds,
           item: {
+            platformId: departure.stop.externalId,
             scheduledTime: formatGtfsTime(normalizedScheduledSeconds),
             scheduledSeconds: normalizedScheduledSeconds,
+            effectiveSeconds,
+            isNextDay: effectiveSeconds >= 86_400,
             actualTime: actualSeconds === null ? null : formatGtfsTime(actualSeconds),
             delayMinutes: delaySeconds === null ? null : Math.round(delaySeconds / 60),
             cancelled,
@@ -160,17 +221,17 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
             mode: departure.trip.route.mode,
             headsign: departure.trip.headsign,
             tripId: departure.trip.externalId,
-            vehicleInfo: vehiclesByTripId.get(departure.trip.externalId) ?? null,
+            vehicleInfo: departure.allowRealtime ? (vehiclesByTripId.get(departure.trip.externalId) ?? null) : null,
           },
         }];
       })
       .sort((a, b) => a.sortSeconds - b.sortSeconds)
-      .slice(0, 15)
+      .slice(0, isAllScope ? 25 : 20)
       .map((entry) => entry.item);
 
     const stopAlerts = alertsSnapshot
       ? matchServiceAlerts(alertsSnapshot.alerts, {
-          stopExternalIds: [stop.externalId],
+          stopExternalIds: isAllScope ? platforms.map((p) => p.externalId) : [stop.externalId],
           routeExternalIds: combinedRows.map((row) => row.trip.route.externalId),
           lineNumbers: combinedRows.map((row) => row.trip.route.shortName),
         }).map((alert) => ({
@@ -186,12 +247,14 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     return NextResponse.json({
       source: zditm.agency,
       stop: { id: stop.externalId, name: stop.name },
-      scheduleDate: scheduleDateKey,
-      requestedAfter: formatGtfsTime(plannedSeconds),
+      scope: isAllScope ? "all" : "single",
+      platforms,
+      availableLines,
+      selectedLine: lineFilter,
+      nowSeconds: nowSec,
       generatedAt: new Date().toISOString(),
       realtimeFetchedAt: realtimeSnapshot?.fetchedAt ?? null,
       realtimeAvailable: realtimeSnapshot !== null,
-      realtimeMessage: isToday ? null : "Odjazdy na wybrany dzień są planowane — ZDiTM publikuje dane na żywo dopiero w dniu kursu.",
       alerts: stopAlerts,
       departures,
     });

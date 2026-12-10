@@ -4,24 +4,58 @@ import { db } from "@/lib/db";
 import { getServiceAlerts } from "@/lib/zditm/alerts";
 import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
 import { zditm } from "@/lib/zditm/config";
+import { prewarmGtfsShapes } from "@/lib/zditm/gtfs";
 import { getLinesMeta } from "@/lib/zditm/lines-meta";
-import { planRaptorJourneys, type PlannerPoint, type TimeType, type TravelStyle } from "@/lib/zditm/raptor";
+import {
+  planRaptorJourneys,
+  type PlanCursor,
+  type PlannedJourney,
+  type PlannerPoint,
+  type TimeType,
+  type TravelStyle,
+} from "@/lib/zditm/raptor";
 import { getRealtimeTripUpdates } from "@/lib/zditm/realtime";
-import { formatGtfsTime, parseClockTime, parseDateKey, warsawClock } from "@/lib/zditm/service-date";
+import { formatGtfsTime, parseClockTime, parseDateKey, shiftDateKey, warsawClock, type WarsawClock } from "@/lib/zditm/service-date";
 import { getLiveVehicles, indexVehiclesByTripId } from "@/lib/zditm/vehicles";
 
+type CursorBody = {
+  kind: PlanCursor["kind"];
+  date: string;
+  seconds: number;
+  anchorOtherSeconds?: number;
+  excludeKeys?: string[];
+};
+
 type Body = {
-  origin: PointAlias;
-  destination: PointAlias;
+  origin: PlannerPoint;
+  destination: PlannerPoint;
   date?: string;
   time?: string;
   timeType?: TimeType;
   direction?: "earlier" | "later";
   mode?: TravelStyle;
   showMore?: boolean;
+  cursor?: CursorBody | null;
 };
 
-type PointAlias = PlannerPoint;
+/**
+ * Zwraca bieżący czas Warszawy w sekundach względem danej daty rozkładu:
+ * - dla „dziś”: `clock.secondsSinceMidnight` (0..86399)
+ * - dla „jutro” późnym wieczorem (>= 18:00): ujemny offset (np. o 23:27 to -1980 s),
+ *   dzięki czemu kursy o 23:45 -> 00:30 dostają dane na żywo ZDiTM i poprawny filtr „nie uciekło”.
+ * - dla pozostałych przyszłych/przeszłych dni: `null`.
+ */
+function computeNowRelative(targetDate: Date, clock: WarsawClock): number | null {
+  const diffDays = Math.round((targetDate.getTime() - clock.date.getTime()) / 86_400_000);
+  if (diffDays === 0) return clock.secondsSinceMidnight;
+  if (diffDays === 1 && clock.secondsSinceMidnight >= 18 * 3600) {
+    return clock.secondsSinceMidnight - 86_400;
+  }
+  if (diffDays === -1 && clock.secondsSinceMidnight < 3 * 3600) {
+    return clock.secondsSinceMidnight + 86_400;
+  }
+  return null;
+}
 
 export async function POST(request: NextRequest) {
   let body: Body;
@@ -45,9 +79,9 @@ export async function POST(request: NextRequest) {
     if (body.date && !parsedDate) {
       return NextResponse.json({ error: "Nieprawidłowa data podróży." }, { status: 400 });
     }
-    const serviceDate = parsedDate?.date ?? clock.date;
-    const dateKey = parsedDate?.dateKey ?? clock.dateKey;
-    const weekday = parsedDate?.weekday ?? clock.weekday;
+    let serviceDate = parsedDate?.date ?? clock.date;
+    let dateKey = parsedDate?.dateKey ?? clock.dateKey;
+    let weekday = parsedDate?.weekday ?? clock.weekday;
 
     const parsedTime = body.time ? parseClockTime(body.time) : null;
     if (body.time && parsedTime === null) {
@@ -56,7 +90,23 @@ export async function POST(request: NextRequest) {
     const afterSeconds = parsedTime ?? clock.secondsSinceMidnight;
     const timeType: TimeType = body.timeType === "arrive" ? "arrive" : "depart";
     const direction = body.direction === "earlier" ? "earlier" : "later";
-    const isToday = dateKey === clock.dateKey;
+
+    // 1. Późnym wieczorem (>= 20:00) godzina nocna (00:00–05:59) na „Dziś” oznacza nadchodzącą noc (jutrzejszą dobę).
+    // 2. W trybie „Przyjazd na” na „Dziś” każda godzina, która już minęła ponad 30 min temu (np. 13:20 o 23:39),
+    //    również oznacza „Jutro”, żeby nie pokazywać absurdalnych „+683 min po czasie”!
+    let autoRolledToNextDay = false;
+    const isEveningNightHour = clock.secondsSinceMidnight >= 20 * 3600 && afterSeconds < 6 * 3600;
+    const isPastArriveToday = timeType === "arrive" && afterSeconds < clock.secondsSinceMidnight - 30 * 60;
+    if (!body.cursor && dateKey === clock.dateKey && (isEveningNightHour || isPastArriveToday)) {
+      const nextDay = shiftDateKey(dateKey, 1);
+      serviceDate = nextDay.date;
+      dateKey = nextDay.dateKey;
+      weekday = nextDay.weekday;
+      autoRolledToNextDay = true;
+    }
+
+    // Rozgrzej w tle polilinie GTFS (bez blokowania odpowiedzi), żeby mapa trasy otwierała się natychmiast!
+    prewarmGtfsShapes();
 
     const feed = await db.transitFeed.findUnique({
       where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
@@ -73,65 +123,329 @@ export async function POST(request: NextRequest) {
       triggerZditmAutoSyncIfStale();
     }
 
+    const nowRelative = computeNowRelative(serviceDate, clock);
+    const isToday = dateKey === clock.dateKey;
+
+    // --- TRYB ROZRASTAJĄCEJ SIĘ LISTY (KURSOR: ↑ WCZEŚNIEJSZE / ↓ PÓŹNIEJSZE) ---
+    if (body.cursor && typeof body.cursor.seconds === "number" && Number.isFinite(body.cursor.seconds)) {
+      const cursor = body.cursor;
+      const cursorDayShift = Math.floor(cursor.seconds / 86_400);
+      const cursorNormSec = ((Math.round(cursor.seconds) % 86_400) + 86_400) % 86_400;
+      const cursorOtherNormSec =
+        typeof cursor.anchorOtherSeconds === "number" && Number.isFinite(cursor.anchorOtherSeconds)
+          ? Math.round(cursor.anchorOtherSeconds) - cursorDayShift * 86_400
+          : undefined;
+      const cursorBase = parseDateKey(cursor.date) ?? { date: serviceDate, dateKey, weekday };
+      const cursorDateObj = cursorDayShift === 0 ? cursorBase : shiftDateKey(cursorBase.dateKey, cursorDayShift);
+      const cursorNowRel = computeNowRelative(cursorDateObj.date, clock);
+      const cursorUseRealtime = cursorNowRel !== null;
+
+      const [realtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
+        cursorUseRealtime ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
+        cursorUseRealtime ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
+        getServiceAlerts().catch(() => null),
+        getLinesMeta(),
+      ]);
+
+      const vehiclesByTripId = indexVehiclesByTripId(vehiclesSnapshot);
+      const excludeKeys = new Set(Array.isArray(cursor.excludeKeys) ? cursor.excludeKeys : []);
+      const cursorShared = {
+        feedId: feed.id,
+        nowSeconds: clock.secondsSinceMidnight,
+        origin: body.origin,
+        destination: body.destination,
+        realtimeMap: realtimeSnapshot?.updates ?? null,
+        vehiclesByTripId,
+        allAlerts: alertsSnapshot?.alerts ?? [],
+        linesMeta,
+        timeType,
+        direction: cursor.kind.startsWith("before") ? ("earlier" as const) : ("later" as const),
+        mode: travelStyle,
+        showMore,
+      };
+
+      const MAX_PAST_LOOKBACK_SEC = 2 * 3600; // Maksymalnie 2 godz. w tył przy podglądzie „co już odjechało”
+
+      const runCursorSearch = async (targetDay: typeof cursorDateObj, sec: number, otherSec: number | undefined, winMin: number) => {
+        const targetNowRel = computeNowRelative(targetDay.date, clock);
+        const minDepartureSeconds =
+          cursor.kind === "before_departure" && targetNowRel !== null
+            ? targetNowRel - MAX_PAST_LOOKBACK_SEC
+            : undefined;
+        return planRaptorJourneys({
+          ...cursorShared,
+          serviceDate: targetDay.date,
+          dateKey: targetDay.dateKey,
+          weekday: targetDay.weekday,
+          nowRelativeToServiceDate: targetNowRel,
+          isToday: targetDay.dateKey === clock.dateKey,
+          afterSeconds: sec,
+          windowMinutes: winMin,
+          strictCursor: {
+            kind: cursor.kind,
+            seconds: sec,
+            anchorOtherSeconds: otherSec,
+            minDepartureSeconds,
+            excludeKeys,
+          },
+        });
+      };
+
+      let usedDateObj = cursorDateObj;
+      let cursorResult = await runCursorSearch(cursorDateObj, cursorNormSec, cursorOtherNormSec, 240);
+
+      // Jeśli w nocy okno 4 h nie wystarczyło (np. przerwa między 01:30 a 05:00), rozszerz do 8 h
+      if (cursorResult.journeys.length === 0) {
+        cursorResult = await runCursorSearch(cursorDateObj, cursorNormSec, cursorOtherNormSec, 480);
+      }
+
+      // Jeśli przesuwamy się dalej po 21:00 i nadal brak kursów, przejdź płynnie na kolejną dobę
+      if (cursorResult.journeys.length === 0 && cursor.kind.startsWith("after") && cursorNormSec >= 20 * 3600) {
+        const nextDayObj = shiftDateKey(cursorDateObj.dateKey, 1);
+        usedDateObj = nextDayObj;
+        cursorResult = await runCursorSearch(
+          nextDayObj,
+          cursorNormSec - 86_400,
+          cursorOtherNormSec !== undefined ? cursorOtherNormSec - 86_400 : undefined,
+          480,
+        );
+      }
+
+      // Jeśli cofamy się przed 04:00 i brak kursów, przejdź płynnie na poprzednią dobę (o ile nie w przeszłość przy arrive)
+      if (cursorResult.journeys.length === 0 && cursor.kind.startsWith("before") && cursorNormSec <= 4 * 3600) {
+        const prevDayObj = shiftDateKey(cursorDateObj.dateKey, -1);
+        if (prevDayObj.date >= clock.date || timeType === "depart") {
+          usedDateObj = prevDayObj;
+          cursorResult = await runCursorSearch(
+            prevDayObj,
+            cursorNormSec + 86_400,
+            cursorOtherNormSec !== undefined ? cursorOtherNormSec + 86_400 : undefined,
+            360,
+          );
+        }
+      }
+
+      // Uzupełnij etykiety „min zapasu” / „+X min po czasie” względem ORYGINALNEJ godziny docelowej z planera
+      const origDayDiff = Math.round((serviceDate.getTime() - usedDateObj.date.getTime()) / 86_400_000);
+      const origTargetRelSec = afterSeconds + origDayDiff * 86_400;
+
+      const annotatedCursorJourneys: PlannedJourney[] = cursorResult.journeys.map((j) => {
+        if (timeType !== "arrive") return j;
+        if (j.totalArrivalSeconds <= origTargetRelSec) {
+          return {
+            ...j,
+            arriveBeforeMinutes: Math.max(0, Math.round((origTargetRelSec - j.totalArrivalSeconds) / 60)),
+            arriveLateByMinutes: undefined,
+          };
+        }
+        return {
+          ...j,
+          arriveBeforeMinutes: undefined,
+          arriveLateByMinutes: Math.max(1, Math.round((j.totalArrivalSeconds - origTargetRelSec) / 60)),
+        };
+      });
+
+      return NextResponse.json({
+        source: zditm.agency,
+        date: dateKey,
+        time: formatGtfsTime(afterSeconds),
+        timeType,
+        direction,
+        mode: travelStyle,
+        showMore,
+        isToday,
+        nowSeconds: clock.secondsSinceMidnight,
+        realtimeAvailable: realtimeSnapshot !== null,
+        realtimeFetchedAt: realtimeSnapshot?.fetchedAt ?? null,
+        skippedCancelledCount: cursorResult.skippedCancelledCount,
+        walkingOption: cursorResult.walkingOption,
+        journeys: annotatedCursorJourneys,
+        isCursorBatch: true,
+        hasMore: annotatedCursorJourneys.length > 0,
+        origin: body.origin,
+        destination: body.destination,
+        message: null,
+      });
+    }
+
+    // --- BAZOWE WYSZUKIWANIE ---
+    const useRealtime = nowRelative !== null;
     const [realtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
-      isToday ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
-      isToday ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
+      useRealtime ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
+      useRealtime ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
       getServiceAlerts().catch(() => null),
       getLinesMeta(),
     ]);
 
-    let result = await planRaptorJourneys({
+    const vehiclesByTripId = indexVehiclesByTripId(vehiclesSnapshot);
+    const sharedArgs = {
       feedId: feed.id,
       serviceDate,
       dateKey,
       weekday,
-      afterSeconds,
       nowSeconds: clock.secondsSinceMidnight,
+      nowRelativeToServiceDate: nowRelative,
       isToday,
+      origin: body.origin,
+      destination: body.destination,
+      realtimeMap: realtimeSnapshot?.updates ?? null,
+      vehiclesByTripId,
+      allAlerts: alertsSnapshot?.alerts ?? [],
+      linesMeta,
+    };
+
+    let result = await planRaptorJourneys({
+      ...sharedArgs,
+      afterSeconds,
       timeType,
       direction,
       mode: travelStyle,
       showMore,
-      origin: body.origin,
-      destination: body.destination,
-      realtimeMap: realtimeSnapshot?.updates ?? null,
-      vehiclesByTripId: indexVehiclesByTripId(vehiclesSnapshot),
-      allAlerts: alertsSnapshot?.alerts ?? [],
-      linesMeta,
     });
 
-    // Inteligentny fallback: jeśli z głównego przystanku nic sensownego nie jedzie (brak tras albo czekanie > 25 min),
-    // automatycznie rozszerzamy szukanie na sąsiednie przystanki (do 650 m — np. podejście na tramwaj 2 gdy B nie kursuje!).
+    const isSamePlace = result.journeys.length === 0 && result.walkingOption !== null && result.walkingOption.meters < 120;
+    const desiredCount = showMore ? 6 : timeType === "arrive" ? 2 : 3;
+
+    // W godzinach nocnych (rzadkie kursy co 60 min) automatycznie rozszerz okno do 5 h,
+    // żeby od razu pokazać pełne 3 kolejne połączenia zamiast tylko 1–2!
+    if (
+      !isSamePlace &&
+      result.journeys.length < desiredCount &&
+      result.originStopsCount > 0 &&
+      result.destinationStopsCount > 0
+    ) {
+      const widened = await planRaptorJourneys({
+        ...sharedArgs,
+        afterSeconds,
+        timeType,
+        direction,
+        mode: travelStyle,
+        showMore,
+        windowMinutes: 300,
+      });
+      if (widened.journeys.length > result.journeys.length) {
+        result = widened;
+      }
+    }
+
+    // 1. Inteligentny fallback na sąsiednie przystanki (gdy z głównego przystanku nic sensownego nie jedzie)
     const earliestMainDep = result.journeys
       .filter((j) => j.earlierByMinutes === undefined)
       .reduce((min, j) => Math.min(min, j.totalDepartureSeconds), Number.MAX_SAFE_INTEGER);
     const primaryWaitTooLong =
-      result.journeys.length === 0 ||
-      (timeType === "depart" && direction === "later" && Number.isFinite(earliestMainDep) && earliestMainDep - afterSeconds > 25 * 60);
+      !isSamePlace &&
+      (result.journeys.length === 0 ||
+        (timeType === "depart" && direction === "later" && Number.isFinite(earliestMainDep) && earliestMainDep - afterSeconds > 25 * 60));
 
     if (!showMore && travelStyle !== "relaxed" && primaryWaitTooLong && result.originStopsCount > 0 && result.destinationStopsCount > 0) {
       const expanded = await planRaptorJourneys({
-        feedId: feed.id,
-        serviceDate,
-        dateKey,
-        weekday,
+        ...sharedArgs,
         afterSeconds,
-        nowSeconds: clock.secondsSinceMidnight,
-        isToday,
         timeType,
         direction,
         mode: travelStyle,
         showMore: false,
+        windowMinutes: 300,
         forceNearbyRadiusMeters: 650,
-        origin: body.origin,
-        destination: body.destination,
-        realtimeMap: realtimeSnapshot?.updates ?? null,
-        vehiclesByTripId: indexVehiclesByTripId(vehiclesSnapshot),
-        allAlerts: alertsSnapshot?.alerts ?? [],
-        linesMeta,
       });
       if (expanded.journeys.length > 0) {
         result = expanded;
+      }
+    }
+
+    // 2. FALLBACK „PRZYJAZD NA” PO CZASIE:
+    // Jeśli użytkownik ustawił „Przyjazd na HH:MM” i nie da się już zdążyć <= HH:MM,
+    // znajdujemy najbliższe możliwe połączenia po czasie (pierwsze = absolutnie najwcześniejsze dotarcie po czasie,
+    // potem kolejne po kolei!), z pełnym poszanowaniem bieżącego czasu (nigdy z przeszłości!) oraz trybu i showMore!
+    let arriveMissed = false;
+    let earliestPossibleArrivalTime: string | null = null;
+    let earliestLateByMinutes: number | null = null;
+    let canMakeItInRush = false;
+
+    if (
+      timeType === "arrive" &&
+      !isSamePlace &&
+      result.journeys.length === 0 &&
+      result.originStopsCount > 0 &&
+      result.destinationStopsCount > 0
+    ) {
+      // Sprawdź czy w trybie „Spieszy mi się” udałoby się jednak zdążyć na czas (z tym samym ograniczeniem czasu realnego!)
+      if (travelStyle !== "rush") {
+        const rushCheck = await planRaptorJourneys({
+          ...sharedArgs,
+          afterSeconds,
+          timeType: "arrive",
+          direction: "later",
+          mode: "rush",
+          showMore,
+          windowMinutes: 240,
+        });
+        if (rushCheck.journeys.length > 0) {
+          canMakeItInRush = true;
+        }
+      }
+
+      // Punkt startowy szukania najbliższego możliwego odjazdu:
+      // - jeśli cel jest dziś / tej nocy (w ciągu 3 h od teraz albo już minął): ZAWSZE od teraz (`nowRelative`)!
+      // - jeśli w dalszej przyszłości: od `afterSeconds - 45 min` (nie wcześniej niż `nowRelative`).
+      const fallbackStartSeconds =
+        nowRelative !== null
+          ? afterSeconds <= nowRelative + 3 * 3600
+            ? nowRelative
+            : Math.max(nowRelative, afterSeconds - 45 * 60)
+          : Math.max(0, afterSeconds - 45 * 60);
+
+      let lateSearch = await planRaptorJourneys({
+        ...sharedArgs,
+        afterSeconds: fallbackStartSeconds,
+        timeType: "depart",
+        direction: "later",
+        mode: travelStyle,
+        showMore,
+        windowMinutes: 300,
+      });
+
+      if (lateSearch.journeys.length === 0) {
+        lateSearch = await planRaptorJourneys({
+          ...sharedArgs,
+          afterSeconds: fallbackStartSeconds,
+          timeType: "depart",
+          direction: "later",
+          mode: travelStyle,
+          showMore,
+          windowMinutes: 480,
+          forceNearbyRadiusMeters: 650,
+        });
+      }
+
+      // Sortuj wyłącznie chronologicznie po godzinie przyjazdu (#1 = najszybsze możliwe dotarcie po czasie, potem kolejne po kolei!)
+      const upcomingLate = lateSearch.journeys
+        .filter((j) => j.earlierByMinutes === undefined)
+        .sort((a, b) => a.totalArrivalSeconds - b.totalArrivalSeconds || b.totalDepartureSeconds - a.totalDepartureSeconds);
+
+      if (upcomingLate.length > 0) {
+        arriveMissed = true;
+        const firstArrival = upcomingLate[0].totalArrivalSeconds;
+        const shortestDuration = upcomingLate.reduce((min, j) => Math.min(min, j.totalDurationMinutes), Number.MAX_SAFE_INTEGER);
+        const longestDuration = upcomingLate.reduce((max, j) => Math.max(max, j.totalDurationMinutes), 0);
+        const hasSpread = upcomingLate.length > 1 && shortestDuration < longestDuration;
+
+        earliestPossibleArrivalTime = formatGtfsTime(firstArrival);
+        earliestLateByMinutes = Math.max(1, Math.round((firstArrival - afterSeconds) / 60));
+
+        const annotated: PlannedJourney[] = upcomingLate.map((j, idx) => ({
+          ...j,
+          isBestArriveMatch: false,
+          isEarliestArrival: idx === 0,
+          isFastest: hasSpread && j.totalDurationMinutes === shortestDuration,
+          arriveBeforeMinutes: undefined,
+          arriveLateByMinutes: Math.max(1, Math.round((j.totalArrivalSeconds - afterSeconds) / 60)),
+        }));
+
+        result = {
+          ...lateSearch,
+          journeys: annotated,
+        };
       }
     }
 
@@ -142,21 +456,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const isSamePlace = result.journeys.length === 0 && result.walkingOption !== null && result.walkingOption.meters < 120;
-
     return NextResponse.json({
       source: zditm.agency,
       date: dateKey,
+      autoRolledToNextDay,
       time: formatGtfsTime(afterSeconds),
       timeType,
       direction,
       mode: travelStyle,
       showMore,
       isToday,
+      nowRelativeToServiceDate: nowRelative,
+      nowSeconds: clock.secondsSinceMidnight,
       realtimeAvailable: realtimeSnapshot !== null,
       realtimeFetchedAt: realtimeSnapshot?.fetchedAt ?? null,
       skippedCancelledCount: result.skippedCancelledCount,
       walkingOption: result.walkingOption,
+      arriveMissed,
+      earliestPossibleArrivalTime,
+      earliestLateByMinutes,
+      canMakeItInRush,
       origin: body.origin,
       destination: body.destination,
       journeys: result.journeys,
@@ -165,7 +484,7 @@ export async function POST(request: NextRequest) {
         : isSamePlace
           ? "Punkt początkowy i docelowy znajdują się w tym samym miejscu — nie potrzebujesz komunikacji miejskiej."
           : timeType === "arrive"
-            ? `Nie znaleźliśmy połączenia z dotarciem do ${formatGtfsTime(afterSeconds)}. Ustaw późniejszą godzinę przyjazdu albo włącz „Więcej opcji”.`
+            ? `Nie znaleźliśmy żadnego połączenia w pobliżu godziny ${formatGtfsTime(afterSeconds)}. Zmień godzinę albo dzień podróży.`
             : travelStyle === "relaxed"
               ? "Brak spokojnego połączenia z dużym zapasem w tym oknie. Przełącz na tryb optymalny albo zmień godzinę."
               : "Nie znaleźliśmy połączenia w tym czasie. Spróbuj zmienić godzinę albo włącz „Więcej opcji i dojść”.",

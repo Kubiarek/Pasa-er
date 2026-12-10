@@ -3,11 +3,13 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { formatTransitMode } from "@/lib/format";
+import { currentWarsawSeconds, formatCountdownSeconds, formatTransitMode } from "@/lib/format";
 import { LineMap } from "./line-map";
 
 type Departure = {
   scheduledTime: string;
+  effectiveSeconds: number;
+  isNextDay?: boolean;
   actualTime: string | null;
   delayMinutes: number | null;
   cancelled: boolean;
@@ -55,7 +57,7 @@ type LineResponse = {
 
 function departureStatus(departure: Departure) {
   if (departure.cancelled) return "kurs odwołany";
-  if (departure.delayMinutes === null) return "brak danych na żywo";
+  if (departure.delayMinutes === null) return "rozkładowo";
   if (departure.delayMinutes < 0) return `${Math.abs(departure.delayMinutes)} min przed czasem`;
   if (departure.delayMinutes === 0) return "na czas";
   return `+${departure.delayMinutes} min`;
@@ -66,6 +68,16 @@ export function LinePanel({ line }: { line: string }) {
   const [variantTripId, setVariantTripId] = useState("");
   const [stopId, setStopId] = useState("");
   const [error, setError] = useState(false);
+  const [nowSec, setNowSec] = useState<number | null>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setNowSec(currentWarsawSeconds()), 0);
+    const clockTick = window.setInterval(() => setNowSec(currentWarsawSeconds()), 15_000);
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(clockTick);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -166,6 +178,8 @@ export function LinePanel({ line }: { line: string }) {
         </label>
         <LineMap
           line={data.line}
+          mode={data.mode}
+          onDemand={Boolean(data.onDemand)}
           tripId={data.selectedVariant.tripId}
           shapeId={data.selectedVariant.shapeId}
           stops={data.stops}
@@ -180,17 +194,30 @@ export function LinePanel({ line }: { line: string }) {
             {data.stops.map((stop) => {
               const selected = data.selectedStop?.externalId === stop.externalId;
               return (
-                <button
-                  type="button"
-                  onClick={() => setStopId(stop.externalId)}
-                  className={`flex w-full items-center gap-3 px-2 py-3 text-left text-sm transition ${
+                <div
+                  key={`${stop.sequence}-${stop.externalId}`}
+                  className={`flex items-center gap-1 pr-1 transition ${
                     selected ? "rounded-xl bg-[#e9f4ee] text-[#205a47]" : "hover:bg-[#f4f7f5]"
                   }`}
-                  key={`${stop.sequence}-${stop.externalId}`}
                 >
-                  <span className="w-7 text-xs font-bold text-[#29725a]">{String(stop.sequence).padStart(2, "0")}</span>
-                  <span className="font-medium">{stop.name}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setStopId(stop.externalId)}
+                    className="flex min-w-0 flex-1 items-center gap-3 px-2 py-3 text-left text-sm"
+                  >
+                    <span className="w-7 shrink-0 text-xs font-bold text-[#29725a]">
+                      {String(stop.sequence).padStart(2, "0")}
+                    </span>
+                    <span className="truncate font-medium">{stop.name}</span>
+                  </button>
+                  <Link
+                    href={`/przystanek/${encodeURIComponent(stop.externalId)}`}
+                    title={`Przejdź do tablicy przystanku ${stop.name}`}
+                    className="shrink-0 rounded-lg px-2 py-1.5 text-xs font-semibold text-[#64756d] transition hover:bg-white hover:text-[#1f5c48]"
+                  >
+                    ↗
+                  </Link>
+                </div>
               );
             })}
           </div>
@@ -209,9 +236,20 @@ export function LinePanel({ line }: { line: string }) {
         ) : (
           <>
             <p className="text-sm font-medium text-[#9acbb5]">
-              Odjazdy linii {data.line} · {data.selectedVariant.headsign ?? "wybrany kierunek"}
+              Odjazdy linii {data.line} (kolejne 24 h) · {data.selectedVariant.headsign ?? "wybrany kierunek"}
             </p>
-            <h2 className="mt-2 text-2xl font-semibold tracking-tight">{data.selectedStop.name}</h2>
+            <Link
+              href={`/przystanek/${encodeURIComponent(data.selectedStop.externalId)}`}
+              title="Przejdź do pełnej tablicy tego przystanku"
+              className="group mt-2 inline-flex items-center gap-2 text-2xl font-semibold tracking-tight text-white transition hover:text-[#9acbb5]"
+            >
+              <span className="underline decoration-white/30 underline-offset-4 group-hover:decoration-[#9acbb5]">
+                {data.selectedStop.name}
+              </span>
+              <span aria-hidden="true" className="text-lg text-[#9acbb5]">
+                ↗
+              </span>
+            </Link>
             <p className="mt-2 text-xs text-[#b7c8c0]">
               {data.realtimeAvailable
                 ? `Dane na żywo ZDiTM${fetchedTime ? ` (pobrano ${fetchedTime})` : ""} · odświeżane co 30 s.`
@@ -219,35 +257,61 @@ export function LinePanel({ line }: { line: string }) {
             </p>
             <div className="mt-6 divide-y divide-white/15">
               {data.departures.length === 0 ? (
-                <p className="py-5 text-sm text-[#b7c8c0]">Brak kolejnych kursów tej linii w tym kierunku na dziś.</p>
+                <p className="py-5 text-sm text-[#b7c8c0]">Brak kursów tej linii w tym kierunku w najbliższych 24 godzinach.</p>
               ) : (
-                data.departures.map((departure) => (
-                  <article className="flex items-center justify-between gap-4 py-4" key={departure.tripId}>
-                    <div>
-                      <time
-                        className={
-                          departure.cancelled
-                            ? "text-lg font-semibold text-[#f0aa92] line-through"
-                            : "text-lg font-semibold tabular-nums"
-                        }
-                      >
-                        {departure.actualTime ?? departure.scheduledTime}
-                      </time>
-                      {departure.actualTime && departure.actualTime !== departure.scheduledTime && (
-                        <p className="mt-1 text-xs text-[#b7c8c0]">plan {departure.scheduledTime}</p>
-                      )}
-                    </div>
-                    <span
-                      className={`rounded-full px-3 py-1 text-xs font-bold ${
-                        departure.cancelled || (departure.delayMinutes !== null && departure.delayMinutes > 0)
-                          ? "bg-[#8e3c2a] text-[#ffe4dc]"
-                          : "bg-white/10 text-[#d8ebe1]"
-                      }`}
+                data.departures.map((departure, idx) => {
+                  const countdown = !departure.cancelled
+                    ? formatCountdownSeconds(departure.effectiveSeconds, nowSec, true)
+                    : null;
+                  return (
+                    <article
+                      className="flex items-center justify-between gap-4 py-4"
+                      key={`${departure.tripId}-${departure.scheduledTime}-${idx}`}
                     >
-                      {departureStatus(departure)}
-                    </span>
-                  </article>
-                ))
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <time
+                            className={
+                              departure.cancelled
+                                ? "text-lg font-semibold text-[#f0aa92] line-through"
+                                : "text-lg font-semibold tabular-nums"
+                            }
+                          >
+                            {departure.actualTime ?? departure.scheduledTime}
+                          </time>
+                          {countdown && (
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
+                                countdown === "teraz"
+                                  ? "bg-[#29725a] text-white"
+                                  : "bg-[#244c3d] text-[#a7e0c6]"
+                              }`}
+                            >
+                              {countdown}
+                            </span>
+                          )}
+                          {departure.isNextDay && (
+                            <span className="rounded-md bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#c5d7cf]">
+                              jutro
+                            </span>
+                          )}
+                        </div>
+                        {departure.actualTime && departure.actualTime !== departure.scheduledTime && (
+                          <p className="mt-1 text-xs text-[#b7c8c0]">plan {departure.scheduledTime}</p>
+                        )}
+                      </div>
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-bold ${
+                          departure.cancelled || (departure.delayMinutes !== null && departure.delayMinutes > 0)
+                            ? "bg-[#8e3c2a] text-[#ffe4dc]"
+                            : "bg-white/10 text-[#d8ebe1]"
+                        }`}
+                      >
+                        {departureStatus(departure)}
+                      </span>
+                    </article>
+                  );
+                })
               )}
             </div>
             <Link

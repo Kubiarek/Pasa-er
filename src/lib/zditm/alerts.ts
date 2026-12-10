@@ -25,10 +25,23 @@ export type AlertsSnapshot = {
 };
 
 const CACHE_TTL_MS = 60_000;
+const STALE_TTL_MS = 30 * 60_000;
+const FAIL_BACKOFF_MS = 45_000;
+const FETCH_TIMEOUT_MS = 2_800;
 const Effect = GtfsRealtimeBindings.transit_realtime.Alert.Effect;
 
-let cachedSnapshot: { data: AlertsSnapshot; savedAt: number } | null = null;
-let inFlight: Promise<AlertsSnapshot> | null = null;
+type AlertsCacheState = {
+  cached: { data: AlertsSnapshot; savedAt: number } | null;
+  failedAt: number;
+  inFlight: Promise<AlertsSnapshot> | null;
+};
+
+const globalForAlerts = globalThis as unknown as { __pasazerAlertsCache?: AlertsCacheState };
+const state: AlertsCacheState = (globalForAlerts.__pasazerAlertsCache ??= {
+  cached: null,
+  failedAt: 0,
+  inFlight: null,
+});
 
 const NAMED_ENTITIES: Record<string, string> = {
   quot: '"',
@@ -104,7 +117,7 @@ async function fetchAlerts(): Promise<AlertsSnapshot> {
   const response = await fetch(zditm.feeds.alerts, {
     cache: "no-store",
     headers: { "User-Agent": "Pasazer/0.1 (Szczecin transit assistant)" },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(`Nie udało się pobrać komunikatów GTFS-Realtime ZDiTM (HTTP ${response.status}).`);
@@ -180,22 +193,44 @@ async function fetchAlerts(): Promise<AlertsSnapshot> {
  * (cache 60 s + deduplikacja równoległych żądań).
  */
 export async function getServiceAlerts(): Promise<AlertsSnapshot> {
-  if (cachedSnapshot && Date.now() - cachedSnapshot.savedAt < CACHE_TTL_MS) {
-    return cachedSnapshot.data;
+  const now = Date.now();
+  if (state.cached && now - state.cached.savedAt < CACHE_TTL_MS) {
+    return state.cached.data;
   }
 
-  if (!inFlight) {
-    inFlight = fetchAlerts()
-      .then((data) => {
-        cachedSnapshot = { data, savedAt: Date.now() };
-        return data;
-      })
-      .finally(() => {
-        inFlight = null;
-      });
+  // Jeśli ZDiTM przed chwilą zwrócił błąd/timeout, nie blokuj kolejnych kliknięć przez 45 s
+  if (state.failedAt && now - state.failedAt < FAIL_BACKOFF_MS) {
+    if (state.cached) return state.cached.data;
+    return { source: zditm.agency, fetchedAt: new Date(state.failedAt).toISOString(), alerts: [] };
   }
 
-  return inFlight;
+  const refresh = () => {
+    if (!state.inFlight) {
+      state.inFlight = fetchAlerts()
+        .then((data) => {
+          state.cached = { data, savedAt: Date.now() };
+          state.failedAt = 0;
+          return data;
+        })
+        .catch((err: unknown) => {
+          state.failedAt = Date.now();
+          if (state.cached) return state.cached.data;
+          throw err;
+        })
+        .finally(() => {
+          state.inFlight = null;
+        });
+    }
+    return state.inFlight;
+  };
+
+  // Stale-while-revalidate: oddaj ostatni znany wynik w 0 ms, odśwież w tle
+  if (state.cached && now - state.cached.savedAt < STALE_TTL_MS) {
+    void refresh().catch(() => undefined);
+    return state.cached.data;
+  }
+
+  return refresh();
 }
 
 /**

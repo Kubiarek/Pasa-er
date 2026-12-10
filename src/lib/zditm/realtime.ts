@@ -23,16 +23,29 @@ export type RealtimeTripSnapshot = {
   fetchedAt: string;
 };
 
-const CACHE_TTL_MS = 8_000;
+const CACHE_TTL_MS = 10_000;
+const STALE_TTL_MS = 3 * 60_000;
+const FAIL_BACKOFF_MS = 30_000;
+const FETCH_TIMEOUT_MS = 2_800;
 
-let cachedSnapshot: { data: RealtimeTripSnapshot; savedAt: number } | null = null;
-let inFlight: Promise<RealtimeTripSnapshot> | null = null;
+type RealtimeCacheState = {
+  cached: { data: RealtimeTripSnapshot; savedAt: number } | null;
+  failedAt: number;
+  inFlight: Promise<RealtimeTripSnapshot> | null;
+};
+
+const globalForRealtime = globalThis as unknown as { __pasazerRealtimeCache?: RealtimeCacheState };
+const state: RealtimeCacheState = (globalForRealtime.__pasazerRealtimeCache ??= {
+  cached: null,
+  failedAt: 0,
+  inFlight: null,
+});
 
 async function fetchRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
   const response = await fetch(zditm.feeds.tripUpdates, {
     cache: "no-store",
     headers: { "User-Agent": "Pasazer/0.1 (Szczecin transit assistant)" },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`Nie udało się pobrać aktualizacji GTFS-Realtime ZDiTM (HTTP ${response.status}).`);
 
@@ -82,22 +95,41 @@ async function fetchRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
  * oraz deduplikacją równoległych żądań.
  */
 export async function getRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
-  if (cachedSnapshot && Date.now() - cachedSnapshot.savedAt < CACHE_TTL_MS) {
-    return cachedSnapshot.data;
+  const now = Date.now();
+  if (state.cached && now - state.cached.savedAt < CACHE_TTL_MS) {
+    return state.cached.data;
   }
 
-  if (!inFlight) {
-    inFlight = fetchRealtimeTripUpdates()
-      .then((data) => {
-        cachedSnapshot = { data, savedAt: Date.now() };
-        return data;
-      })
-      .finally(() => {
-        inFlight = null;
-      });
+  if (state.failedAt && now - state.failedAt < FAIL_BACKOFF_MS) {
+    if (state.cached && now - state.cached.savedAt < STALE_TTL_MS) return state.cached.data;
+    throw new Error("GTFS-Realtime chwilowo niedostępny (backoff).");
   }
 
-  return inFlight;
+  const refresh = () => {
+    if (!state.inFlight) {
+      state.inFlight = fetchRealtimeTripUpdates()
+        .then((data) => {
+          state.cached = { data, savedAt: Date.now() };
+          state.failedAt = 0;
+          return data;
+        })
+        .catch((err: unknown) => {
+          state.failedAt = Date.now();
+          throw err;
+        })
+        .finally(() => {
+          state.inFlight = null;
+        });
+    }
+    return state.inFlight;
+  };
+
+  if (state.cached && now - state.cached.savedAt < STALE_TTL_MS) {
+    void refresh().catch(() => undefined);
+    return state.cached.data;
+  }
+
+  return refresh();
 }
 
 /**

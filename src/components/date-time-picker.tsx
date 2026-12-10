@@ -60,18 +60,32 @@ function addMinutesToClock(dateKey: string, timeStr: string, deltaMinutes: numbe
   return { date: nextDate, time: `${hh}:${mm}` };
 }
 
-function nowWarsawClock(offsetMinutes = 0, roundUpTo5 = false): string {
+function nowWarsawDateTime(offsetMinutes = 0, roundUpTo5 = false): { date: string; time: string } {
   let targetMs = Date.now() + offsetMinutes * 60_000;
   if (roundUpTo5) {
     const fiveMin = 5 * 60_000;
     targetMs = Math.ceil(targetMs / fiveMin) * fiveMin;
   }
-  return new Intl.DateTimeFormat("en-GB", {
+  const target = new Date(targetMs);
+  const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Europe/Warsaw",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).format(new Date(targetMs));
+  }).formatToParts(target);
+  const pick = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "00";
+  const hh = String(Number(pick("hour")) % 24).padStart(2, "0");
+  return {
+    date: `${pick("year")}-${pick("month")}-${pick("day")}`,
+    time: `${hh}:${pick("minute")}`,
+  };
+}
+
+function nowWarsawClock(offsetMinutes = 0, roundUpTo5 = false): string {
+  return nowWarsawDateTime(offsetMinutes, roundUpTo5).time;
 }
 
 function parseTimeParts(timeStr: string): { hour: number; minute: number } {
@@ -161,41 +175,115 @@ export function DateTimePicker({
   const { hour: selectedHour, minute: selectedMinute } = parseTimeParts(time || "08:00");
   const calendarCells = buildCalendarCells(viewYear, viewMonth);
 
+  // Bieżący czas w Warszawie (wyliczany wyłącznie po hydracji, gdy `todayKey` jest już ustawione)
+  const isSelectedToday = Boolean(todayKey && date === todayKey);
+  const currentNow = todayKey ? nowWarsawDateTime(0) : null;
+  const currentNowParts = currentNow ? parseTimeParts(currentNow.time) : null;
+  const minTodayTotalMin =
+    isSelectedToday && currentNow && currentNow.date === todayKey && currentNowParts
+      ? currentNowParts.hour * 60 + currentNowParts.minute
+      : null;
+
+  const isHourDisabledToday = (h: number): boolean => {
+    if (minTodayTotalMin === null) return false;
+    return h * 60 + 59 < minTodayTotalMin;
+  };
+
+  const isMinuteDisabledToday = (h: number, m: number): boolean => {
+    if (minTodayTotalMin === null) return false;
+    return h * 60 + m < minTodayTotalMin;
+  };
+
+  const canStepBackward = (deltaMinutes: number): boolean => {
+    if (minTodayTotalMin === null) return true;
+    const baseTime = time || currentNow?.time || "00:00";
+    const shifted = addMinutesToClock(date || todayKey, baseTime, deltaMinutes);
+    if (shifted.date < todayKey) return false;
+    if (shifted.date === todayKey && currentNow && shifted.time < currentNow.time) return false;
+    return true;
+  };
+
   const stepTime = (deltaMinutes: number) => {
     const baseTime = time || nowWarsawClock();
     const baseDate = date || todayKey;
     const shifted = addMinutesToClock(baseDate, baseTime, deltaMinutes);
+    // Nie pozwalaj cofać zegara w przeszłość poniżej bieżącej minuty na „Dziś”
+    if (deltaMinutes < 0 && todayKey && currentNow) {
+      if (shifted.date < todayKey || (shifted.date === todayKey && shifted.time < currentNow.time)) {
+        onChange({ date: currentNow.date, time: currentNow.time, timeType, isLiveNow: timeType === "depart" });
+        return;
+      }
+    }
     onChange({ date: shifted.date, time: shifted.time, timeType, isLiveNow: false });
   };
 
   const switchTimeType = (nextType: TimeType) => {
     if (nextType === timeType) return;
     if (nextType === "arrive") {
-      // Jeśli wcześniej było „Teraz”, sensownie proponujemy przyjazd za +30 min (zaokrąglone do 5 min).
-      const nextTime = isLiveNow ? nowWarsawClock(30, true) : time || "11:30";
-      onChange({ date: date || todayKey, time: nextTime, timeType: "arrive", isLiveNow: false });
+      // Jeśli wcześniej było „Teraz”, proponujemy przyjazd za +30 min (z poprawną zmianą daty po 23:30!).
+      if (isLiveNow) {
+        const next = nowWarsawDateTime(30, true);
+        onChange({ date: next.date, time: next.time, timeType: "arrive", isLiveNow: false });
+      } else {
+        onChange({ date: date || todayKey, time: time || "11:30", timeType: "arrive", isLiveNow: false });
+      }
     } else {
-      onChange({ date: date || todayKey, time: time || nowWarsawClock(0), timeType: "depart", isLiveNow: false });
+      const current = nowWarsawDateTime(0);
+      onChange({ date: date || current.date, time: time || current.time, timeType: "depart", isLiveNow: false });
     }
+  };
+
+  // Jeśli użytkownik ma wybrane „Dziś” i klika stały skrót (np. 08:00 o 23:27),
+  // a ta godzina już dziś minęła, automatycznie przełączamy na „Jutro”.
+  const resolveFixedPresetDate = (presetTime: string): string => {
+    const activeDate = date || todayKey;
+    if (activeDate === todayKey && tomorrowKey && presetTime < nowWarsawClock(0)) {
+      return tomorrowKey;
+    }
+    return activeDate;
   };
 
   const quickPresets =
     timeType === "arrive"
       ? [
-          { label: "Za 30 min", action: () => onChange({ date: todayKey, time: nowWarsawClock(30, true), timeType: "arrive", isLiveNow: false }) },
-          { label: "Za 1 godz.", action: () => onChange({ date: todayKey, time: nowWarsawClock(60, true), timeType: "arrive", isLiveNow: false }) },
-          { label: "08:00", action: () => onChange({ date: date || todayKey, time: "08:00", timeType: "arrive", isLiveNow: false }) },
-          { label: "09:00", action: () => onChange({ date: date || todayKey, time: "09:00", timeType: "arrive", isLiveNow: false }) },
-          { label: "11:30", action: () => onChange({ date: date || todayKey, time: "11:30", timeType: "arrive", isLiveNow: false }) },
-          { label: "16:00", action: () => onChange({ date: date || todayKey, time: "16:00", timeType: "arrive", isLiveNow: false }) },
+          {
+            label: "Za 30 min",
+            action: () => {
+              const next = nowWarsawDateTime(30, true);
+              onChange({ date: next.date, time: next.time, timeType: "arrive", isLiveNow: false });
+            },
+          },
+          {
+            label: "Za 1 godz.",
+            action: () => {
+              const next = nowWarsawDateTime(60, true);
+              onChange({ date: next.date, time: next.time, timeType: "arrive", isLiveNow: false });
+            },
+          },
+          { label: "08:00", action: () => onChange({ date: resolveFixedPresetDate("08:00"), time: "08:00", timeType: "arrive", isLiveNow: false }) },
+          { label: "09:00", action: () => onChange({ date: resolveFixedPresetDate("09:00"), time: "09:00", timeType: "arrive", isLiveNow: false }) },
+          { label: "11:30", action: () => onChange({ date: resolveFixedPresetDate("11:30"), time: "11:30", timeType: "arrive", isLiveNow: false }) },
+          { label: "16:00", action: () => onChange({ date: resolveFixedPresetDate("16:00"), time: "16:00", timeType: "arrive", isLiveNow: false }) },
         ]
       : [
-          { label: "+15 min", action: () => onChange({ date: todayKey, time: nowWarsawClock(15), timeType: "depart", isLiveNow: false }) },
-          { label: "+30 min", action: () => onChange({ date: todayKey, time: nowWarsawClock(30), timeType: "depart", isLiveNow: false }) },
-          { label: "Rano 07:30", action: () => onChange({ date: date || todayKey, time: "07:30", timeType: "depart", isLiveNow: false }) },
-          { label: "08:00", action: () => onChange({ date: date || todayKey, time: "08:00", timeType: "depart", isLiveNow: false }) },
-          { label: "12:00", action: () => onChange({ date: date || todayKey, time: "12:00", timeType: "depart", isLiveNow: false }) },
-          { label: "16:00", action: () => onChange({ date: date || todayKey, time: "16:00", timeType: "depart", isLiveNow: false }) },
+          {
+            label: "+15 min",
+            action: () => {
+              const next = nowWarsawDateTime(15);
+              onChange({ date: next.date, time: next.time, timeType: "depart", isLiveNow: false });
+            },
+          },
+          {
+            label: "+30 min",
+            action: () => {
+              const next = nowWarsawDateTime(30);
+              onChange({ date: next.date, time: next.time, timeType: "depart", isLiveNow: false });
+            },
+          },
+          { label: "Rano 07:30", action: () => onChange({ date: resolveFixedPresetDate("07:30"), time: "07:30", timeType: "depart", isLiveNow: false }) },
+          { label: "08:00", action: () => onChange({ date: resolveFixedPresetDate("08:00"), time: "08:00", timeType: "depart", isLiveNow: false }) },
+          { label: "12:00", action: () => onChange({ date: resolveFixedPresetDate("12:00"), time: "12:00", timeType: "depart", isLiveNow: false }) },
+          { label: "16:00", action: () => onChange({ date: resolveFixedPresetDate("16:00"), time: "16:00", timeType: "depart", isLiveNow: false }) },
         ];
 
   return (
@@ -208,7 +296,19 @@ export function DateTimePicker({
               type="button"
               onClick={() => {
                 setCalendarOpen(false);
-                onChange({ date: todayKey, time: time || nowWarsawClock(), timeType, isLiveNow: false });
+                const now = nowWarsawDateTime(0);
+                // Jeśli wcześniej wybrana godzina (np. z Jutra 08:00) już dziś minęła, nie ustawiaj przeszłości!
+                const currentTimeVal = time || now.time;
+                if (currentTimeVal < now.time) {
+                  if (timeType === "arrive") {
+                    const nextArrive = nowWarsawDateTime(30, true);
+                    onChange({ date: nextArrive.date, time: nextArrive.time, timeType: "arrive", isLiveNow: false });
+                  } else {
+                    onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
+                  }
+                } else {
+                  onChange({ date: todayKey, time: currentTimeVal, timeType, isLiveNow: false });
+                }
               }}
               className={`rounded-lg px-3 py-1.5 transition ${
                 Boolean(todayKey) && date === todayKey
@@ -316,12 +416,23 @@ export function DateTimePicker({
                       type="button"
                       disabled={isPast}
                       onClick={() => {
-                        onChange({
-                          date: cellDate,
-                          time: cellDate !== todayKey && isLiveNow ? "08:00" : time || "08:00",
-                          timeType,
-                          isLiveNow: false,
-                        });
+                        const now = nowWarsawDateTime(0);
+                        const chosenTime = cellDate !== todayKey && isLiveNow ? "08:00" : time || "08:00";
+                        if (cellDate === now.date && chosenTime < now.time) {
+                          if (timeType === "arrive") {
+                            const nextArrive = nowWarsawDateTime(30, true);
+                            onChange({ date: nextArrive.date, time: nextArrive.time, timeType: "arrive", isLiveNow: false });
+                          } else {
+                            onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
+                          }
+                        } else {
+                          onChange({
+                            date: cellDate,
+                            time: chosenTime,
+                            timeType,
+                            isLiveNow: false,
+                          });
+                        }
                         setCalendarOpen(false);
                       }}
                       className={`flex h-8 w-full items-center justify-center rounded-xl font-semibold transition ${
@@ -371,7 +482,8 @@ export function DateTimePicker({
               type="button"
               onClick={() => {
                 setTimeOpen(false);
-                onChange({ date: todayKey, time: nowWarsawClock(0), timeType: "depart", isLiveNow: true });
+                const now = nowWarsawDateTime(0);
+                onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
                 isLiveNow
@@ -387,9 +499,10 @@ export function DateTimePicker({
           <div className="inline-flex items-center overflow-hidden rounded-xl border border-[#cfd9d3] bg-white shadow-2xs">
             <button
               type="button"
+              disabled={!canStepBackward(-5)}
               onClick={() => stepTime(-5)}
-              title="5 minut wcześniej"
-              className="px-2.5 py-1.5 text-xs font-bold text-[#52615b] transition hover:bg-[#edf5f0] hover:text-[#14211d]"
+              title={canStepBackward(-5) ? "5 minut wcześniej" : "Nie można cofnąć w przeszłość (użyj „Pokaż wcześniejsze” nad wynikami)"}
+              className="px-2.5 py-1.5 text-xs font-bold text-[#52615b] transition hover:bg-[#edf5f0] hover:text-[#14211d] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
             >
               −5m
             </button>
@@ -425,8 +538,9 @@ export function DateTimePicker({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
+                    disabled={!canStepBackward(-1)}
                     onClick={() => stepTime(-1)}
-                    className="rounded-lg bg-[#f1f5f3] px-2 py-0.5 text-[11px] font-bold text-[#3f5049] hover:bg-[#e1ede7]"
+                    className="rounded-lg bg-[#f1f5f3] px-2 py-0.5 text-[11px] font-bold text-[#3f5049] hover:bg-[#e1ede7] disabled:cursor-not-allowed disabled:opacity-35"
                   >
                     −1m
                   </button>
@@ -443,55 +557,92 @@ export function DateTimePicker({
                 </div>
               </div>
 
-              <p className="mb-1.5 text-[11px] font-semibold text-[#6e7d76]">Godzina</p>
-              <div className="grid grid-cols-6 gap-1">
-                {HOURS.map((h) => (
+              {isSelectedToday && tomorrowKey && minTodayTotalMin !== null && minTodayTotalMin >= 60 && (
+                <div className="mb-2.5 flex items-center justify-between gap-2 rounded-xl bg-[#f3f7f5] px-2.5 py-1.5 text-[11px] text-[#4c5e56]">
+                  <span>Minione godziny na dziś są zablokowane.</span>
                   <button
-                    key={h}
                     type="button"
                     onClick={() =>
                       onChange({
-                        date: date || todayKey,
-                        time: formatTimeParts(h, selectedMinute),
+                        date: tomorrowKey,
+                        time: "08:00",
                         timeType,
                         isLiveNow: false,
                       })
                     }
-                    className={`rounded-lg py-1.5 text-xs font-bold tabular-nums transition ${
-                      h === selectedHour
-                        ? "bg-[#29725a] text-white shadow-2xs"
-                        : "bg-[#f5f8f6] text-[#14211d] hover:bg-[#e4f2eb]"
-                    }`}
+                    className="shrink-0 font-bold text-[#1f604a] hover:underline"
                   >
-                    {String(h).padStart(2, "0")}
+                    Jutro →
                   </button>
-                ))}
+                </div>
+              )}
+
+              <p className="mb-1.5 text-[11px] font-semibold text-[#6e7d76]">Godzina</p>
+              <div className="grid grid-cols-6 gap-1">
+                {HOURS.map((h) => {
+                  const disabledHour = isHourDisabledToday(h);
+                  return (
+                    <button
+                      key={h}
+                      type="button"
+                      disabled={disabledHour}
+                      onClick={() => {
+                        let nextMin = selectedMinute;
+                        if (minTodayTotalMin !== null && h * 60 + nextMin < minTodayTotalMin) {
+                          nextMin = Math.min(59, Math.ceil((minTodayTotalMin - h * 60) / 5) * 5);
+                          if (h * 60 + nextMin < minTodayTotalMin) nextMin = minTodayTotalMin - h * 60;
+                        }
+                        onChange({
+                          date: date || todayKey,
+                          time: formatTimeParts(h, nextMin),
+                          timeType,
+                          isLiveNow: false,
+                        });
+                      }}
+                      className={`rounded-lg py-1.5 text-xs font-bold tabular-nums transition ${
+                        h === selectedHour && !disabledHour
+                          ? "bg-[#29725a] text-white shadow-2xs"
+                          : disabledHour
+                            ? "cursor-not-allowed bg-[#f5f7f6] text-[#c3ccc7]"
+                            : "bg-[#f5f8f6] text-[#14211d] hover:bg-[#e4f2eb]"
+                      }`}
+                    >
+                      {String(h).padStart(2, "0")}
+                    </button>
+                  );
+                })}
               </div>
 
               <p className="mb-1.5 mt-3 text-[11px] font-semibold text-[#6e7d76]">Minuty</p>
               <div className="grid grid-cols-6 gap-1">
-                {MINUTE_STEPS.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => {
-                      onChange({
-                        date: date || todayKey,
-                        time: formatTimeParts(selectedHour, m),
-                        timeType,
-                        isLiveNow: false,
-                      });
-                      setTimeOpen(false);
-                    }}
-                    className={`rounded-lg py-1.5 text-xs font-bold tabular-nums transition ${
-                      m === selectedMinute
-                        ? "bg-[#14211d] text-white shadow-2xs"
-                        : "bg-[#f5f8f6] text-[#14211d] hover:bg-[#e4f2eb]"
-                    }`}
-                  >
-                    :{String(m).padStart(2, "0")}
-                  </button>
-                ))}
+                {MINUTE_STEPS.map((m) => {
+                  const disabledMin = isMinuteDisabledToday(selectedHour, m);
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      disabled={disabledMin}
+                      onClick={() => {
+                        onChange({
+                          date: date || todayKey,
+                          time: formatTimeParts(selectedHour, m),
+                          timeType,
+                          isLiveNow: false,
+                        });
+                        setTimeOpen(false);
+                      }}
+                      className={`rounded-lg py-1.5 text-xs font-bold tabular-nums transition ${
+                        m === selectedMinute && !disabledMin
+                          ? "bg-[#14211d] text-white shadow-2xs"
+                          : disabledMin
+                            ? "cursor-not-allowed bg-[#f5f7f6] text-[#c3ccc7]"
+                            : "bg-[#f5f8f6] text-[#14211d] hover:bg-[#e4f2eb]"
+                      }`}
+                    >
+                      :{String(m).padStart(2, "0")}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}

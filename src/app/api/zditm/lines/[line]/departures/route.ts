@@ -35,21 +35,23 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
 
     const includePreviousDayOvernight = clock.secondsSinceMidnight < NIGHT_OVERFLOW_CUTOFF_SECONDS;
     const previousDay = includePreviousDayOvernight ? shiftDateKey(clock.dateKey, -1) : null;
+    const nextDay = shiftDateKey(clock.dateKey, 1);
 
-    const [route, activeServiceIds, prevActiveServiceIds, alertsSnapshot, linesMeta] = await Promise.all([
+    const [route, activeServiceIds, prevActiveServiceIds, nextActiveServiceIds, alertsSnapshot, linesMeta] = await Promise.all([
       db.route.findFirst({
         where: { feedId: feed.id, shortName: { equals: line, mode: "insensitive" } },
         select: { externalId: true, shortName: true, mode: true, color: true },
       }),
       getActiveServiceIds(feed.id, clock.date, clock.weekday),
       previousDay ? getActiveServiceIds(feed.id, previousDay.date, previousDay.weekday) : Promise.resolve(new Set<string>()),
+      getActiveServiceIds(feed.id, nextDay.date, nextDay.weekday),
       getServiceAlerts().catch(() => null),
       getLinesMeta(),
     ]);
     if (!route) return NextResponse.json({ error: "Nie znaleziono linii." }, { status: 404 });
 
     const canonicalLine = route.shortName;
-    const variantServiceIds = new Set([...activeServiceIds, ...prevActiveServiceIds]);
+    const variantServiceIds = new Set([...activeServiceIds, ...prevActiveServiceIds, ...nextActiveServiceIds]);
     const activeTrips = variantServiceIds.size
       ? await db.trip.findMany({
           where: { feedId: feed.id, route: { feedId: feed.id, shortName: canonicalLine }, serviceId: { in: [...variantServiceIds] } },
@@ -82,7 +84,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     const todayMinSeconds = Math.max(0, clock.secondsSinceMidnight - LATE_LOOKBACK_SECONDS);
     const prevMinSeconds = 86_400 + clock.secondsSinceMidnight - LATE_LOOKBACK_SECONDS;
 
-    const [todayDepartures, prevOvernightDepartures, realtimeSnapshot] = selectedDbStopId
+    const [todayDepartures, prevOvernightDepartures, nextEarlyDepartures, realtimeSnapshot] = selectedDbStopId
       ? await Promise.all([
           activeServiceIds.size
             ? db.stopTime.findMany({
@@ -122,30 +124,59 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
                 take: 20,
               })
             : Promise.resolve([]),
+          nextActiveServiceIds.size
+            ? db.stopTime.findMany({
+                where: {
+                  stopId: selectedDbStopId,
+                  pickupAllowed: true,
+                  departureSeconds: { lte: clock.secondsSinceMidnight + 3600 },
+                  trip: {
+                    feedId: feed.id,
+                    route: { feedId: feed.id, shortName: canonicalLine },
+                    serviceId: { in: [...nextActiveServiceIds] },
+                    headsign: selectedVariant.headsign,
+                    directionId: selectedVariant.directionId,
+                  },
+                },
+                select: { sequence: true, departureSeconds: true, trip: { select: { externalId: true } } },
+                orderBy: { departureSeconds: "asc" },
+                take: 25,
+              })
+            : Promise.resolve([]),
           getRealtimeTripUpdates().catch(() => null),
         ])
-      : [[], [], null];
+      : [[], [], [], null];
 
     const combinedDepartures = [
-      ...prevOvernightDepartures.map((row) => ({ ...row, dayOffsetSeconds: -86_400 })),
-      ...todayDepartures.map((row) => ({ ...row, dayOffsetSeconds: 0 })),
+      ...prevOvernightDepartures.map((row) => ({ ...row, dayOffsetSeconds: -86_400, allowRealtime: true })),
+      ...todayDepartures.map((row) => ({ ...row, dayOffsetSeconds: 0, allowRealtime: true })),
+      ...nextEarlyDepartures.map((row) => ({ ...row, dayOffsetSeconds: 86_400, allowRealtime: clock.secondsSinceMidnight >= 22 * 3600 })),
     ];
 
+    const seenKeys = new Set<string>();
     const departures = combinedDepartures
       .flatMap((departure) => {
         if (departure.departureSeconds === null) return [];
         const normalizedScheduled = departure.departureSeconds + departure.dayOffsetSeconds;
-        const tripUpdate = realtimeSnapshot?.updates.get(departure.trip.externalId);
+        const tripUpdate = departure.allowRealtime ? realtimeSnapshot?.updates.get(departure.trip.externalId) : undefined;
         const { delaySeconds, cancelled } = resolveStopRealtime(tripUpdate, departure.sequence);
         const actualSeconds = delaySeconds === null ? null : normalizedScheduled + delaySeconds;
         const effectiveSeconds = actualSeconds ?? normalizedScheduled;
 
-        if (effectiveSeconds < clock.secondsSinceMidnight) return [];
+        if (effectiveSeconds < clock.secondsSinceMidnight || effectiveSeconds > clock.secondsSinceMidnight + 86_400) {
+          return [];
+        }
+
+        const dedupKey = `${departure.trip.externalId}:${normalizedScheduled}`;
+        if (seenKeys.has(dedupKey)) return [];
+        seenKeys.add(dedupKey);
 
         return [{
           sortSeconds: effectiveSeconds,
           item: {
             scheduledTime: formatGtfsTime(normalizedScheduled),
+            effectiveSeconds,
+            isNextDay: effectiveSeconds >= 86_400,
             actualTime: actualSeconds === null ? null : formatGtfsTime(actualSeconds),
             delayMinutes: delaySeconds === null ? null : Math.round(delaySeconds / 60),
             cancelled,

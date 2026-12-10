@@ -1,5 +1,5 @@
-const CACHE_NAME = "pasazer-shell-v2";
-const SHELL_URLS = ["/", "/na-zywo", "/icons/icon-192.png", "/icons/icon-512.png"];
+const CACHE_NAME = "pasazer-shell-v3";
+const SHELL_URLS = ["/icons/icon-192.png", "/icons/icon-512.png"];
 
 const OFFLINE_HTML = `<!DOCTYPE html>
 <html lang="pl">
@@ -77,8 +77,8 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Statyczne zasoby (_next/static, ikony): StaleWhileRevalidate.
-  if (url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/icons/")) {
+  // Statyczne ikony PWA: StaleWhileRevalidate (nie przechwytujemy `/_next/static/`, bo Next.js sam cache'uje je hashami).
+  if (url.pathname.startsWith("/icons/")) {
     event.respondWith(
       caches.match(request).then((cached) => {
         const networkFetch = fetch(request)

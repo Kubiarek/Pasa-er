@@ -33,6 +33,8 @@ export type NearbyStop = {
 export type LegStop = {
   name: string;
   externalId: string;
+  lat: number;
+  lon: number;
   time: string;
   scheduledTime: string;
 };
@@ -67,6 +69,10 @@ export type PlannedLeg = {
 };
 
 export type PlannedJourney = {
+  journeyKey: string;
+  serviceDate: string;
+  departureDate: string;
+  arrivalDate: string;
   legs: PlannedLeg[];
   totalDurationMinutes: number;
   totalDepartureSeconds: number;
@@ -78,8 +84,17 @@ export type PlannedJourney = {
   hasTightTransfer: boolean;
   earlierByMinutes?: number;
   arriveBeforeMinutes?: number;
+  arriveLateByMinutes?: number;
   bunchingNote?: string;
   alerts: Pick<TransitAlert, "id" | "header" | "description" | "effectLabel" | "severity" | "url">[];
+};
+
+export type PlanCursor = {
+  kind: "after_departure" | "before_departure" | "after_arrival" | "before_arrival";
+  seconds: number;
+  anchorOtherSeconds?: number;
+  minDepartureSeconds?: number;
+  excludeKeys?: Set<string>;
 };
 
 export type WalkingOption = {
@@ -198,11 +213,17 @@ const MAX_RELAXED_NEARBY_METERS = 520;
 const MAX_SHOW_MORE_NEARBY_METERS = 650;
 const MAX_FALLBACK_NEARBY_METERS = 650;
 const MAX_WALKING_ONLY_METERS = 1_650;
+// Realistyczny mnożnik pieszy (chodniki, przejścia dla pieszych zamiast linii prostej „po ptasim locie”).
+const WALK_DETOUR_FACTOR = 1.22;
 const REALTIME_LOOKBACK_SEC = 20 * 60;
 const LOOKBACK_WINDOW_SEC = 5 * 60; // do 5 min w tył na jedną "złotą" okazję
 
-const timetableCache = new Map<string, DayTimetable>();
-const timetableInFlight = new Map<string, Promise<DayTimetable>>();
+const globalForRaptor = globalThis as unknown as {
+  __pasazerRaptorCache?: Map<string, DayTimetable>;
+  __pasazerRaptorInFlight?: Map<string, Promise<DayTimetable>>;
+};
+const timetableCache = (globalForRaptor.__pasazerRaptorCache ??= new Map<string, DayTimetable>());
+const timetableInFlight = (globalForRaptor.__pasazerRaptorInFlight ??= new Map<string, Promise<DayTimetable>>());
 
 export function invalidateRaptorCache() {
   timetableCache.clear();
@@ -285,7 +306,7 @@ async function buildDayTimetable(feedId: string, date: Date, dateKey: string, we
     for (let j = i + 1; j < stops.length; j += 1) {
       const b = stops[j];
       if (Math.abs(a.lat - b.lat) > maxDegLat || Math.abs(a.lon - b.lon) > maxDegLon) continue;
-      const meters = Math.round(metersBetween(a, b));
+      const meters = Math.round(metersBetween(a, b) * WALK_DETOUR_FACTOR);
       if (meters <= MAX_FOOTPATH_METERS) {
         footpaths[i].push({ toStopIdx: j, meters });
         footpaths[j].push({ toStopIdx: i, meters });
@@ -310,7 +331,7 @@ async function buildDayTimetable(feedId: string, date: Date, dateKey: string, we
           where: {
             feedId,
             serviceId: { in: [...prevActiveServiceIds] },
-            stopTimes: { some: { departureSeconds: { gte: 86_400 } } },
+            stopTimes: { some: { departureSeconds: { gte: 22 * 3600 } } },
           },
           select: { id: true, externalId: true, routeId: true, headsign: true },
         })
@@ -321,7 +342,7 @@ async function buildDayTimetable(feedId: string, date: Date, dateKey: string, we
             where: {
               feedId,
               serviceId: { in: [...nextIds] },
-              stopTimes: { some: { departureSeconds: { lte: 2 * 3600 } } },
+              stopTimes: { some: { departureSeconds: { lte: 5 * 3600 } } },
             },
             select: { id: true, externalId: true, routeId: true, headsign: true },
           })
@@ -576,11 +597,14 @@ export async function planRaptorJourneys(params: {
   weekday: Weekday;
   afterSeconds: number;
   nowSeconds: number;
+  nowRelativeToServiceDate?: number | null;
   isToday: boolean;
   timeType?: TimeType;
   direction: "earlier" | "later";
   mode: TravelStyle;
   showMore: boolean;
+  windowMinutes?: number;
+  strictCursor?: PlanCursor | null;
   forceNearbyRadiusMeters?: number;
   origin: PlannerPoint;
   destination: PlannerPoint;
@@ -602,11 +626,14 @@ export async function planRaptorJourneys(params: {
     weekday,
     afterSeconds,
     nowSeconds,
+    nowRelativeToServiceDate,
     isToday,
     timeType = "depart",
     direction,
     mode,
     showMore,
+    windowMinutes,
+    strictCursor = null,
     forceNearbyRadiusMeters,
     origin,
     destination,
@@ -615,6 +642,9 @@ export async function planRaptorJourneys(params: {
     allAlerts,
     linesMeta,
   } = params;
+
+  const effectiveNowRel = nowRelativeToServiceDate !== undefined ? nowRelativeToServiceDate : isToday ? nowSeconds : null;
+  const isRealtimeDay = effectiveNowRel !== null;
 
   const tt = await getDayTimetable(feedId, serviceDate, dateKey, weekday);
   const profile = MODE_PROFILES[mode];
@@ -657,7 +687,7 @@ export async function planRaptorJourneys(params: {
     if (Number.isFinite(point.latitude) && Number.isFinite(point.longitude)) {
       const coord = { lat: point.latitude!, lon: point.longitude! };
       const ranked = tt.stops
-        .map((stop) => ({ idx: stop.idx, meters: Math.round(metersBetween(coord, stop)) }))
+        .map((stop) => ({ idx: stop.idx, meters: Math.round(metersBetween(coord, stop) * WALK_DETOUR_FACTOR) }))
         .filter((entry) => entry.meters <= MAX_ORIGIN_WALK_METERS)
         .sort((a, b) => a.meters - b.meters)
         .slice(0, 10);
@@ -687,15 +717,19 @@ export async function planRaptorJourneys(params: {
   let originMap = resolveStops(origin, initialNearbyRadius);
   let destMap = resolveStops(destination, initialNearbyRadius);
 
-  const isArriveBy = timeType === "arrive";
+  const isArriveBy = strictCursor ? strictCursor.kind === "before_arrival" : timeType === "arrive";
 
   // Automatyczny fallback: jeśli na wybranym przystanku nic nie odjeżdża w oknie (np. linia B nie kursuje),
   // automatycznie rozszerzamy szukanie na sąsiednie przystanki do 650 m (np. tramwaj 2)!
   if (initialNearbyRadius === 0 && originMap.size > 0 && destMap.size > 0) {
     const checkStart = isArriveBy
-      ? Math.max(0, afterSeconds - 90 * 60)
-      : Math.max(0, afterSeconds - (isToday ? REALTIME_LOOKBACK_SEC : 0));
-    const checkEnd = isArriveBy ? afterSeconds : afterSeconds + 30 * 60;
+      ? (strictCursor ? strictCursor.seconds : afterSeconds) - 90 * 60
+      : (strictCursor ? strictCursor.seconds : afterSeconds) - (isRealtimeDay ? REALTIME_LOOKBACK_SEC : 0);
+    const checkEnd = isArriveBy
+      ? strictCursor
+        ? strictCursor.seconds
+        : afterSeconds
+      : (strictCursor ? strictCursor.seconds : afterSeconds) + 45 * 60;
     let hasUpcomingPrimaryDep = false;
     for (const oIdx of originMap.keys()) {
       const deps = tt.departuresByStop[oIdx];
@@ -759,7 +793,7 @@ export async function planRaptorJourneys(params: {
     return { lat, lon };
   };
 
-  const directWalkMeters = Math.round(metersBetween(centerOf(origin, originMap), centerOf(destination, destMap)) * 1.18);
+  const directWalkMeters = Math.round(metersBetween(centerOf(origin, originMap), centerOf(destination, destMap)) * WALK_DETOUR_FACTOR);
   if (sameStopGroup || directWalkMeters < 120) {
     return {
       journeys: [],
@@ -1033,7 +1067,7 @@ export async function planRaptorJourneys(params: {
     let hasUnbookableOnDemand = false;
     for (const s of steps) {
       const trip = tt.trips[s.tripIdx];
-      const info = getOnDemandInfo(trip.line, s.scheduledDep, isToday, nowSeconds, linesMeta);
+      const info = getOnDemandInfo(trip.line, s.scheduledDep, isRealtimeDay, effectiveNowRel ?? nowSeconds, linesMeta);
       if (info?.tooLateToOrder) hasUnbookableOnDemand = true;
     }
 
@@ -1110,12 +1144,12 @@ export async function planRaptorJourneys(params: {
         const maxWait = round === 1 ? waveMaxFirstDepSec - ready.minBoardSec : profile.maxTransferWaitSec;
         if (maxWait < 0) continue;
         const maxDep = ready.minBoardSec + maxWait;
-        const scanFrom = ready.minBoardSec - (isToday ? REALTIME_LOOKBACK_SEC : 0);
+        const scanFrom = ready.minBoardSec - (isRealtimeDay ? REALTIME_LOOKBACK_SEC : 0);
 
         const startIdx = lowerBound(deps, scanFrom);
         for (let i = startIdx; i < deps.length; i += 1) {
           const ref = deps[i];
-          if (ref.depSec > maxDep + (isToday ? REALTIME_LOOKBACK_SEC : 0)) break;
+          if (ref.depSec > maxDep + (isRealtimeDay ? REALTIME_LOOKBACK_SEC : 0)) break;
 
           const trip = tt.trips[ref.tripIdx];
           const prevScanned = scannedMinPos.get(trip.tripIdx);
@@ -1124,12 +1158,12 @@ export async function planRaptorJourneys(params: {
           // Zasada 2: w rundzie >= 2 nie wsiadaj w kurs, który już przejeżdżał przez przystanek startowy!
           if (round >= 2 && passesThroughOriginBefore(trip, ref.pos)) continue;
 
-          // Unikaj przesiadki na dokładnie tę samą linię i kierunek co poprzedni odcinek
+          // Nigdy nie przesiadaj się bezpośrednio z tej samej linii na tę samą linię (eliminuje np. B->B->6 i 526->526!)
           if (round >= 2) {
             const prevParent = parents[round - 1][ready.fromStopIdx];
             if (prevParent) {
               const prevTrip = tt.trips[prevParent.tripIdx];
-              if (prevTrip.line === trip.line && prevTrip.headsign === trip.headsign) continue;
+              if (prevTrip.line === trip.line) continue;
             }
           }
 
@@ -1299,21 +1333,91 @@ export async function planRaptorJourneys(params: {
   // --- ZBIERANIE KANDYDATÓW: BEZPOŚREDNIE + FALE WIELOPRZESIADKOWE RAPTOR ---
   const allCandidates: CandidatePath[] = [];
 
-  // Nie ucinamy na 0 przy szukaniu tuż po północy (np. Przyjazd na 00:15 -> wsiadanie o 23:45 = -900 s!).
-  const mainWindowStart = isArriveBy
-    ? afterSeconds - 135 * 60
-    : direction === "earlier"
-      ? afterSeconds - 95 * 60
-      : afterSeconds;
-  const mainWindowEnd = isArriveBy
-    ? afterSeconds - 60
-    : direction === "earlier"
-      ? afterSeconds
-      : afterSeconds + 95 * 60;
-  const lookbackStart = !isArriveBy && direction === "later" ? afterSeconds - LOOKBACK_WINDOW_SEC : mainWindowStart;
+  // W trybie „Przyjazd na” (oraz kursorów przyjazdu) na bieżącą dobę / noc NIGDY nie proponuj kursów, które już uciekły!
+  const minCatchableOriginDep =
+    (isArriveBy || strictCursor?.kind === "after_arrival" || strictCursor?.kind === "before_arrival") &&
+    effectiveNowRel !== null
+      ? effectiveNowRel - 60
+      : -86_400;
 
-  // W trybie „Przyjazd na” na dziś (gdy cel jest w przyszłości) nie proponuj kursów, które już uciekły!
-  const minCatchableOriginDep = isArriveBy && isToday && afterSeconds > nowSeconds ? nowSeconds - 60 : -86_400;
+  const defaultWindowMin = strictCursor ? 240 : isArriveBy ? 180 : 120;
+  const windowSec = (windowMinutes ?? defaultWindowMin) * 60;
+
+  // Wyznacz dokładne okno skanowania przystanków startowych
+  let mainWindowStart: number;
+  let mainWindowEnd: number;
+  if (strictCursor) {
+    switch (strictCursor.kind) {
+      case "after_departure":
+        mainWindowStart = strictCursor.seconds + 1;
+        mainWindowEnd = strictCursor.seconds + windowSec;
+        break;
+      case "before_departure":
+        mainWindowStart = Math.max(
+          strictCursor.minDepartureSeconds ?? -86_400,
+          strictCursor.seconds - windowSec,
+        );
+        mainWindowEnd = strictCursor.seconds - 1;
+        break;
+      case "after_arrival":
+        mainWindowStart = Math.max(minCatchableOriginDep, strictCursor.seconds - 110 * 60);
+        mainWindowEnd = strictCursor.seconds + windowSec;
+        break;
+      case "before_arrival":
+        mainWindowStart = Math.max(minCatchableOriginDep, strictCursor.seconds - windowSec);
+        mainWindowEnd = strictCursor.seconds - 60;
+        break;
+    }
+  } else {
+    // Nie ucinamy na 0 przy szukaniu tuż po północy (np. Przyjazd na 00:15 -> wsiadanie o 23:45 = -900 s!).
+    mainWindowStart = isArriveBy
+      ? Math.max(minCatchableOriginDep, afterSeconds - windowSec)
+      : direction === "earlier"
+        ? afterSeconds - windowSec
+        : afterSeconds;
+    mainWindowEnd = isArriveBy
+      ? afterSeconds - 60
+      : direction === "earlier"
+        ? afterSeconds
+        : afterSeconds + windowSec;
+  }
+
+  const allowLookback = !strictCursor && !isArriveBy && direction === "later";
+  const lookbackFloor = effectiveNowRel !== null ? Math.max(afterSeconds - LOOKBACK_WINDOW_SEC, effectiveNowRel - 60) : afterSeconds - LOOKBACK_WINDOW_SEC;
+  const lookbackStart = allowLookback ? Math.min(mainWindowStart, lookbackFloor) : mainWindowStart;
+
+  const passesCursorBounds = (totalDep: number, totalArr: number): boolean => {
+    if (strictCursor) {
+      switch (strictCursor.kind) {
+        case "after_departure":
+          return totalDep > strictCursor.seconds;
+        case "before_departure":
+          if (totalDep >= strictCursor.seconds) return false;
+          if (typeof strictCursor.minDepartureSeconds === "number" && totalDep < strictCursor.minDepartureSeconds) {
+            return false;
+          }
+          // Wcześniejszy odjazd ma sens tylko wtedy, gdy faktycznie dociera wcześniej niż pierwsza pokazana trasa!
+          if (typeof strictCursor.anchorOtherSeconds === "number" && totalArr >= strictCursor.anchorOtherSeconds) {
+            return false;
+          }
+          return true;
+        case "after_arrival":
+          if (totalArr <= strictCursor.seconds || totalDep < minCatchableOriginDep) return false;
+          // Późniejszy przyjazd nie może ruszać wcześniej lub o tej samej minucie co poprzedni (byłby gorszym objazdem!)
+          if (typeof strictCursor.anchorOtherSeconds === "number" && totalDep <= strictCursor.anchorOtherSeconds) {
+            return false;
+          }
+          return true;
+        case "before_arrival":
+          return totalArr < strictCursor.seconds && totalDep >= minCatchableOriginDep;
+      }
+    }
+    if (isArriveBy) {
+      return totalArr <= afterSeconds && totalDep >= minCatchableOriginDep;
+    }
+    if (direction === "later") return totalDep >= afterSeconds;
+    return totalDep <= afterSeconds;
+  };
 
   // 1. Zbierz WSZYSTKIE kursy bezpośrednie w oknie (gwarantuje złapanie np. 2 autobusów B pod rząd!)
   //    oraz unikalne minuty startowe fal dla RAPTOR.
@@ -1322,25 +1426,23 @@ export async function planRaptorJourneys(params: {
 
   for (const [originIdx, originWalk] of originMap) {
     const deps = tt.departuresByStop[originIdx];
-    const scanStart = lookbackStart - (isToday ? REALTIME_LOOKBACK_SEC : 0);
+    const scanStart = lookbackStart - (isRealtimeDay ? REALTIME_LOOKBACK_SEC : 0);
     const idx0 = lowerBound(deps, scanStart);
 
     for (let i = idx0; i < deps.length; i += 1) {
       const ref = deps[i];
-      if (ref.depSec > mainWindowEnd + (isToday ? REALTIME_LOOKBACK_SEC : 0)) break;
+      if (ref.depSec > mainWindowEnd + (isRealtimeDay ? REALTIME_LOOKBACK_SEC : 0)) break;
       const trip = tt.trips[ref.tripIdx];
       const boardRt = getStopRealtime(trip, ref.pos);
       if (boardRt.cancelled) continue;
       const realDep = ref.depSec + (boardRt.delaySec ?? 0);
 
-      if (realDep < lookbackStart || realDep > mainWindowEnd) continue;
-
       const startAtOriginSec = realDep - originWalk.walkMin * 60;
       if (startAtOriginSec < minCatchableOriginDep) continue;
+      if (startAtOriginSec < lookbackStart || startAtOriginSec > mainWindowEnd) continue;
 
-      const isLookback = !isArriveBy && direction === "later" && startAtOriginSec < afterSeconds;
-      if (!isArriveBy && direction === "later" && startAtOriginSec < lookbackStart) continue;
-      if (!isArriveBy && direction === "earlier" && startAtOriginSec > afterSeconds) continue;
+      const isLookback = allowLookback && startAtOriginSec < afterSeconds;
+      if (!strictCursor && !isArriveBy && direction === "earlier" && startAtOriginSec > afterSeconds) continue;
 
       if (isLookback) {
         lookbackWaveTimes.add(startAtOriginSec);
@@ -1358,7 +1460,8 @@ export async function planRaptorJourneys(params: {
         if (alightRt.cancelled) continue;
         const arrDelay = alightRt.delaySec ?? boardRt.delaySec ?? 0;
         const realArr = Math.max(realDep + 30, trip.arrSec[p2] + arrDelay);
-        if (isArriveBy && realArr + destWalk.walkMin * 60 > afterSeconds) continue;
+        const totalArr = realArr + destWalk.walkMin * 60;
+        if (!isLookback && !passesCursorBounds(startAtOriginSec, totalArr)) continue;
 
         const step: RawLegStep = {
           tripIdx: trip.tripIdx,
@@ -1391,9 +1494,13 @@ export async function planRaptorJourneys(params: {
     }
   }
 
-  // 2. Odpal wielorundowy RAPTOR na dobrze rozłożonych falach czasowych (dla „Przyjazd na” idziemy wstecz od najpóźniejszych!).
-  const sortedMainWaves = [...waveStartTimes].sort((a, b) => (isArriveBy || direction === "earlier" ? b - a : a - b));
-  const maxWaves = isArriveBy ? 28 : 22;
+  // 2. Odpal wielorundowy RAPTOR na dobrze rozłożonych falach czasowych
+  const preferLatestWaves =
+    strictCursor?.kind === "before_departure" ||
+    strictCursor?.kind === "before_arrival" ||
+    (!strictCursor && (isArriveBy || direction === "earlier"));
+  const sortedMainWaves = [...waveStartTimes].sort((a, b) => (preferLatestWaves ? b - a : a - b));
+  const maxWaves = strictCursor ? 42 : isArriveBy ? 34 : 28;
   const pickedWaves: number[] = [];
   for (const t of sortedMainWaves) {
     if (pickedWaves.length === 0 || Math.abs(t - pickedWaves[pickedWaves.length - 1]) >= 120) {
@@ -1401,35 +1508,37 @@ export async function planRaptorJourneys(params: {
       if (pickedWaves.length >= maxWaves) break;
     }
   }
-  if (pickedWaves.length === 0 && !isArriveBy) pickedWaves.push(afterSeconds);
+  if (pickedWaves.length === 0 && !isArriveBy && !strictCursor) pickedWaves.push(afterSeconds);
 
   for (const waveTime of pickedWaves) {
-    const waveResults = runRaptorWave(waveTime, Math.min(mainWindowEnd, waveTime + 35 * 60));
+    const waveResults = runRaptorWave(waveTime, Math.min(mainWindowEnd, waveTime + 45 * 60));
     for (const cand of waveResults) {
-      if (isArriveBy) {
-        if (cand.totalArr > afterSeconds || cand.totalDep < minCatchableOriginDep) continue;
-      } else {
-        if (direction === "later" && cand.totalDep < afterSeconds) continue;
-        if (direction === "earlier" && cand.totalDep > afterSeconds) continue;
-      }
+      if (!passesCursorBounds(cand.totalDep, cand.totalArr)) continue;
       allCandidates.push(cand);
     }
   }
 
-  // 3. Fala "do 5 min w tył" (wyłącznie w trybie „Odjazd” — w „Przyjazd na” szukamy zawsze wstecz do zadanej godziny)
-  if (!isArriveBy) {
+  // 3. Fala "do 5 min w tył" (wyłącznie w bazowym trybie „Odjazd”)
+  if (allowLookback) {
     const sortedLookback = [...lookbackWaveTimes].sort((a, b) => b - a).slice(0, 2);
     for (const lbTime of sortedLookback) {
       const lbResults = runRaptorWave(lbTime, afterSeconds - 1, Math.max(1, Math.round((afterSeconds - lbTime) / 60)));
       for (const cand of lbResults) {
-        if (cand.steps[0].dep < afterSeconds) allCandidates.push(cand);
+        if (cand.totalDep < afterSeconds && cand.totalDep >= lookbackStart) allCandidates.push(cand);
       }
     }
   }
 
+  const canonicalJourneyKey = (cand: CandidatePath): string => {
+    const depShift = Math.floor(cand.totalDep / 86_400);
+    const depDate = depShift === 0 ? dateKey : shiftDateKey(dateKey, depShift).dateKey;
+    return `${depDate}:${formatGtfsTime(cand.totalDep)}:${cand.dedupKey}`;
+  };
+
   // --- DEDUPLIKACJA PO PARZE/ŁAŃCUCHU KURSÓW ---
   const bestByTripChain = new Map<string, CandidatePath>();
   for (const cand of allCandidates) {
+    if (strictCursor?.excludeKeys?.has(canonicalJourneyKey(cand))) continue;
     const existing = bestByTripChain.get(cand.dedupKey);
     if (
       !existing ||
@@ -1531,63 +1640,138 @@ export async function planRaptorJourneys(params: {
     return b.totalDep - a.totalDep;
   });
 
-  // --- WYBÓR FINALNY: 3 CZYSTE, LOGICZNE OPCJE DOMYŚLNIE (ALBO DO 10 PRZY `showMore`) ---
-  const targetCount = showMore ? 10 : 3;
+  // --- WYBÓR FINALNY: ŚCIŚLE CHRONOLOGICZNA PACZKA DLA KURSORA LUB ZWIĘZŁE OPCJE STARTOWE ---
+  // W bazowym „Przyjazd na” pokazujemy domyślnie MAKS. 2 karty:
+  //   #1 = Najlepszy wyjazd (najbliżej docelowej godziny, od razu na samej górze!)
+  //   #2 = maks. 1 wcześniejszy zapas (jeśli pasażer chce większy zapas, klika „↓ Pokaż wcześniejsze”)!
+  const targetCount = strictCursor
+    ? showMore
+      ? 6
+      : 3
+    : isArriveBy
+      ? showMore
+        ? 8
+        : 2
+      : showMore
+        ? 10
+        : 3;
   const chosenMain: CandidatePath[] = [];
   const chosenKeys = new Set<string>();
   const patternCounts = new Map<string, number>();
 
-  const bestArrivalOverall = paretoMain.reduce((min, c) => Math.min(min, c.totalArr), Number.MAX_SAFE_INTEGER);
-
-  const pushChosen = (item: CandidatePath, maxPerPattern: number) => {
-    if (chosenKeys.has(item.dedupKey)) return false;
-    const pCount = patternCounts.get(item.patternKey) ?? 0;
-    if (pCount >= maxPerPattern && !protectedBunchingKeys.has(item.dedupKey)) return false;
-    chosenKeys.add(item.dedupKey);
-    patternCounts.set(item.patternKey, pCount + 1);
-    chosenMain.push(item);
-    return true;
-  };
-
-  // Faza 1: Po jednym najlepszym połączeniu z różnych strategii (różnorodność tras bez zaśmiecania!)
-  for (const item of paretoMain) {
-    if (chosenMain.length >= targetCount) break;
-    if (!showMore && !isArriveBy && direction === "later" && chosenMain.length >= 1 && item.totalArr > bestArrivalOverall + 22 * 60) {
-      continue;
+  if (strictCursor) {
+    // Tryb rozrastającej się listy (Jakdojade): zwracamy DOKŁADNIE kolejne po kolei kursy bez przeskakiwania!
+    const ordered = [...paretoMain];
+    switch (strictCursor.kind) {
+      case "after_departure":
+        ordered.sort((a, b) => a.totalDep - b.totalDep || a.totalArr - b.totalArr || a.transfers - b.transfers);
+        break;
+      case "before_departure":
+        ordered.sort((a, b) => b.totalDep - a.totalDep || a.totalArr - b.totalArr || a.transfers - b.transfers);
+        break;
+      case "after_arrival":
+        ordered.sort((a, b) => a.totalArr - b.totalArr || b.totalDep - a.totalDep || a.transfers - b.transfers);
+        break;
+      case "before_arrival":
+        ordered.sort((a, b) => b.totalArr - a.totalArr || b.totalDep - a.totalDep || a.transfers - b.transfers);
+        break;
     }
-    pushChosen(item, 1);
+    for (const item of ordered) {
+      if (chosenMain.length >= targetCount) break;
+      if (chosenKeys.has(item.dedupKey)) continue;
+      chosenKeys.add(item.dedupKey);
+      chosenMain.push(item);
+    }
+    // Zawsze oddajemy w naturalnej kolejności chronologicznej (od wcześniejszych do późniejszych)
+    chosenMain.sort((a, b) =>
+      strictCursor.kind === "after_arrival" || strictCursor.kind === "before_arrival"
+        ? a.totalArr - b.totalArr || b.totalDep - a.totalDep
+        : a.totalDep - b.totalDep || a.totalArr - b.totalArr,
+    );
+  } else if (isArriveBy) {
+    // Tryb „Przyjazd na”: #1 to ZAWSZE „Najlepszy wyjazd” (na samej górze!), pod nim maks. 1 wcześniejszy zapas!
+    const byLatestArrival = [...paretoMain].sort(
+      (a, b) => b.totalArr - a.totalArr || b.totalDep - a.totalDep || a.score - b.score,
+    );
+    const bestArrive = paretoMain[0] ?? null;
+
+    if (bestArrive) {
+      chosenKeys.add(bestArrive.dedupKey);
+      patternCounts.set(bestArrive.patternKey, 1);
+      chosenMain.push(bestArrive);
+    }
+
+    if (!showMore) {
+      // Wybierz maks. 1 sensowny wcześniejszy zapas (najbliższy przyjazd ściśle przed #1)
+      const earlierCandidates = byLatestArrival.filter(
+        (c) => !chosenKeys.has(c.dedupKey) && (!bestArrive || c.totalArr < bestArrive.totalArr),
+      );
+      if (earlierCandidates.length > 0) {
+        // Jeśli w bliskim oknie (<= 25 min przed #1) jest szybsza lub równie bliska opcja — wybierz najlepszą;
+        // w przeciwnym razie weź pojedynczy najbliższy wcześniejszy kurs (bez 40-minutowych skoków ponad 1 zapas!).
+        const closeWindow = earlierCandidates.filter(
+          (c) => !bestArrive || bestArrive.totalArr - c.totalArr <= 25 * 60,
+        );
+        const backupPool = closeWindow.length > 0 ? closeWindow : [earlierCandidates[0]];
+        const bestBackup = [...backupPool].sort((a, b) => b.totalArr - a.totalArr || a.score - b.score)[0];
+        if (bestBackup) {
+          chosenKeys.add(bestBackup.dedupKey);
+          chosenMain.push(bestBackup);
+        }
+      }
+    } else {
+      for (const item of byLatestArrival) {
+        if (chosenMain.length >= targetCount) break;
+        if (chosenKeys.has(item.dedupKey)) continue;
+        chosenKeys.add(item.dedupKey);
+        chosenMain.push(item);
+      }
+    }
+
+    // Sortowanie malejące od docelowej godziny: #1 = Najlepszy wyjazd (najbliżej deadline'u), niżej większy zapas!
+    chosenMain.sort((a, b) => b.totalArr - a.totalArr || b.totalDep - a.totalDep);
+  } else {
+    const bestArrivalOverall = paretoMain.reduce((min, c) => Math.min(min, c.totalArr), Number.MAX_SAFE_INTEGER);
+
+    const pushChosen = (item: CandidatePath, maxPerPattern: number) => {
+      if (chosenKeys.has(item.dedupKey)) return false;
+      const pCount = patternCounts.get(item.patternKey) ?? 0;
+      if (pCount >= maxPerPattern && !protectedBunchingKeys.has(item.dedupKey)) return false;
+      chosenKeys.add(item.dedupKey);
+      patternCounts.set(item.patternKey, pCount + 1);
+      chosenMain.push(item);
+      return true;
+    };
+
+    // Faza 1: Po jednym najlepszym połączeniu z różnych strategii w bliskim oknie (25 min od najlepszego przyjazdu!)
+    for (const item of paretoMain) {
+      if (chosenMain.length >= targetCount) break;
+      if (!showMore && direction === "later" && chosenMain.length >= 1 && item.totalArr > bestArrivalOverall + 25 * 60) {
+        continue;
+      }
+      pushChosen(item, 1);
+    }
+
+    // Faza 2: Uwzględnij chronione kursy „luźniejszy tuż za opóźnionym” (jeśli jeszcze nie wpadły)
+    for (const item of paretoMain) {
+      if (chosenMain.length >= targetCount + 1) break;
+      if (protectedBunchingKeys.has(item.dedupKey)) pushChosen(item, 2);
+    }
+
+    // Faza 3: Dopełnij kolejnymi najlepszymi odjazdami (w nocy pozwala na 3 kolejne kursy tej samej linii zamiast przeskakiwać 3 godz.!)
+    const chronologicalPool = [...paretoMain].sort((a, b) => a.totalDep - b.totalDep || a.totalArr - b.totalArr);
+    for (const item of chronologicalPool) {
+      if (chosenMain.length >= targetCount) break;
+      pushChosen(item, targetCount);
+    }
+
+    // Sortowanie końcowe: chronologiczne (od najwcześniejszego odjazdu do późniejszych)
+    chosenMain.sort((a, b) => a.totalDep - b.totalDep || a.totalArr - b.totalArr);
   }
 
-  // Faza 2: Uwzględnij chronione kursy „luźniejszy tuż za opóźnionym” (jeśli jeszcze nie wpadły)
-  for (const item of paretoMain) {
-    if (chosenMain.length >= targetCount + 1) break;
-    if (protectedBunchingKeys.has(item.dedupKey)) pushChosen(item, 2);
-  }
-
-  // Faza 3: Dopełnij kolejnymi najlepszymi odjazdami (np. wcześniejszy zapasowy kurs w trybie „Przyjazd na”)
-  for (const item of paretoMain) {
-    if (chosenMain.length >= targetCount) break;
-    pushChosen(item, showMore ? 3 : 2);
-  }
-
-  // Sortowanie końcowe głównych wyników
-  chosenMain.sort((a, b) => {
-    if (isArriveBy) {
-      if (a.score !== b.score) return a.score - b.score;
-      return b.totalDep - a.totalDep;
-    }
-    if (direction === "earlier") return b.totalDep - a.totalDep;
-    if (mode === "rush") {
-      if (a.totalArr !== b.totalArr) return a.totalArr - b.totalArr;
-      return b.totalDep - a.totalDep;
-    }
-    if (a.score !== b.score) return a.score - b.score;
-    return a.totalArr - b.totalArr;
-  });
-
-  // --- OPCJA „DO 5 MIN W TYŁ” NA SAMEJ GÓRZE (TYLKO W TRYBIE ODJAZD!) ---
+  // --- OPCJA „DO 5 MIN W TYŁ” NA SAMEJ GÓRZE (TYLKO W BAZOWYM TRYBIE ODJAZD!) ---
   const finalList: CandidatePath[] = [];
-  if (!isArriveBy && direction === "later" && lookbackPool.length > 0) {
+  if (allowLookback && lookbackPool.length > 0) {
     lookbackPool.sort((a, b) => a.totalArr - b.totalArr || a.transfers - b.transfers);
     const bestLookback = lookbackPool[0];
     const earliestMainArr = chosenMain.reduce((min, c) => Math.min(min, c.totalArr), Number.MAX_SAFE_INTEGER);
@@ -1600,7 +1784,11 @@ export async function planRaptorJourneys(params: {
 
   const fastestMainArrival = chosenMain.reduce((min, c) => Math.min(min, c.totalArr), Number.MAX_SAFE_INTEGER);
   const shortestMainDuration = chosenMain.reduce((min, c) => Math.min(min, c.totalDurationMin), Number.MAX_SAFE_INTEGER);
-  const bestArriveByKey = isArriveBy && chosenMain.length > 0 ? chosenMain[0].dedupKey : null;
+  const longestMainDuration = chosenMain.reduce((max, c) => Math.max(max, c.totalDurationMin), 0);
+  const hasDurationSpread = chosenMain.length > 1 && shortestMainDuration < longestMainDuration;
+  // W trybie „Przyjazd na” najlepszy wyjazd to #1 na górze listy (najbliżej deadline'u z najlepszym score)
+  const bestArriveByKey =
+    isArriveBy && !strictCursor && chosenMain.length > 0 ? chosenMain[0].dedupKey : null;
 
   const toNearbyStop = (stopIdx: number, walkMinutes: number, walkMeters: number): NearbyStop => {
     const s = tt.stops[stopIdx];
@@ -1618,7 +1806,7 @@ export async function planRaptorJourneys(params: {
   const journeys: PlannedJourney[] = finalList.map((cand) => {
     const legs: PlannedLeg[] = cand.steps.map((step, idx) => {
       const trip = tt.trips[step.tripIdx];
-      const onDemandRaw = getOnDemandInfo(trip.line, step.scheduledDep, isToday, nowSeconds, linesMeta);
+      const onDemandRaw = getOnDemandInfo(trip.line, step.scheduledDep, isRealtimeDay, effectiveNowRel ?? nowSeconds, linesMeta);
       const isFirst = idx === 0;
       const isLast = idx === cand.steps.length - 1;
 
@@ -1632,6 +1820,8 @@ export async function planRaptorJourneys(params: {
         legStops.push({
           name: stopObj.name,
           externalId: stopObj.externalId,
+          lat: stopObj.lat,
+          lon: stopObj.lon,
           scheduledTime: formatGtfsTime(schedSec),
           time: formatGtfsTime(schedSec + delaySec),
         });
@@ -1691,18 +1881,27 @@ export async function planRaptorJourneys(params: {
       url: alert.url,
     }));
 
+    const depShift = Math.floor(cand.totalDep / 86_400);
+    const arrShift = Math.floor(cand.totalArr / 86_400);
+    const departureDate = depShift === 0 ? dateKey : shiftDateKey(dateKey, depShift).dateKey;
+    const arrivalDate = arrShift === 0 ? dateKey : shiftDateKey(dateKey, arrShift).dateKey;
+
     return {
+      journeyKey: `${departureDate}:${formatGtfsTime(cand.totalDep)}:${cand.dedupKey}`,
+      serviceDate: dateKey,
+      departureDate,
+      arrivalDate,
       legs,
       totalDurationMinutes: cand.totalDurationMin,
       totalDepartureSeconds: cand.totalDep,
       totalArrivalSeconds: cand.totalArr,
-      isFastest: cand.earlierByMinutes === undefined && cand.totalDurationMin === shortestMainDuration,
+      isFastest: hasDurationSpread && cand.earlierByMinutes === undefined && cand.totalDurationMin === shortestMainDuration,
       isEarliestArrival: !isArriveBy && cand.earlierByMinutes === undefined && cand.totalArr === fastestMainArrival,
       isBestArriveMatch: isArriveBy && cand.dedupKey === bestArriveByKey,
       isDirect: legs.length === 1,
       hasTightTransfer: cand.hasTightTransfer,
       earlierByMinutes: cand.earlierByMinutes,
-      arriveBeforeMinutes: isArriveBy ? Math.max(0, Math.round((afterSeconds - cand.totalArr) / 60)) : undefined,
+      arriveBeforeMinutes: isArriveBy && !strictCursor ? Math.max(0, Math.round((afterSeconds - cand.totalArr) / 60)) : undefined,
       bunchingNote: cand.bunchingNote,
       alerts: matchedAlerts,
     };

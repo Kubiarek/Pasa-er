@@ -5,9 +5,12 @@ export type CachedStopEntry = {
   externalId: string;
   name: string;
   normalized: string;
+  latitude: number;
+  longitude: number;
 };
 
-let cachedStopsIndex: { feedId: string; savedAt: number; stops: CachedStopEntry[] } | null = null;
+type StopsIndexCache = { feedId: string; savedAt: number; stops: CachedStopEntry[] } | null;
+const globalForStops = globalThis as unknown as { __pasazerStopsIndex?: StopsIndexCache };
 const STOPS_CACHE_TTL_MS = 10 * 60_000;
 
 export function normalizePolishSearch(value: string): string {
@@ -19,25 +22,26 @@ export function normalizePolishSearch(value: string): string {
 }
 
 export async function getStopsSearchIndex(feedId: string): Promise<CachedStopEntry[]> {
-  if (
-    cachedStopsIndex &&
-    cachedStopsIndex.feedId === feedId &&
-    Date.now() - cachedStopsIndex.savedAt < STOPS_CACHE_TTL_MS
-  ) {
-    return cachedStopsIndex.stops;
+  const cached = globalForStops.__pasazerStopsIndex ?? null;
+  if (cached && cached.feedId === feedId && Date.now() - cached.savedAt < STOPS_CACHE_TTL_MS) {
+    return cached.stops;
   }
   const rows = await db.stop.findMany({
     where: { feedId },
-    select: { id: true, externalId: true, name: true },
+    select: { id: true, externalId: true, name: true, latitude: true, longitude: true },
   });
   const stops = rows.map((stop) => ({
-    ...stop,
+    id: stop.id,
+    externalId: stop.externalId,
+    name: stop.name,
     normalized: normalizePolishSearch(stop.name.trim()),
+    latitude: Number(stop.latitude),
+    longitude: Number(stop.longitude),
   }));
-  cachedStopsIndex = { feedId, savedAt: Date.now(), stops };
+  globalForStops.__pasazerStopsIndex = { feedId, savedAt: Date.now(), stops };
   return stops;
 }
 
 export function invalidateStopsSearchIndex() {
-  cachedStopsIndex = null;
+  globalForStops.__pasazerStopsIndex = null;
 }

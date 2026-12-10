@@ -26,7 +26,6 @@ body {
   margin: 0;
   background: var(--background);
   color: var(--foreground);
-  padding-top: env(safe-area-inset-top);
 }
 
 .vehicle-marker {
@@ -49,7 +48,7 @@ body {
 
 .vehicle-marker--tram {
   border-radius: 9px;
-  background: #315fa5;
+  background: #2563eb;
 }
 
 /* Opóźniony tramwaj: zachowuje kształt tramwaju, ale ma wyraźny alarmowy kolor. */

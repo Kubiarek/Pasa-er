@@ -20,8 +20,28 @@ type CachedShapes = {
 
 const SHAPES_TTL_MS = 6 * 3_600_000; // 6 godzin
 
-let cached: CachedShapes | null = null;
-let inFlight: Promise<CachedShapes> | null = null;
+// Współdzielony cache na `globalThis`, żeby `instrumentation.ts`, `/api/plan/geometry`,
+// `/api/zditm/network` i `/api/zditm/vehicles/[id]` współdzieliły JEDNO pobranie GTFS zamiast pobierać ZIP od zera!
+const globalForGtfs = globalThis as unknown as {
+  __pasazerGtfsShapesCache?: CachedShapes | null;
+  __pasazerGtfsShapesInFlight?: Promise<CachedShapes> | null;
+};
+
+function getCachedShapes(): CachedShapes | null {
+  return globalForGtfs.__pasazerGtfsShapesCache ?? null;
+}
+
+function setCachedShapes(val: CachedShapes | null) {
+  globalForGtfs.__pasazerGtfsShapesCache = val;
+}
+
+function getInFlightShapes(): Promise<CachedShapes> | null {
+  return globalForGtfs.__pasazerGtfsShapesInFlight ?? null;
+}
+
+function setInFlightShapes(val: Promise<CachedShapes> | null) {
+  globalForGtfs.__pasazerGtfsShapesInFlight = val;
+}
 
 function fileText(zip: AdmZip, filename: string): string {
   const entry = zip.getEntry(filename);
@@ -71,20 +91,49 @@ async function downloadShapes(previous: CachedShapes | null): Promise<CachedShap
     }
   }
 
+  // Szybki parser `shapes.txt` bez tworzenia 250 tys. obiektów CSV (ok. 10x szybszy niż generyczny parseCsv!)
   const rawPointsByShapeId = new Map<string, { sequence: number; point: [number, number] }[]>();
-  for (const row of parseCsv(fileText(zip, "shapes.txt"))) {
-    if (!wantedShapeIds.has(row.shape_id)) continue;
-    const latitude = Number(row.shape_pt_lat);
-    const longitude = Number(row.shape_pt_lon);
-    const sequence = Number(row.shape_pt_sequence);
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !Number.isFinite(sequence)) continue;
+  const shapesText = fileText(zip, "shapes.txt");
+  const firstNewline = shapesText.indexOf("\n");
+  if (firstNewline !== -1) {
+    const headerCols = shapesText
+      .slice(0, firstNewline)
+      .replace(/^\uFEFF/, "")
+      .trim()
+      .split(",")
+      .map((c) => c.trim().replace(/^"|"$/g, ""));
+    const idCol = headerCols.indexOf("shape_id");
+    const latCol = headerCols.indexOf("shape_pt_lat");
+    const lonCol = headerCols.indexOf("shape_pt_lon");
+    const seqCol = headerCols.indexOf("shape_pt_sequence");
 
-    let list = rawPointsByShapeId.get(row.shape_id);
-    if (!list) {
-      list = [];
-      rawPointsByShapeId.set(row.shape_id, list);
+    if (idCol !== -1 && latCol !== -1 && lonCol !== -1 && seqCol !== -1) {
+      let lineStart = firstNewline + 1;
+      const len = shapesText.length;
+      while (lineStart < len) {
+        let lineEnd = shapesText.indexOf("\n", lineStart);
+        if (lineEnd === -1) lineEnd = len;
+        let line = shapesText.slice(lineStart, lineEnd);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        lineStart = lineEnd + 1;
+        if (!line) continue;
+
+        const parts = line.split(",");
+        const shapeId = parts[idCol];
+        if (!shapeId || !wantedShapeIds.has(shapeId)) continue;
+        const latitude = Number(parts[latCol]);
+        const longitude = Number(parts[lonCol]);
+        const sequence = Number(parts[seqCol]);
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !Number.isFinite(sequence)) continue;
+
+        let list = rawPointsByShapeId.get(shapeId);
+        if (!list) {
+          list = [];
+          rawPointsByShapeId.set(shapeId, list);
+        }
+        list.push({ sequence, point: [longitude, latitude] });
+      }
     }
-    list.push({ sequence, point: [longitude, latitude] });
   }
 
   const pointsByShapeId = new Map<string, [number, number][]>();
@@ -106,27 +155,31 @@ async function downloadShapes(previous: CachedShapes | null): Promise<CachedShap
 }
 
 async function getShapesIndex(): Promise<CachedShapes> {
-  if (cached && Date.now() - cached.fetchedAt < SHAPES_TTL_MS) {
-    return cached;
+  const existing = getCachedShapes();
+  if (existing && Date.now() - existing.fetchedAt < SHAPES_TTL_MS) {
+    return existing;
   }
 
-  if (!inFlight) {
-    inFlight = downloadShapes(cached)
+  let promise = getInFlightShapes();
+  if (!promise) {
+    promise = downloadShapes(existing)
       .then((fresh) => {
-        cached = fresh;
+        setCachedShapes(fresh);
         return fresh;
       })
       .catch((error: unknown) => {
         // Jeśli mamy starszą wersję w cache, zwróć ją zamiast całkowicie psuć mapę.
-        if (cached) return cached;
+        const fallback = getCachedShapes();
+        if (fallback) return fallback;
         throw error;
       })
       .finally(() => {
-        inFlight = null;
+        setInFlightShapes(null);
       });
+    setInFlightShapes(promise);
   }
 
-  return inFlight;
+  return promise;
 }
 
 /**
@@ -151,6 +204,15 @@ export async function getRouteShape(options: {
   return { line: options.line, shapeId: resolvedShapeId, points };
 }
 
+export function prewarmGtfsShapes() {
+  const existing = getCachedShapes();
+  if (existing && Date.now() - existing.fetchedAt < SHAPES_TTL_MS) return;
+  if (getInFlightShapes()) return;
+  void getShapesIndex().catch(() => {
+    // Ciche rozgrzewanie w tle — przy błędzie ponowi się przy pierwszym zapytaniu
+  });
+}
+
 export function invalidateGtfsShapesCache() {
-  cached = null;
+  setCachedShapes(null);
 }

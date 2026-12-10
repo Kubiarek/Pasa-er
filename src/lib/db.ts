@@ -10,9 +10,16 @@ function createDatabaseClient() {
     throw new Error("DATABASE_URL is required to use the database.");
   }
 
-  return new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+  return new PrismaClient({
+    adapter: new PrismaPg({
+      connectionString,
+      max: 5,
+      idleTimeoutMillis: 20_000,
+      connectionTimeoutMillis: 10_000,
+    }),
+  });
 }
 
 export const db = globalForDb.db ?? createDatabaseClient();
 
-if (process.env.NODE_ENV !== "production") globalForDb.db = db;
+globalForDb.db = db;
