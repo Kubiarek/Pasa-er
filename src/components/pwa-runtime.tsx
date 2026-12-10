@@ -38,7 +38,12 @@ export function PwaRuntime() {
       (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
     if (isStandalone) return;
 
-    const alreadyDismissed = localStorage.getItem(DISMISS_KEY) === "1";
+    let alreadyDismissed = false;
+    try {
+      alreadyDismissed = localStorage.getItem(DISMISS_KEY) === "1";
+    } catch {
+      alreadyDismissed = true;
+    }
     const timer = window.setTimeout(() => {
       setDismissed(alreadyDismissed);
       const ua = window.navigator.userAgent;
@@ -51,7 +56,11 @@ export function PwaRuntime() {
     const handleBeforeInstall = (event: Event) => {
       event.preventDefault();
       setDeferredPrompt(event as BeforeInstallPromptEvent);
-      setDismissed(localStorage.getItem(DISMISS_KEY) === "1");
+      try {
+        setDismissed(localStorage.getItem(DISMISS_KEY) === "1");
+      } catch {
+        setDismissed(false);
+      }
     };
 
     window.addEventListener("beforeinstallprompt", handleBeforeInstall);
@@ -65,7 +74,11 @@ export function PwaRuntime() {
     setDismissed(true);
     setShowIosHint(false);
     setDeferredPrompt(null);
-    localStorage.setItem(DISMISS_KEY, "1");
+    try {
+      localStorage.setItem(DISMISS_KEY, "1");
+    } catch {
+      // Tryb prywatny / brak zapisu localStorage
+    }
   };
 
   const installApp = async () => {
@@ -82,21 +95,21 @@ export function PwaRuntime() {
   if (dismissed || (!deferredPrompt && !showIosHint)) return null;
 
   return (
-    <div className="fixed right-3 bottom-20 left-3 z-30 mx-auto max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-4 py-3 text-[var(--text-primary)] shadow-2xl md:bottom-5">
+    <div className="fixed right-3 bottom-20 left-3 z-30 mx-auto max-w-md rounded-2xl border border-(--border-strong) bg-(--bg-card) px-4 py-3 text-foreground shadow-2xl md:bottom-5">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-xs font-bold text-[var(--accent-text)]">Dodaj Pasażera do ekranu</p>
+          <p className="text-xs font-bold text-(--accent-text)">Dodaj Pasażera do ekranu</p>
           {deferredPrompt ? (
-            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            <p className="mt-0.5 text-xs text-(--text-secondary)">
               Szybki start z ikony na ekranie głównym, jak natywna aplikacja.
             </p>
           ) : (
-            <p className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-[var(--text-secondary)]">
+            <p className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-(--text-secondary)">
               <span>W Safari kliknij</span>
-              <Share className="inline size-3.5 text-[var(--text-primary)]" strokeWidth={2} />
-              <strong className="text-[var(--text-primary)]">Udostępnij</strong>
+              <Share className="inline size-3.5 text-foreground" strokeWidth={2} />
+              <strong className="text-foreground">Udostępnij</strong>
               <span>→</span>
-              <strong className="text-[var(--text-primary)]">Dodaj do ekranu początkowego</strong>.
+              <strong className="text-foreground">Dodaj do ekranu początkowego</strong>.
             </p>
           )}
         </div>
@@ -105,7 +118,7 @@ export function PwaRuntime() {
             <button
               type="button"
               onClick={() => void installApp()}
-              className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[var(--accent-hover)]"
+              className="inline-flex items-center gap-1 rounded-xl bg-(--accent) px-3 py-1.5 text-xs font-bold text-white transition hover:bg-(--accent-hover)"
             >
               <Download className="size-3.5" strokeWidth={2} />
               <span>Instaluj</span>
@@ -115,7 +128,7 @@ export function PwaRuntime() {
             type="button"
             aria-label="Zamknij podpowiedź instalacji"
             onClick={dismiss}
-            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="rounded-lg p-1.5 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-foreground"
           >
             <X className="size-4" strokeWidth={2} />
           </button>

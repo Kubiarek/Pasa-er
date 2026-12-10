@@ -2,12 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { isRailStopId, polishRailConfig } from "@/lib/rail/config";
+import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
 import { getServiceAlerts, matchServiceAlerts } from "@/lib/zditm/alerts";
 import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
 import { zditm } from "@/lib/zditm/config";
 import { getRealtimeTripUpdates, resolveStopRealtime } from "@/lib/zditm/realtime";
 import { getActiveServiceIds } from "@/lib/zditm/schedule";
-import { formatGtfsTime, shiftDateKey, warsawClock } from "@/lib/zditm/service-date";
+import { formatGtfsTime, shiftDateKey, warsawClock, warsawMidnightUnix } from "@/lib/zditm/service-date";
 import { getLiveVehicles, indexVehiclesByTripId } from "@/lib/zditm/vehicles";
 
 export const dynamic = "force-dynamic";
@@ -20,21 +22,35 @@ const NIGHT_OVERFLOW_CUTOFF_SECONDS = 4 * 3600;
 
 export async function GET(request: NextRequest, { params }: RouteContext) {
   try {
-    const { stopId: externalId } = await params;
+    const { stopId: rawExternalId } = await params;
+    let externalId = rawExternalId;
+    try {
+      externalId = decodeURIComponent(rawExternalId);
+    } catch {
+      externalId = rawExternalId;
+    }
+    const isRail = isRailStopId(externalId);
     const lineFilter = request.nextUrl.searchParams.get("line")?.trim() || null;
     const requestedScope = request.nextUrl.searchParams.get("scope") === "all" ? "all" : "single";
     const clock = warsawClock();
     const nowSec = clock.secondsSinceMidnight;
 
     const feed = await db.transitFeed.findUnique({
-      where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
+      where: {
+        provider_city: isRail
+          ? { provider: polishRailConfig.provider, city: polishRailConfig.region }
+          : { provider: zditm.agency, city: "Szczecin" },
+      },
       select: { id: true, validUntil: true },
     });
     if (!feed) {
-      triggerZditmAutoSyncIfStale();
-      return NextResponse.json({ error: "Dane ZDiTM nie zostały jeszcze zaimportowane." }, { status: 503 });
+      if (!isRail) triggerZditmAutoSyncIfStale();
+      return NextResponse.json(
+        { error: isRail ? "Dane kolejowe nie zostały jeszcze zaimportowane." : "Dane ZDiTM nie zostały jeszcze zaimportowane." },
+        { status: 503 },
+      );
     }
-    if (feed.validUntil && feed.validUntil < clock.date) {
+    if (!isRail && feed.validUntil && feed.validUntil < clock.date) {
       triggerZditmAutoSyncIfStale();
     }
 
@@ -45,7 +61,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     const [stop, activeServiceIds, prevActiveServiceIds, nextActiveServiceIds] = await Promise.all([
       db.stop.findUnique({
         where: { feedId_externalId: { feedId: feed.id, externalId } },
-        select: { id: true, externalId: true, name: true, latitude: true, longitude: true },
+        select: { id: true, externalId: true, name: true, latitude: true, longitude: true, parentExternalId: true },
       }),
       getActiveServiceIds(feed.id, clock.date, clock.weekday),
       previousDay ? getActiveServiceIds(feed.id, previousDay.date, previousDay.weekday) : Promise.resolve(new Set<string>()),
@@ -53,10 +69,10 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     ]);
     if (!stop) return NextResponse.json({ error: "Nie znaleziono przystanku." }, { status: 404 });
 
-    // Pobierz wszystkie stanowiska (słupki) tego samego zespołu przystankowego (np. wszystkie perony Placu Rodła!)
+    // Pobierz wszystkie stanowiska (słupki/perony) tego samego zespołu przystankowego / stacji
     const siblingStops = await db.stop.findMany({
       where: { feedId: feed.id, name: { equals: stop.name, mode: "insensitive" } },
-      select: { id: true, externalId: true, name: true, latitude: true, longitude: true },
+      select: { id: true, externalId: true, name: true, latitude: true, longitude: true, parentExternalId: true },
       orderBy: { externalId: "asc" },
     });
     const siblingIds = siblingStops.map((s) => s.id);
@@ -104,6 +120,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
       const headsigns = [...(headsignsByStopId.get(s.id) ?? [])].slice(0, 4);
       return {
         externalId: s.externalId,
+        platformCode: s.parentExternalId,
         name: s.name,
         lat: Number(s.latitude),
         lon: Number(s.longitude),
@@ -133,7 +150,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     const selectDeparture = {
       sequence: true,
       departureSeconds: true,
-      stop: { select: { externalId: true } },
+      stop: { select: { externalId: true, parentExternalId: true } },
       trip: { select: { headsign: true, externalId: true, route: { select: { externalId: true, shortName: true, mode: true } } } },
     };
 
@@ -178,17 +195,39 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
             take: isAllScope ? 60 : 25,
           })
         : Promise.resolve([]),
-      getRealtimeTripUpdates().catch(() => null),
-      getLiveVehicles().catch(() => null),
-      getServiceAlerts().catch(() => null),
+      isRail ? getRailRealtimeTripUpdates().catch(() => null) : getRealtimeTripUpdates().catch(() => null),
+      isRail ? Promise.resolve(null) : getLiveVehicles().catch(() => null),
+      isRail ? Promise.resolve(null) : getServiceAlerts().catch(() => null),
     ]);
 
     const vehiclesByTripId = indexVehiclesByTripId(vehiclesSnapshot);
+    const todayMidnightUnix = warsawMidnightUnix(clock.dateKey);
+    const todayDateCompact = clock.dateKey.replace(/-/g, "");
+    const nextDateCompact = nextDay.dateKey.replace(/-/g, "");
+    const prevDateCompact = previousDay ? previousDay.dateKey.replace(/-/g, "") : "";
 
     const combinedRows = [
-      ...prevOvernightRows.map((row) => ({ ...row, dayOffsetSeconds: -86_400, allowRealtime: true })),
-      ...todayRows.map((row) => ({ ...row, dayOffsetSeconds: 0, allowRealtime: true })),
-      ...nextDayRows.map((row) => ({ ...row, dayOffsetSeconds: 86_400, allowRealtime: nowSec >= 22 * 3600 })),
+      ...prevOvernightRows.map((row) => ({
+        ...row,
+        dayOffsetSeconds: -86_400,
+        allowRealtime: true,
+        dateCompact: prevDateCompact,
+        midnightUnix: previousDay ? warsawMidnightUnix(previousDay.dateKey) : todayMidnightUnix - 86_400,
+      })),
+      ...todayRows.map((row) => ({
+        ...row,
+        dayOffsetSeconds: 0,
+        allowRealtime: true,
+        dateCompact: todayDateCompact,
+        midnightUnix: todayMidnightUnix,
+      })),
+      ...nextDayRows.map((row) => ({
+        ...row,
+        dayOffsetSeconds: 86_400,
+        allowRealtime: nowSec >= 22 * 3600,
+        dateCompact: nextDateCompact,
+        midnightUnix: warsawMidnightUnix(nextDay.dateKey),
+      })),
     ];
 
     const seenKeys = new Set<string>();
@@ -196,13 +235,22 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
       .flatMap((departure) => {
         if (departure.departureSeconds === null) return [];
         const normalizedScheduledSeconds = departure.departureSeconds + departure.dayOffsetSeconds;
-        const tripUpdate = departure.allowRealtime ? realtimeSnapshot?.updates.get(departure.trip.externalId) : undefined;
-        const { delaySeconds: rtDelaySeconds, cancelled } = resolveStopRealtime(tripUpdate, departure.sequence);
-        const liveVehicle = departure.allowRealtime
-          ? (vehiclesByTripId.get(departure.trip.externalId) ?? null)
-          : null;
-        // Czas na żywo pokazujemy wyłącznie, gdy pojazd faktycznie nadaje z radaru GPS (lub przy braku feedu pojazdów).
-        const hasLiveRadar = !vehiclesSnapshot || liveVehicle !== null;
+        const tripUpdate = departure.allowRealtime
+          ? (realtimeSnapshot?.updates.get(`${departure.trip.externalId}:${departure.dateCompact}`) ??
+            realtimeSnapshot?.updates.get(departure.trip.externalId))
+          : undefined;
+        const schedUnix = departure.midnightUnix + departure.departureSeconds;
+        const { delaySeconds: rtDelaySeconds, cancelled } = resolveStopRealtime(
+          tripUpdate,
+          departure.sequence,
+          isRail ? schedUnix : undefined,
+          "departure",
+        );
+        const liveVehicle =
+          !isRail && departure.allowRealtime ? (vehiclesByTripId.get(departure.trip.externalId) ?? null) : null;
+        // Dla ZDiTM czas na żywo pokazujemy wyłącznie, gdy pojazd nadaje z radaru GPS;
+        // dla kolei opóźnienia pochodzą bezpośrednio z oficjalnego feedu PKP PLK GTFS-RT.
+        const hasLiveRadar = isRail || !vehiclesSnapshot || liveVehicle !== null;
         const delaySeconds = !hasLiveRadar ? null : (rtDelaySeconds ?? liveVehicle?.delaySeconds ?? null);
         const actualSeconds = delaySeconds === null ? null : normalizedScheduledSeconds + delaySeconds;
         const effectiveSeconds = actualSeconds ?? normalizedScheduledSeconds;
@@ -218,6 +266,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
           sortSeconds: effectiveSeconds,
           item: {
             platformId: departure.stop.externalId,
+            platformCode: departure.stop.parentExternalId,
             scheduledTime: formatGtfsTime(normalizedScheduledSeconds),
             scheduledSeconds: normalizedScheduledSeconds,
             effectiveSeconds,
@@ -254,8 +303,9 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
 
     return NextResponse.json(
       {
-        source: zditm.agency,
-        stop: { id: stop.externalId, name: stop.name },
+        source: isRail ? polishRailConfig.provider : zditm.agency,
+        isRail,
+        stop: { id: stop.externalId, name: stop.name, platformCode: stop.parentExternalId },
         scope: isAllScope ? "all" : "single",
         platforms,
         availableLines,

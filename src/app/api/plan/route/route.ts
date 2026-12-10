@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
+import { isRailStopId } from "@/lib/rail/config";
+import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
+import { getRailFeedIdCached } from "@/lib/rail/shapes";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { getServiceAlerts } from "@/lib/zditm/alerts";
 import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
 import { zditm } from "@/lib/zditm/config";
@@ -63,6 +67,14 @@ function computeNowRelative(targetDate: Date, clock: WarsawClock): number | null
 }
 
 export async function POST(request: NextRequest) {
+  const rl = checkRateLimit(request, "plan-route", 60, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Zbyt wiele zapytań planowania. Odczekaj chwilę i spróbuj ponownie." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
+
   let body: Body;
   try {
     body = (await request.json()) as Body;
@@ -71,17 +83,44 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    if (!body || !body.origin || !body.destination || !body.origin.label || !body.destination.label) {
+    if (
+      !body ||
+      !body.origin ||
+      !body.destination ||
+      typeof body.origin.label !== "string" ||
+      typeof body.destination.label !== "string" ||
+      !body.origin.label.trim() ||
+      !body.destination.label.trim() ||
+      body.origin.label.length > 160 ||
+      body.destination.label.length > 160
+    ) {
       return NextResponse.json({ error: "Wybierz początek i cel podróży." }, { status: 400 });
+    }
+    for (const pt of [body.origin, body.destination]) {
+      if (pt.latitude !== undefined && (!Number.isFinite(pt.latitude) || Math.abs(pt.latitude) > 90)) {
+        return NextResponse.json({ error: "Nieprawidłowa szerokość geograficzna." }, { status: 400 });
+      }
+      if (pt.longitude !== undefined && (!Number.isFinite(pt.longitude) || Math.abs(pt.longitude) > 180)) {
+        return NextResponse.json({ error: "Nieprawidłowa długość geograficzna." }, { status: 400 });
+      }
     }
 
     const travelStyle: TravelStyle =
       body.mode === "rush" || body.mode === "relaxed" ? body.mode : "optimal";
     const showMore = body.showMore === true;
+    // Automatycznie włącz pociągi, jeśli użytkownik wybrał stację kolejową jako start lub cel!
+    const endpointIsRail = Boolean(
+      body.origin.isRail ||
+        body.destination.isRail ||
+        isRailStopId(body.origin.stopId) ||
+        isRailStopId(body.destination.stopId),
+    );
+    const effectiveIncludeTrains = body.filters?.includeTrains === true || endpointIsRail;
     const filters: RouteFilters = {
       directOnly: body.filters?.directOnly === true,
       tramsOnly: body.filters?.tramsOnly === true,
       excludeFast: body.filters?.excludeFast === true,
+      includeTrains: effectiveIncludeTrains,
     };
 
     const clock = warsawClock();
@@ -118,10 +157,14 @@ export async function POST(request: NextRequest) {
     // Rozgrzej w tle polilinie GTFS (bez blokowania odpowiedzi), żeby mapa trasy otwierała się natychmiast!
     prewarmGtfsShapes();
 
-    const feed = await db.transitFeed.findUnique({
-      where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
-      select: { id: true, validUntil: true },
-    });
+    const [feed, railFeedId] = await Promise.all([
+      db.transitFeed.findUnique({
+        where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
+        select: { id: true, validUntil: true },
+      }),
+      effectiveIncludeTrains ? getRailFeedIdCached() : Promise.resolve(null),
+    ]);
+    const extraFeedIds = railFeedId ? [railFeedId] : undefined;
     if (!feed) {
       triggerZditmAutoSyncIfStale();
       return NextResponse.json(
@@ -150,8 +193,9 @@ export async function POST(request: NextRequest) {
       const cursorNowRel = computeNowRelative(cursorDateObj.date, clock);
       const cursorUseRealtime = cursorNowRel !== null;
 
-      const [realtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
+      const [realtimeSnapshot, railRealtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
         cursorUseRealtime ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
+        cursorUseRealtime && railFeedId ? getRailRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
         cursorUseRealtime ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
         getServiceAlerts().catch(() => null),
         getLinesMeta(),
@@ -161,10 +205,12 @@ export async function POST(request: NextRequest) {
       const excludeKeys = new Set(Array.isArray(cursor.excludeKeys) ? cursor.excludeKeys : []);
       const cursorShared = {
         feedId: feed.id,
+        extraFeedIds,
         nowSeconds: clock.secondsSinceMidnight,
         origin: body.origin,
         destination: body.destination,
         realtimeMap: realtimeSnapshot?.updates ?? null,
+        railRealtimeMap: railRealtimeSnapshot?.updates ?? null,
         vehiclesByTripId,
         allAlerts: alertsSnapshot?.alerts ?? [],
         linesMeta,
@@ -281,8 +327,9 @@ export async function POST(request: NextRequest) {
 
     // --- BAZOWE WYSZUKIWANIE ---
     const useRealtime = nowRelative !== null;
-    const [realtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
+    const [realtimeSnapshot, railRealtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
       useRealtime ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
+      useRealtime && railFeedId ? getRailRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
       useRealtime ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
       getServiceAlerts().catch(() => null),
       getLinesMeta(),
@@ -291,6 +338,7 @@ export async function POST(request: NextRequest) {
     const vehiclesByTripId = vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined;
     const sharedArgs = {
       feedId: feed.id,
+      extraFeedIds,
       serviceDate,
       dateKey,
       weekday,
@@ -300,6 +348,7 @@ export async function POST(request: NextRequest) {
       origin: body.origin,
       destination: body.destination,
       realtimeMap: realtimeSnapshot?.updates ?? null,
+      railRealtimeMap: railRealtimeSnapshot?.updates ?? null,
       vehiclesByTripId,
       allAlerts: alertsSnapshot?.alerts ?? [],
       linesMeta,
@@ -313,6 +362,7 @@ export async function POST(request: NextRequest) {
       direction,
       mode: travelStyle,
       showMore,
+      windowMinutes: effectiveIncludeTrains ? 210 : undefined,
     });
 
     const isSamePlace = result.journeys.length === 0 && result.walkingOption !== null && result.walkingOption.meters < 120;
@@ -479,6 +529,7 @@ export async function POST(request: NextRequest) {
       mode: travelStyle,
       showMore,
       filters,
+      trainsAutoEnabled: endpointIsRail && body.filters?.includeTrains !== true,
       isToday,
       nowRelativeToServiceDate: nowRelative,
       nowSeconds: clock.secondsSinceMidnight,

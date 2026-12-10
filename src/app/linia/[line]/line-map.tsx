@@ -267,7 +267,7 @@ export function LineMap({
   }, [line, ready, router]);
 
   return (
-    <div className="relative mt-4 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+    <div className="relative mt-4 overflow-hidden rounded-2xl border border-(--border-subtle) bg-(--bg-elevated)">
       <div className="h-72 w-full sm:h-80" ref={containerRef} aria-label={`Mapa linii ${line}`} />
       <div className="pointer-events-none absolute top-3 left-3 z-400 flex flex-wrap gap-1.5">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0b0d10]/90 px-2.5 py-1 text-[11px] font-semibold text-[#f3f4f6] tabular-nums shadow-sm">

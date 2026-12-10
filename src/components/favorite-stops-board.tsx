@@ -126,13 +126,13 @@ export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?:
     <section id="ulubione" className="mt-6 scroll-mt-20">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-0.5">
         <div className="flex items-center gap-2">
-          <Star className="size-4 text-[var(--accent)]" strokeWidth={2} />
-          <h2 className="text-sm font-bold text-[var(--text-primary)]">Moje przystanki — na żywo</h2>
+          <Star className="size-4 text-(--accent)" strokeWidth={2} />
+          <h2 className="text-sm font-bold text-foreground">Moje przystanki — na żywo</h2>
         </div>
         {showManageLink && (
           <Link
             href="/ulubione"
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            className="inline-flex items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-1 text-xs font-semibold text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground"
           >
             <Plus className="size-3.5" strokeWidth={2} />
             <span>Dodaj słupek</span>
@@ -141,10 +141,10 @@ export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?:
       </div>
 
       {favorites.length === 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)]/60 px-4 py-3 text-xs text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-(--border-strong) bg-(--bg-card)/60 px-4 py-3 text-xs text-(--text-secondary)">
           <span>Przypnij ulubione słupki przystankowe, aby widzieć tu ich bieżącą tablicę odjazdów.</span>
           {showManageLink && (
-            <Link href="/ulubione" className="font-semibold text-[var(--accent-text)] hover:underline">
+            <Link href="/ulubione" className="font-semibold text-(--accent-text) hover:underline">
               Dodaj przystanek
             </Link>
           )}
@@ -156,19 +156,19 @@ export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?:
             return (
               <article
                 key={fav.stopId}
-                className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]"
+                className="overflow-hidden rounded-xl border border-(--border-subtle) bg-(--bg-card)"
               >
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5">
+                <div className="flex items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-elevated) px-3.5 py-2.5">
                   <Link
                     href={`/przystanek/${encodeURIComponent(fav.stopId)}`}
                     className="group flex min-w-0 flex-1 items-center gap-2"
                   >
                     <div className="min-w-0">
-                      <h3 className="flex items-center gap-1 truncate text-xs font-bold text-[var(--text-primary)] transition group-hover:text-[var(--accent-text)]">
+                      <h3 className="flex items-center gap-1 truncate text-xs font-bold text-foreground transition group-hover:text-(--accent-text)">
                         <span className="truncate">{fav.name}</span>
-                        <ArrowUpRight className="size-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--accent-text)]" strokeWidth={2} />
+                        <ArrowUpRight className="size-3.5 shrink-0 text-(--text-muted) group-hover:text-(--accent-text)" strokeWidth={2} />
                       </h3>
-                      <span className="font-mono text-[10px] text-[var(--text-muted)]">stan. {fav.stopId}</span>
+                      <span className="font-mono text-[10px] text-(--text-muted)">stan. {fav.stopId}</span>
                     </div>
                   </Link>
                   <button
@@ -176,7 +176,7 @@ export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?:
                     onClick={() => toggleFavoriteStop(fav)}
                     title="Odepnij przystanek"
                     aria-label={`Odepnij ${fav.name}`}
-                    className="rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--danger-text)]"
+                    className="rounded-lg p-1 text-(--text-muted) transition hover:bg-(--bg-hover) hover:text-(--danger-text)"
                   >
                     <X className="size-3.5" strokeWidth={2} />
                   </button>
@@ -184,7 +184,7 @@ export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?:
 
                 {/* Kontekstowy alert wyłącznie dla tego przypiętego przystanku */}
                 {state && state.alerts.length > 0 && (
-                  <div className="border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-1.5 text-[11px] font-medium text-[var(--warn-text)]">
+                  <div className="border-b border-(--warn-border) bg-(--warn-soft) px-3.5 py-1.5 text-[11px] font-medium text-(--warn-text)">
                     {state.alerts.map((al) => (
                       <p key={al.id} className="flex items-center gap-1.5 truncate">
                         <AlertTriangle className="size-3 shrink-0" strokeWidth={2} />
@@ -196,13 +196,13 @@ export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?:
                   </div>
                 )}
 
-                <div className="divide-y divide-[var(--border-subtle)] px-3.5">
+                <div className="divide-y divide-(--border-subtle) px-3.5">
                   {!state ? (
-                    <p className="py-3 text-xs text-[var(--text-secondary)]">Pobieram odjazdy…</p>
+                    <p className="py-3 text-xs text-(--text-secondary)">Pobieram odjazdy…</p>
                   ) : state.error ? (
-                    <p className="py-3 text-xs text-[var(--danger-text)]">Nie udało się odświeżyć tablicy.</p>
+                    <p className="py-3 text-xs text-(--danger-text)">Nie udało się odświeżyć tablicy.</p>
                   ) : state.departures.length === 0 ? (
-                    <p className="py-3 text-xs text-[var(--text-secondary)]">Brak kolejnych odjazdów w ciągu 24 h.</p>
+                    <p className="py-3 text-xs text-(--text-secondary)">Brak kolejnych odjazdów w ciągu 24 h.</p>
                   ) : (
                     state.departures.map((dep, idx) => {
                       const countdown =
@@ -226,7 +226,7 @@ export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?:
                                   ? `/pojazd/${dep.vehicleInfo.id}`
                                   : `/przystanek/${encodeURIComponent(fav.stopId)}`
                               }
-                              className="truncate text-xs font-medium text-[var(--text-primary)] transition hover:text-[var(--accent-text)]"
+                              className="truncate text-xs font-medium text-foreground transition hover:text-(--accent-text)"
                             >
                               {dep.headsign ?? "Kierunek w aktualizacji"}
                             </Link>
@@ -235,27 +235,27 @@ export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?:
                                 <span
                                   className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
                                     countdown === "teraz"
-                                      ? "bg-[var(--accent)] text-white"
-                                      : "bg-[var(--bg-elevated)] text-[var(--accent-text)]"
+                                      ? "bg-(--accent) text-white"
+                                      : "bg-(--bg-elevated) text-(--accent-text)"
                                   }`}
                                 >
                                   {countdown}
                                 </span>
                               )}
                               {dep.isNextDay && (
-                                <span className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
+                                <span className="rounded bg-(--bg-elevated) px-1 py-0.5 text-[10px] text-(--text-muted)">
                                   jutro
                                 </span>
                               )}
                               <span
                                 className={`text-xs font-bold ${
                                   dep.cancelled
-                                    ? "text-[var(--danger-text)] line-through"
+                                    ? "text-(--danger-text) line-through"
                                     : delay >= 4
-                                      ? "text-[var(--danger-text)]"
+                                      ? "text-(--danger-text)"
                                       : delay > 0
-                                        ? "text-[var(--warn-text)]"
-                                        : "text-[var(--text-primary)]"
+                                        ? "text-(--warn-text)"
+                                        : "text-foreground"
                                 }`}
                               >
                                 {dep.actualTime ?? dep.scheduledTime}
@@ -263,7 +263,7 @@ export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?:
                               {delay > 0 && (
                                 <span
                                   className={`text-[10px] font-bold ${
-                                    delay >= 4 ? "text-[var(--danger-text)]" : "text-[var(--warn-text)]"
+                                    delay >= 4 ? "text-(--danger-text)" : "text-(--warn-text)"
                                   }`}
                                 >
                                   +{delay}m

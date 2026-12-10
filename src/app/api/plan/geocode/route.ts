@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { checkRateLimit } from "@/lib/rate-limit";
+
 export const dynamic = "force-dynamic";
 
 type GeocodeResult = {
@@ -168,9 +170,20 @@ async function queryPhoton(url: string): Promise<PhotonFeature[]> {
  * oraz natychmiast odnajduje adresy w gminach ościennych (np. Genewska 36 -> Mierzyn).
  */
 export async function GET(request: NextRequest) {
+  const rl = checkRateLimit(request, "plan-geocode", 90, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { results: [], error: "Zbyt wiele zapytań wyszukiwania. Spróbuj za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
+
   const query = request.nextUrl.searchParams.get("q")?.trim();
   if (!query || query.length < 2) {
     return NextResponse.json({ results: [], source: "photon" });
+  }
+  if (query.length > 120) {
+    return NextResponse.json({ results: [], error: "Zapytanie jest zbyt długie." }, { status: 400 });
   }
 
   const cacheKey = normalizeStr(query);

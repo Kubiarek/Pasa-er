@@ -7,10 +7,14 @@ export type CachedStopEntry = {
   normalized: string;
   latitude: number;
   longitude: number;
+  parentExternalId: string | null;
 };
 
-type StopsIndexCache = { feedId: string; savedAt: number; stops: CachedStopEntry[] } | null;
-const globalForStops = globalThis as unknown as { __pasazerStopsIndex?: StopsIndexCache };
+type StopsIndexCacheEntry = { savedAt: number; stops: CachedStopEntry[] };
+const globalForStops = globalThis as unknown as {
+  __pasazerStopsIndexMap?: Map<string, StopsIndexCacheEntry>;
+};
+const stopsIndexMap = (globalForStops.__pasazerStopsIndexMap ??= new Map<string, StopsIndexCacheEntry>());
 const STOPS_CACHE_TTL_MS = 10 * 60_000;
 
 export function normalizePolishSearch(value: string): string {
@@ -22,13 +26,13 @@ export function normalizePolishSearch(value: string): string {
 }
 
 export async function getStopsSearchIndex(feedId: string): Promise<CachedStopEntry[]> {
-  const cached = globalForStops.__pasazerStopsIndex ?? null;
-  if (cached && cached.feedId === feedId && Date.now() - cached.savedAt < STOPS_CACHE_TTL_MS) {
+  const cached = stopsIndexMap.get(feedId);
+  if (cached && Date.now() - cached.savedAt < STOPS_CACHE_TTL_MS) {
     return cached.stops;
   }
   const rows = await db.stop.findMany({
     where: { feedId },
-    select: { id: true, externalId: true, name: true, latitude: true, longitude: true },
+    select: { id: true, externalId: true, name: true, latitude: true, longitude: true, parentExternalId: true },
   });
   const stops = rows.map((stop) => ({
     id: stop.id,
@@ -37,11 +41,12 @@ export async function getStopsSearchIndex(feedId: string): Promise<CachedStopEnt
     normalized: normalizePolishSearch(stop.name.trim()),
     latitude: Number(stop.latitude),
     longitude: Number(stop.longitude),
+    parentExternalId: stop.parentExternalId,
   }));
-  globalForStops.__pasazerStopsIndex = { feedId, savedAt: Date.now(), stops };
+  stopsIndexMap.set(feedId, { savedAt: Date.now(), stops });
   return stops;
 }
 
 export function invalidateStopsSearchIndex() {
-  globalForStops.__pasazerStopsIndex = null;
+  stopsIndexMap.clear();
 }

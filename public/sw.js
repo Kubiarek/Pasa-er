@@ -1,25 +1,25 @@
-const CACHE_NAME = "pasazer-shell-v3";
+const CACHE_NAME = "pasazer-shell-v4";
 const SHELL_URLS = ["/icons/icon-192.png", "/icons/icon-512.png"];
 
 const OFFLINE_HTML = `<!DOCTYPE html>
 <html lang="pl">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <title>Pasażer — brak połączenia</title>
   <style>
-    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #f7f8f6; color: #14211d; display: grid; place-items: center; min-height: 100vh; padding: 24px; }
-    .card { max-width: 380px; background: #fff; border: 1px solid #dce3de; border-radius: 24px; padding: 28px; text-align: center; }
-    h1 { font-size: 20px; margin: 0 0 10px; }
-    p { font-size: 14px; color: #52615b; line-height: 1.5; margin: 0 0 18px; }
-    button { background: #29725a; color: #fff; border: 0; border-radius: 12px; padding: 10px 18px; font-weight: 600; cursor: pointer; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b0d10; color: #f3f4f6; display: grid; place-items: center; min-height: 100vh; padding: 24px; }
+    .card { max-width: 380px; background: #14171d; border: 1px solid rgba(255,255,255,0.08); border-radius: 20px; padding: 28px; text-align: center; }
+    h1 { font-size: 19px; margin: 0 0 10px; letter-spacing: -0.02em; }
+    p { font-size: 14px; color: #9ca3af; line-height: 1.5; margin: 0 0 20px; }
+    .btn { display: inline-block; background: #10b981; color: #fff; text-decoration: none; border-radius: 12px; padding: 10px 18px; font-weight: 600; font-size: 14px; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Brak połączenia z internetem</h1>
     <p>Pasażer potrzebuje połączenia z siecią, aby pobrać bieżące odjazdy i pozycje pojazdów ZDiTM Szczecin.</p>
-    <button onclick="location.reload()">Spróbuj ponownie</button>
+    <a class="btn" href="">Spróbuj ponownie</a>
   </div>
 </body>
 </html>`;

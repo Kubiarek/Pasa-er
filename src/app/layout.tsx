@@ -64,7 +64,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
-      <body className="flex min-h-full flex-col bg-[var(--bg-app)] text-[var(--text-primary)] pb-[calc(4.25rem+env(safe-area-inset-bottom))] md:pb-0">
+      <body className="flex min-h-full flex-col bg-background text-foreground pb-[calc(4.25rem+env(safe-area-inset-bottom))] md:pb-0">
         <NavigationTracker />
         {children}
         <MobileBottomNav />

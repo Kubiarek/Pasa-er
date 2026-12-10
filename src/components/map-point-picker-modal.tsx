@@ -140,52 +140,52 @@ export function MapPointPickerModal({
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="fixed inset-0 z-[60] flex items-end justify-center bg-black/70 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+      className="fixed inset-0 z-60 flex items-end justify-center bg-black/70 p-0 backdrop-blur-xs sm:items-center sm:p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="flex h-[82dvh] max-h-[82dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-2xl sm:rounded-2xl">
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3">
+      <div className="flex h-[82dvh] max-h-[82dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-(--border-strong) bg-(--bg-card) shadow-2xl sm:rounded-2xl">
+        <div className="flex items-center justify-between gap-3 border-b border-(--border-subtle) px-4 py-3">
           <div className="flex items-center gap-2">
-            <MapPin className="size-4 text-[var(--accent)]" strokeWidth={2} />
-            <h2 className="text-sm font-bold text-[var(--text-primary)]">{title}</h2>
+            <MapPin className="size-4 text-(--accent)" strokeWidth={2} />
+            <h2 className="text-sm font-bold text-foreground">{title}</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Zamknij wybór punktu"
-            className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-foreground"
           >
             <X className="size-4" strokeWidth={2} />
           </button>
         </div>
 
-        <div className="relative min-h-0 flex-1 bg-[var(--bg-elevated)]">
+        <div className="relative min-h-0 flex-1 bg-(--bg-elevated)">
           <div ref={containerRef} className="h-full w-full" />
-          <div className="pointer-events-none absolute top-3 left-3 z-10 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)]/90 px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] backdrop-blur-xs">
+          <div className="pointer-events-none absolute top-3 left-3 z-10 rounded-lg border border-(--border-strong) bg-(--bg-card)/90 px-2.5 py-1.5 text-[11px] font-medium text-foreground backdrop-blur-xs">
             Kliknij na mapie lub przeciągnij znacznik
           </div>
         </div>
 
-        <div className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 pb-[max(0.9rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2.5 border-t border-(--border-subtle) bg-(--bg-card) p-3.5 pb-[max(0.9rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 text-xs">
             {loadingNearest ? (
-              <p className="text-[var(--text-secondary)]">Sprawdzam najbliższy przystanek…</p>
+              <p className="text-(--text-secondary)">Sprawdzam najbliższy przystanek…</p>
             ) : nearest ? (
               <>
-                <p className="truncate font-semibold text-[var(--text-primary)]">
+                <p className="truncate font-semibold text-foreground">
                   Najbliżej: {nearest.name}
                 </p>
-                <p className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--text-secondary)] tabular-nums">
-                  <Navigation className="size-3 text-[var(--accent)]" strokeWidth={2} />
+                <p className="mt-0.5 flex items-center gap-1 text-[11px] text-(--text-secondary) tabular-nums">
+                  <Navigation className="size-3 text-(--accent)" strokeWidth={2} />
                   <span>
                     ok. {nearest.walkMinutes} min pieszo ({nearest.meters} m)
                   </span>
                 </p>
               </>
             ) : (
-              <p className="text-[var(--text-secondary)] tabular-nums">
+              <p className="text-(--text-secondary) tabular-nums">
                 {selected[0].toFixed(5)}, {selected[1].toFixed(5)}
               </p>
             )}
@@ -193,7 +193,7 @@ export function MapPointPickerModal({
           <button
             type="button"
             onClick={handleConfirm}
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 text-xs font-bold text-white transition hover:bg-[var(--accent-hover)]"
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-(--accent) px-4 text-xs font-bold text-white transition hover:bg-(--accent-hover)"
           >
             <Check className="size-4" strokeWidth={2.2} />
             <span>Wybierz punkt</span>

@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Bell,
+  BellRing,
   ChevronRight,
   Clock,
   Compass,
@@ -20,6 +22,8 @@ import {
 } from "lucide-react";
 
 import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
+import { cancelDepartureReminder, scheduleDepartureReminder, triggerHaptic } from "@/lib/native-bridge";
+import { formatStopPlatformLabel } from "@/lib/rail/config";
 import { JourneyRouteMap } from "./journey-route-map";
 import { TicketAssistantModal } from "./ticket-assistant-modal";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "./vehicle-amenities";
@@ -39,6 +43,7 @@ export type DetailStopPoint = {
   name: string;
   walkMinutes: number;
   walkMeters: number;
+  platformCode?: string | null;
 };
 
 export type DetailLeg = {
@@ -141,6 +146,7 @@ export function JourneyDetailsModal({
 }) {
   const [mapExpanded, setMapExpanded] = useState(initialTab === "map");
   const [ticketOpen, setTicketOpen] = useState(false);
+  const [reminderStatus, setReminderStatus] = useState<"idle" | "set" | "denied">("idle");
   const [planBState, setPlanBState] = useState<
     Record<number, { loading: boolean; items: PlanBAlternative[]; error?: string }>
   >({});
@@ -208,22 +214,22 @@ export function JourneyDetailsModal({
           if (event.target === event.currentTarget) onClose();
         }}
       >
-        <div className="flex h-[92dvh] max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-2xl sm:h-[86dvh] sm:max-h-[86dvh] sm:rounded-2xl lg:max-w-5xl">
+        <div className="flex h-[92dvh] max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-(--border-strong) bg-(--bg-card) shadow-2xl sm:h-[86dvh] sm:max-h-[86dvh] sm:rounded-2xl lg:max-w-5xl">
           {/* Nagłówek szczegółów + przycisk Jaki bilet? */}
-          <div className="flex shrink-0 items-start justify-between gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 sm:px-5 sm:py-3.5">
+          <div className="flex shrink-0 items-start justify-between gap-2.5 border-b border-(--border-subtle) bg-(--bg-elevated) px-3.5 py-2.5 sm:px-5 sm:py-3.5">
             <div className="min-w-0">
-              <p className="truncate text-xs font-medium text-[var(--text-secondary)]">
+              <p className="truncate text-xs font-medium text-(--text-secondary)">
                 {originLabel} → {destinationLabel}
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
-                <span className="text-xl font-bold tracking-tight text-[var(--text-primary)] tabular-nums sm:text-2xl">
+                <span className="text-xl font-bold tracking-tight text-foreground tabular-nums sm:text-2xl">
                   {toClock(journey.totalDepartureSeconds)} → {toClock(journey.totalArrivalSeconds)}
                 </span>
-                <span className="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-bold text-[var(--accent-text)] tabular-nums">
+                <span className="rounded-lg border border-(--accent-border) bg-(--accent-soft) px-2 py-0.5 text-xs font-bold text-(--accent-text) tabular-nums">
                   {journey.totalDurationMinutes} min
                 </span>
                 {typeof journey.arriveLateByMinutes === "number" && journey.arriveLateByMinutes > 0 && (
-                  <span className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-0.5 text-xs font-bold text-[var(--danger-text)] tabular-nums">
+                  <span className="rounded-lg border border-(--danger-border) bg-(--danger-soft) px-2 py-0.5 text-xs font-bold text-(--danger-text) tabular-nums">
                     +{journey.arriveLateByMinutes} min po czasie
                   </span>
                 )}
@@ -231,8 +237,8 @@ export function JourneyDetailsModal({
                   <span
                     className={`rounded-lg border px-2 py-0.5 text-xs font-semibold tabular-nums ${
                       journey.lowArriveMargin
-                        ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn-text)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
+                        ? "border-(--warn-border) bg-(--warn-soft) text-(--warn-text)"
+                        : "border-(--border-subtle) bg-(--bg-card) text-(--text-secondary)"
                     }`}
                   >
                     {journey.arriveBeforeMinutes === 0
@@ -243,20 +249,74 @@ export function JourneyDetailsModal({
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
-                onClick={() => setTicketOpen(true)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
+                onClick={async () => {
+                  const seed = `${journey.totalDepartureSeconds}-${journey.legs.map((l) => l.tripExternalId).join("-")}`;
+                  const reminderId =
+                    Math.abs(Array.from(seed).reduce<number>((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7)) %
+                    1_000_000;
+                  if (reminderStatus === "set") {
+                    triggerHaptic("selection");
+                    await cancelDepartureReminder(reminderId);
+                    setReminderStatus("idle");
+                    return;
+                  }
+                  const first = journey.legs[0];
+                  const now = new Date();
+                  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+                  const targetMs = midnight + journey.totalDepartureSeconds * 1000 - 3 * 60_000;
+                  const fireAtMs = targetMs > Date.now() + 10_000 ? targetMs : Date.now() + 60_000;
+                  const res = await scheduleDepartureReminder({
+                    id: reminderId,
+                    title: first ? `Za chwilę: linia ${first.line}` : "Czas ruszać!",
+                    body: `${originLabel} → ${destinationLabel} (${toClock(journey.totalDepartureSeconds)} → ${toClock(journey.totalArrivalSeconds)})`,
+                    fireAtMs,
+                  });
+                  setReminderStatus(res.scheduled ? "set" : "denied");
+                }}
+                title={
+                  reminderStatus === "set"
+                    ? "Przypomnienie ustawione (kliknij, aby anulować)"
+                    : reminderStatus === "denied"
+                      ? "Brak zgody na powiadomienia w przeglądarce"
+                      : "Przypomnij 3 min przed wyjściem / odjazdem"
+                }
+                aria-label="Przypomnij przed odjazdem"
+                className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition ${
+                  reminderStatus === "set"
+                    ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
+                    : reminderStatus === "denied"
+                      ? "border-(--warn-border) bg-(--warn-soft) text-(--warn-text)"
+                      : "border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
+                }`}
               >
-                <Ticket className="size-3.5 text-[var(--accent)]" strokeWidth={2} />
+                {reminderStatus === "set" ? (
+                  <BellRing className="size-3.5" strokeWidth={2} />
+                ) : (
+                  <Bell className="size-3.5" strokeWidth={2} />
+                )}
+                <span className="hidden sm:inline">
+                  {reminderStatus === "set" ? "Ustawiono" : reminderStatus === "denied" ? "Zablok." : "Przypomnij"}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("light");
+                  setTicketOpen(true);
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-(--border-strong) bg-(--bg-card) px-2.5 text-xs font-semibold text-foreground transition hover:border-(--accent-border) hover:text-(--accent-text) sm:px-3"
+              >
+                <Ticket className="size-3.5 text-(--accent)" strokeWidth={2} />
                 <span>Jaki bilet?</span>
               </button>
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Zamknij szczegóły połączenia"
-                className="flex size-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                className="flex size-9 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground"
               >
                 <X className="size-4" strokeWidth={2} />
               </button>
@@ -267,19 +327,19 @@ export function JourneyDetailsModal({
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-[1fr_1.05fr]">
             {/* Panel 1: Lista odcinków i przystanków (na mobile pod mapą, na desktopie po lewej) */}
             <div
-              className={`order-2 min-h-0 flex-1 space-y-3.5 overflow-y-auto px-3.5 py-3.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-4 lg:order-1 lg:h-full lg:border-r lg:border-[var(--border-subtle)] ${
+              className={`order-2 min-h-0 flex-1 space-y-3.5 overflow-y-auto px-3.5 py-3.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-4 lg:order-1 lg:h-full lg:border-r lg:border-(--border-subtle) ${
                 mapExpanded ? "hidden lg:block" : "block"
               }`}
             >
               {journey.bunchingNote && (
-                <div className="flex items-center gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-xs font-semibold text-[var(--accent-text)]">
+                <div className="flex items-center gap-2 rounded-xl border border-(--accent-border) bg-(--accent-soft) px-3.5 py-2.5 text-xs font-semibold text-(--accent-text)">
                   <Users className="size-4 shrink-0" strokeWidth={2} />
                   <span>{journey.bunchingNote}</span>
                 </div>
               )}
 
               {journey.alerts.length > 0 && (
-                <div className="space-y-1.5 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-3 text-xs text-[var(--warn-text)]">
+                <div className="space-y-1.5 rounded-xl border border-(--warn-border) bg-(--warn-soft) px-3.5 py-3 text-xs text-(--warn-text)">
                   {journey.alerts.map((alert) => (
                     <div key={alert.id}>
                       <p className="flex items-center gap-1.5 font-bold">
@@ -289,7 +349,7 @@ export function JourneyDetailsModal({
                         </span>
                       </p>
                       {alert.description && (
-                        <p className="mt-1 leading-5 text-[var(--text-secondary)]">{alert.description}</p>
+                        <p className="mt-1 leading-5 text-(--text-secondary)">{alert.description}</p>
                       )}
                     </div>
                   ))}
@@ -297,27 +357,29 @@ export function JourneyDetailsModal({
               )}
 
               {firstLeg && firstLeg.board.walkMinutes > 0 && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
-                  <Footprints className="mt-0.5 size-4 shrink-0 text-[var(--accent)]" strokeWidth={1.9} />
+                <div className="flex items-start gap-2.5 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3.5 py-2.5 text-xs text-(--text-secondary)">
+                  <Footprints className="mt-0.5 size-4 shrink-0 text-(--accent)" strokeWidth={1.9} />
                   <div>
-                    <span className="font-bold text-[var(--text-primary)] tabular-nums">
+                    <span className="font-bold text-foreground tabular-nums">
                       {toClock(journey.totalDepartureSeconds)}
                     </span>{" "}
                     Wyjdź pieszo ({firstLeg.board.walkMinutes} min
                     {firstLeg.board.walkMeters > 0 ? ` · ${firstLeg.board.walkMeters} m` : ""}) →{" "}
-                    <span className="font-bold text-[var(--text-primary)] tabular-nums">
+                    <span className="font-bold text-foreground tabular-nums">
                       {toClock(firstLeg.departureSeconds)}
                     </span>{" "}
                     <Link
                       href={`/przystanek/${encodeURIComponent(firstLeg.board.externalId)}`}
                       onClick={onClose}
-                      className="font-semibold text-[var(--accent-text)] hover:underline"
+                      className="font-semibold text-(--accent-text) hover:underline"
                     >
                       {firstLeg.board.name}
                     </Link>{" "}
-                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                      (stan. {firstLeg.board.externalId})
-                    </span>
+                    {formatStopPlatformLabel(firstLeg.board.externalId, firstLeg.board.platformCode) && (
+                      <span className="font-mono text-[11px] text-(--text-muted)">
+                        ({formatStopPlatformLabel(firstLeg.board.externalId, firstLeg.board.platformCode)})
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
@@ -335,10 +397,10 @@ export function JourneyDetailsModal({
                       <div
                         className={`rounded-xl border px-3.5 py-3 text-xs ${
                           isThreatened
-                            ? "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-text)]"
+                            ? "border-(--danger-border) bg-(--danger-soft) text-(--danger-text)"
                             : isTight
-                              ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn-text)]"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                              ? "border-(--warn-border) bg-(--warn-soft) text-(--warn-text)"
+                              : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary)"
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -379,14 +441,32 @@ export function JourneyDetailsModal({
                                       </span>
                                     )}
                                     <span>
-                                      → <strong className="text-[var(--text-primary)]">{leg.board.name}</strong> (stan.{" "}
-                                      <strong className="font-mono">{leg.board.externalId}</strong>)
+                                      → <strong className="text-foreground">{leg.board.name}</strong>
+                                      {formatStopPlatformLabel(leg.board.externalId, leg.board.platformCode) && (
+                                        <>
+                                          {" "}
+                                          (
+                                          <strong className="font-mono">
+                                            {formatStopPlatformLabel(leg.board.externalId, leg.board.platformCode)}
+                                          </strong>
+                                          )
+                                        </>
+                                      )}
                                     </span>
                                   </>
                                 ) : (
                                   <span>
-                                    Z tego samego słupka (stan.{" "}
-                                    <strong className="font-mono">{leg.board.externalId}</strong>)
+                                    {leg.mode === "TRAIN" ? "Przesiadka na stacji" : "Z tego samego słupka"}
+                                    {formatStopPlatformLabel(leg.board.externalId, leg.board.platformCode) && (
+                                      <>
+                                        {" "}
+                                        (
+                                        <strong className="font-mono">
+                                          {formatStopPlatformLabel(leg.board.externalId, leg.board.platformCode)}
+                                        </strong>
+                                        )
+                                      </>
+                                    )}
                                   </span>
                                 )}
                               </p>
@@ -398,7 +478,7 @@ export function JourneyDetailsModal({
                               type="button"
                               disabled={planB?.loading}
                               onClick={() => void loadPlanB(legIndex, leg)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-current/30 bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--text-primary)] transition hover:border-[var(--accent-border)]"
+                              className="inline-flex items-center gap-1 rounded-lg border border-current/30 bg-(--bg-card) px-2.5 py-1 text-[11px] font-bold text-foreground transition hover:border-(--accent-border)"
                             >
                               <RefreshCw className={`size-3 ${planB?.loading ? "animate-spin" : ""}`} strokeWidth={2} />
                               <span>{planB?.loading ? "Szukam…" : "Pokaż Plan B"}</span>
@@ -408,20 +488,20 @@ export function JourneyDetailsModal({
 
                         {planB && !planB.loading && (
                           <div className="mt-2.5 space-y-1.5 border-t border-current/15 pt-2.5">
-                            <p className="text-[11px] font-bold text-[var(--text-primary)]">
+                            <p className="text-[11px] font-bold text-foreground">
                               Plan B z węzła {leg.board.name}:
                             </p>
                             {planB.error ? (
                               <p className="text-[11px]">{planB.error}</p>
                             ) : planB.items.length === 0 ? (
-                              <p className="text-[11px] text-[var(--text-secondary)]">
+                              <p className="text-[11px] text-(--text-secondary)">
                                 Brak szybszych zapasowych odjazdów w najbliższych 90 min.
                               </p>
                             ) : (
                               planB.items.map((alt) => (
                                 <div
                                   key={alt.journeyKey}
-                                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2 text-xs text-[var(--text-primary)]"
+                                  className="flex items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-2 text-xs text-foreground"
                                 >
                                   <div className="flex min-w-0 items-center gap-2">
                                     <div className="flex items-center gap-1">
@@ -434,8 +514,11 @@ export function JourneyDetailsModal({
                                         </span>
                                       ))}
                                     </div>
-                                    <span className="truncate text-[11px] text-[var(--text-secondary)]">
-                                      stan. {alt.boardStopId} · {alt.direction ?? "do celu"}
+                                    <span className="truncate text-[11px] text-(--text-secondary)">
+                                      {formatStopPlatformLabel(alt.boardStopId)
+                                        ? `${formatStopPlatformLabel(alt.boardStopId)} · `
+                                        : ""}
+                                      {alt.direction ?? "do celu"}
                                     </span>
                                   </div>
                                   <span className="shrink-0 font-bold tabular-nums">
@@ -449,32 +532,52 @@ export function JourneyDetailsModal({
                       </div>
                     )}
 
-                    <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5">
+                    <section className="rounded-xl border border-(--border-subtle) bg-(--bg-elevated) p-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
-                          <Link
-                            href={`/linia/${encodeURIComponent(leg.line)}`}
-                            onClick={onClose}
-                            className={`rounded-lg px-2.5 py-0.5 text-sm font-bold tabular-nums transition ${lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))}`}
-                          >
-                            {leg.line}
-                          </Link>
-                          <span className="text-sm font-bold text-[var(--text-primary)]">
+                          {leg.mode === "TRAIN" ? (
+                            <span
+                              className={`rounded-lg px-2.5 py-0.5 text-sm font-bold tabular-nums ${lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))}`}
+                            >
+                              {leg.line}
+                            </span>
+                          ) : (
+                            <Link
+                              href={`/linia/${encodeURIComponent(leg.line)}`}
+                              onClick={onClose}
+                              className={`rounded-lg px-2.5 py-0.5 text-sm font-bold tabular-nums transition ${lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))}`}
+                            >
+                              {leg.line}
+                            </Link>
+                          )}
+                          <span className="text-sm font-bold text-foreground">
                             {leg.direction ?? "kierunek w aktualizacji"}
                           </span>
                         </div>
-                        <span className="text-xs font-medium text-[var(--text-secondary)] tabular-nums">
+                        <span className="text-xs font-medium text-(--text-secondary) tabular-nums">
                           {leg.stopsCount}{" "}
-                          {leg.stopsCount === 1 ? "przystanek" : leg.stopsCount < 5 ? "przystanki" : "przystanków"}
+                          {leg.mode === "TRAIN"
+                            ? leg.stopsCount === 1
+                              ? "stacja"
+                              : leg.stopsCount < 5
+                                ? "stacje"
+                                : "stacji"
+                            : leg.stopsCount === 1
+                              ? "przystanek"
+                              : leg.stopsCount < 5
+                                ? "przystanki"
+                                : "przystanków"}
                         </span>
                       </div>
 
-                      <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
-                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 font-mono font-semibold text-[var(--text-primary)]">
-                          Wsiadasz: stan. {leg.board.externalId}
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-(--text-secondary)">
+                        <span className="rounded-md border border-(--border-subtle) bg-(--bg-card) px-2 py-0.5 font-mono font-semibold text-foreground">
+                          Wsiadasz:{" "}
+                          {formatStopPlatformLabel(leg.board.externalId, leg.board.platformCode) ?? leg.board.name}
                         </span>
-                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 font-mono text-[var(--text-secondary)]">
-                          Wysiadasz: stan. {leg.alight.externalId}
+                        <span className="rounded-md border border-(--border-subtle) bg-(--bg-card) px-2 py-0.5 font-mono text-(--text-secondary)">
+                          Wysiadasz:{" "}
+                          {formatStopPlatformLabel(leg.alight.externalId, leg.alight.platformCode) ?? leg.alight.name}
                         </span>
                       </div>
 
@@ -484,7 +587,7 @@ export function JourneyDetailsModal({
                         <div
                           className={`mt-2.5 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
                             leg.onDemand.tooLateToOrder
-                              ? "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-text)]"
+                              ? "border-(--danger-border) bg-(--danger-soft) text-(--danger-text)"
                               : "border-[#7C3AED]/35 bg-[#7C3AED]/12 text-[#C4B5FD] light:text-[#5B21B6]"
                           }`}
                         >
@@ -535,14 +638,14 @@ export function JourneyDetailsModal({
                                 }
                               />
                               <div className="flex min-w-0 items-center gap-2.5">
-                                <span className="w-11 shrink-0 font-bold text-[var(--text-secondary)] tabular-nums">
+                                <span className="w-11 shrink-0 font-bold text-(--text-secondary) tabular-nums">
                                   {stop.time}
                                 </span>
                                 <Link
                                   href={`/przystanek/${encodeURIComponent(stop.externalId)}`}
                                   onClick={onClose}
-                                  className={`truncate transition hover:text-[var(--accent-text)] hover:underline ${
-                                    isEdge ? "text-sm font-bold text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
+                                  className={`truncate transition hover:text-(--accent-text) hover:underline ${
+                                    isEdge ? "text-sm font-bold text-foreground" : "text-(--text-secondary)"
                                   }`}
                                 >
                                   {stop.name}
@@ -551,9 +654,16 @@ export function JourneyDetailsModal({
                               <Link
                                 href={`/przystanek/${encodeURIComponent(stop.externalId)}`}
                                 onClick={onClose}
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent-text)]"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-medium text-(--text-muted) transition hover:bg-(--bg-hover) hover:text-(--accent-text)"
                               >
-                                <span>{isEdge ? `stan. ${stop.externalId}` : "odjazdy"}</span>
+                                <span>
+                                  {isEdge
+                                    ? (formatStopPlatformLabel(
+                                        stop.externalId,
+                                        isFirst ? leg.board.platformCode : leg.alight.platformCode,
+                                      ) ?? "odjazdy")
+                                    : "odjazdy"}
+                                </span>
                                 <ChevronRight className="size-3" strokeWidth={2} />
                               </Link>
                             </li>
@@ -566,10 +676,10 @@ export function JourneyDetailsModal({
               })}
 
               {lastLeg && lastLeg.alight.walkMinutes > 0 && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
-                  <Footprints className="mt-0.5 size-4 shrink-0 text-[var(--accent)]" strokeWidth={1.9} />
+                <div className="flex items-start gap-2.5 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3.5 py-2.5 text-xs text-(--text-secondary)">
+                  <Footprints className="mt-0.5 size-4 shrink-0 text-(--accent)" strokeWidth={1.9} />
                   <div>
-                    <span className="font-bold text-[var(--text-primary)] tabular-nums">
+                    <span className="font-bold text-foreground tabular-nums">
                       {toClock(lastLeg.arrivalSeconds)}
                     </span>{" "}
                     Dojście pieszo do celu ({lastLeg.alight.walkMinutes} min
@@ -577,27 +687,31 @@ export function JourneyDetailsModal({
                     <Link
                       href={`/przystanek/${encodeURIComponent(lastLeg.alight.externalId)}`}
                       onClick={onClose}
-                      className="font-semibold text-[var(--accent-text)] hover:underline"
+                      className="font-semibold text-(--accent-text) hover:underline"
                     >
                       {lastLeg.alight.name}
                     </Link>{" "}
                     →{" "}
-                    <span className="font-bold text-[var(--text-primary)] tabular-nums">
+                    <span className="font-bold text-foreground tabular-nums">
                       {toClock(journey.totalArrivalSeconds)}
                     </span>
                   </div>
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs">
-                <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
-                  <Clock className="size-3.5 text-[var(--accent)]" strokeWidth={2} />
-                  <span>Nie wiesz jaki bilet ZDiTM skasować?</span>
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3.5 py-2.5 text-xs">
+                <span className="flex items-center gap-1.5 text-(--text-secondary)">
+                  <Clock className="size-3.5 text-(--accent)" strokeWidth={2} />
+                  <span>
+                    {journey.legs.some((l) => l.mode === "TRAIN")
+                      ? "Nie wiesz jaki bilet kupić na tę trasę?"
+                      : "Nie wiesz jaki bilet ZDiTM skasować?"}
+                  </span>
                 </span>
                 <button
                   type="button"
                   onClick={() => setTicketOpen(true)}
-                  className="font-bold text-[var(--accent-text)] hover:underline"
+                  className="font-bold text-(--accent-text) hover:underline"
                 >
                   Sprawdź bilet
                 </button>
@@ -606,7 +720,7 @@ export function JourneyDetailsModal({
 
             {/* Panel 2: Interaktywna mapa trasy i GPS — na mobile widoczna od razu u góry (jak w Jakdojade), z przyciskiem powiększenia */}
             <div
-              className={`relative order-1 flex flex-col border-b border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 sm:p-4 lg:order-2 lg:h-full lg:border-b-0 ${
+              className={`relative order-1 flex flex-col border-b border-(--border-subtle) bg-background p-2.5 sm:p-4 lg:order-2 lg:h-full lg:border-b-0 ${
                 mapExpanded
                   ? "min-h-0 flex-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
                   : "h-[38dvh] min-h-56 shrink-0 lg:h-full lg:min-h-0"
@@ -623,9 +737,12 @@ export function JourneyDetailsModal({
               />
               <button
                 type="button"
-                onClick={() => setMapExpanded((prev) => !prev)}
+                onClick={() => {
+                  triggerHaptic("selection");
+                  setMapExpanded((prev) => !prev);
+                }}
                 aria-label={mapExpanded ? "Pokaż listę przystanków" : "Powiększ mapę na cały ekran"}
-                className="absolute right-4 bottom-11 z-400 inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)]/95 px-2.5 py-1.5 text-[11px] font-bold text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] lg:hidden"
+                className="absolute right-4 bottom-11 z-400 inline-flex items-center gap-1 rounded-lg border border-(--border-strong) bg-(--bg-card)/95 px-2.5 py-1.5 text-[11px] font-bold text-foreground shadow-md backdrop-blur-xs transition hover:border-(--accent-border) lg:hidden"
               >
                 {mapExpanded ? (
                   <>

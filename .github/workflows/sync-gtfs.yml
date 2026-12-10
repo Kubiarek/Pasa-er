@@ -21,7 +21,7 @@ jobs:
           cache: "npm"
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Push Prisma schema
         env:
@@ -32,3 +32,8 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: npm run gtfs:import-network
+
+      - name: Import latest Zachodniopomorskie Rail GTFS (Polregio / SKM / PKP IC)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run gtfs:import-rail

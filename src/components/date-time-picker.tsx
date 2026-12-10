@@ -228,8 +228,8 @@ export function DateTimePicker({
         }}
         className={`flex h-10 w-full items-center justify-between gap-2 rounded-xl border px-3 text-xs font-semibold transition ${
           open || timeType === "arrive" || !isLiveNow
-            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-            : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+            ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
+            : "border-(--border-subtle) bg-(--bg-elevated) text-foreground hover:border-(--border-strong)"
         }`}
       >
         <span className="flex min-w-0 items-center gap-2">
@@ -249,28 +249,28 @@ export function DateTimePicker({
             className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"
             onClick={() => setOpen(false)}
           />
-          <div className="fixed inset-x-0 bottom-0 z-50 max-h-[84dvh] overflow-y-auto rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl md:absolute md:inset-x-auto md:bottom-auto md:left-0 md:top-full md:mt-2 md:w-[340px] md:rounded-2xl md:p-4">
+          <div className="fixed inset-x-0 bottom-0 z-50 max-h-[84dvh] overflow-y-auto rounded-t-2xl border border-(--border-strong) bg-(--bg-card) p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl md:absolute md:inset-x-auto md:bottom-auto md:left-0 md:top-full md:mt-2 md:w-85 md:rounded-2xl md:p-4">
             <div className="mb-3 flex items-center justify-between md:hidden">
-              <span className="text-sm font-bold text-[var(--text-primary)]">Czas podróży</span>
+              <span className="text-sm font-bold text-foreground">Czas podróży</span>
               <button
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="Zamknij wybór czasu"
-                className="rounded-lg p-1 text-[var(--text-secondary)]"
+                className="rounded-lg p-1 text-(--text-secondary)"
               >
                 <X className="size-4" strokeWidth={2} />
               </button>
             </div>
 
             {/* Przełącznik Odjazd o / Przyjazd na */}
-            <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 text-xs font-semibold">
+            <div className="grid grid-cols-2 gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) p-1 text-xs font-semibold">
               <button
                 type="button"
                 onClick={() => switchTimeType("depart")}
                 className={`rounded-lg py-1.5 transition ${
                   timeType === "depart"
-                    ? "bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    ? "bg-(--bg-card) text-foreground shadow-xs"
+                    : "text-(--text-secondary) hover:text-foreground"
                 }`}
               >
                 Odjazd o
@@ -280,8 +280,8 @@ export function DateTimePicker({
                 onClick={() => switchTimeType("arrive")}
                 className={`rounded-lg py-1.5 transition ${
                   timeType === "arrive"
-                    ? "bg-[var(--accent)] text-white shadow-xs"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    ? "bg-(--accent) text-white shadow-xs"
+                    : "text-(--text-secondary) hover:text-foreground"
                 }`}
               >
                 Przyjazd na
@@ -299,8 +299,8 @@ export function DateTimePicker({
                 }}
                 className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
                   timeType === "depart" && isLiveNow
-                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
+                    : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
                 }`}
               >
                 Teraz
@@ -311,7 +311,7 @@ export function DateTimePicker({
                   const next = nowWarsawDateTime(15);
                   onChange({ date: next.date, time: next.time, timeType, isLiveNow: false });
                 }}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] tabular-nums transition hover:text-[var(--text-primary)]"
+                className="rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 py-1 text-xs font-semibold text-(--text-secondary) tabular-nums transition hover:text-foreground"
               >
                 +15 min
               </button>
@@ -321,7 +321,7 @@ export function DateTimePicker({
                   const next = nowWarsawDateTime(30, timeType === "arrive");
                   onChange({ date: next.date, time: next.time, timeType, isLiveNow: false });
                 }}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] tabular-nums transition hover:text-[var(--text-primary)]"
+                className="rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 py-1 text-xs font-semibold text-(--text-secondary) tabular-nums transition hover:text-foreground"
               >
                 +30 min
               </button>
@@ -332,7 +332,7 @@ export function DateTimePicker({
                     const next = nowWarsawDateTime(60, true);
                     onChange({ date: next.date, time: next.time, timeType: "arrive", isLiveNow: false });
                   }}
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] tabular-nums transition hover:text-[var(--text-primary)]"
+                  className="rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 py-1 text-xs font-semibold text-(--text-secondary) tabular-nums transition hover:text-foreground"
                 >
                   Za 1 godz.
                 </button>
@@ -341,7 +341,7 @@ export function DateTimePicker({
 
             {/* Wybór dnia */}
             <div className="mt-3 flex items-center gap-1.5">
-              <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1 text-xs font-semibold">
+              <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) p-1 text-xs font-semibold">
                 <button
                   type="button"
                   onClick={() => {
@@ -358,8 +358,8 @@ export function DateTimePicker({
                   }}
                   className={`rounded-lg py-1 transition ${
                     date === todayKey
-                      ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      ? "bg-(--bg-card) text-foreground"
+                      : "text-(--text-secondary) hover:text-foreground"
                   }`}
                 >
                   Dziś
@@ -377,8 +377,8 @@ export function DateTimePicker({
                   }}
                   className={`rounded-lg py-1 transition ${
                     date === tomorrowKey
-                      ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      ? "bg-(--bg-card) text-foreground"
+                      : "text-(--text-secondary) hover:text-foreground"
                   }`}
                 >
                   Jutro
@@ -396,8 +396,8 @@ export function DateTimePicker({
                   }}
                   className={`rounded-lg py-1 transition ${
                     date === dayAfterKey
-                      ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      ? "bg-(--bg-card) text-foreground"
+                      : "text-(--text-secondary) hover:text-foreground"
                   }`}
                 >
                   Pojutrze
@@ -409,8 +409,8 @@ export function DateTimePicker({
                 aria-label="Wybierz inną datę"
                 className={`inline-flex h-8.5 items-center justify-center rounded-xl border px-2.5 transition ${
                   calendarOpen
-                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
+                    : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
                 }`}
               >
                 <Calendar className="size-3.5" strokeWidth={2} />
@@ -418,29 +418,29 @@ export function DateTimePicker({
             </div>
 
             {calendarOpen && (
-              <div className="mt-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+              <div className="mt-2.5 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) p-2.5">
                 <div className="mb-2 flex items-center justify-between">
                   <button
                     type="button"
                     onClick={() => shiftMonth(-1)}
                     aria-label="Poprzedni miesiąc"
-                    className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover)"
                   >
                     <ChevronLeft className="size-4" strokeWidth={2} />
                   </button>
-                  <span className="text-xs font-bold text-[var(--text-primary)]">
+                  <span className="text-xs font-bold text-foreground">
                     {formatMonthYear(viewYear, viewMonth)}
                   </span>
                   <button
                     type="button"
                     onClick={() => shiftMonth(1)}
                     aria-label="Następny miesiąc"
-                    className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover)"
                   >
                     <ChevronRight className="size-4" strokeWidth={2} />
                   </button>
                 </div>
-                <div className="mb-1 grid grid-cols-7 text-center text-[10px] font-semibold text-[var(--text-muted)]">
+                <div className="mb-1 grid grid-cols-7 text-center text-[10px] font-semibold text-(--text-muted)">
                   {WEEKDAY_HEADERS.map((d) => (
                     <span key={d}>{d}</span>
                   ))}
@@ -472,10 +472,10 @@ export function DateTimePicker({
                         }}
                         className={`h-7 rounded-lg font-semibold transition ${
                           isSelected
-                            ? "bg-[var(--accent)] text-white"
+                            ? "bg-(--accent) text-white"
                             : isPast
-                              ? "cursor-not-allowed text-[var(--text-muted)] opacity-35"
-                              : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                              ? "cursor-not-allowed text-(--text-muted) opacity-35"
+                              : "text-foreground hover:bg-(--bg-hover)"
                         }`}
                       >
                         {Number(cellDate.slice(8, 10))}
@@ -488,25 +488,25 @@ export function DateTimePicker({
 
             {/* Precyzyjny wybór godziny i minut */}
             <div className="mt-3 flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-[var(--text-secondary)]">Godzina i minuty</span>
-              <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
+              <span className="text-[11px] font-semibold text-(--text-secondary)">Godzina i minuty</span>
+              <div className="inline-flex items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) p-0.5">
                 <button
                   type="button"
                   disabled={!canStepBackward(-1)}
                   onClick={() => stepTime(-1)}
                   aria-label="Minuta wcześniej"
-                  className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
+                  className="rounded-md p-1 text-(--text-secondary) hover:bg-(--bg-hover) disabled:opacity-30"
                 >
                   <Minus className="size-3.5" strokeWidth={2} />
                 </button>
-                <span className="min-w-12 text-center text-xs font-bold text-[var(--text-primary)] tabular-nums">
+                <span className="min-w-12 text-center text-xs font-bold text-foreground tabular-nums">
                   {formatTimeParts(selectedHour, selectedMinute)}
                 </span>
                 <button
                   type="button"
                   onClick={() => stepTime(1)}
                   aria-label="Minuta później"
-                  className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  className="rounded-md p-1 text-(--text-secondary) hover:bg-(--bg-hover)"
                 >
                   <Plus className="size-3.5" strokeWidth={2} />
                 </button>
@@ -514,12 +514,12 @@ export function DateTimePicker({
             </div>
 
             {isSelectedToday && tomorrowKey && minTodayTotalMin !== null && minTodayTotalMin >= 60 && (
-              <div className="mt-2 flex items-center justify-between rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+              <div className="mt-2 flex items-center justify-between rounded-lg bg-(--bg-elevated) px-2.5 py-1.5 text-[11px] text-(--text-secondary)">
                 <span>Minione godziny na dziś są zablokowane.</span>
                 <button
                   type="button"
                   onClick={() => onChange({ date: tomorrowKey, time: "08:00", timeType, isLiveNow: false })}
-                  className="font-bold text-[var(--accent-text)] hover:underline"
+                  className="font-bold text-(--accent-text) hover:underline"
                 >
                   Jutro
                 </button>
@@ -549,10 +549,10 @@ export function DateTimePicker({
                     }}
                     className={`rounded-lg py-1.5 text-xs font-bold transition ${
                       h === selectedHour && !disabled
-                        ? "bg-[var(--accent)] text-white"
+                        ? "bg-(--accent) text-white"
                         : disabled
-                          ? "cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)] opacity-35"
-                          : "bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          ? "cursor-not-allowed bg-(--bg-elevated) text-(--text-muted) opacity-35"
+                          : "bg-(--bg-elevated) text-foreground hover:bg-(--bg-hover)"
                     }`}
                   >
                     {String(h).padStart(2, "0")}
@@ -580,10 +580,10 @@ export function DateTimePicker({
                     }}
                     className={`rounded-lg py-1.5 text-xs font-bold transition ${
                       m === selectedMinute && !disabled
-                        ? "border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                        ? "border border-(--accent) bg-(--accent-soft) text-(--accent-text)"
                         : disabled
-                          ? "cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)] opacity-35"
-                          : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          ? "cursor-not-allowed bg-(--bg-elevated) text-(--text-muted) opacity-35"
+                          : "bg-(--bg-elevated) text-(--text-secondary) hover:bg-(--bg-hover) hover:text-foreground"
                     }`}
                   >
                     :{String(m).padStart(2, "0")}
@@ -595,7 +595,7 @@ export function DateTimePicker({
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="mt-3 h-9 w-full rounded-xl bg-[var(--accent)] text-xs font-bold text-white transition hover:bg-[var(--accent-hover)]"
+              className="mt-3 h-9 w-full rounded-xl bg-(--accent) text-xs font-bold text-white transition hover:bg-(--accent-hover)"
             >
               Gotowe
             </button>

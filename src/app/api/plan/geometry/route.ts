@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { checkRateLimit } from "@/lib/rate-limit";
+import { getRailTripShapePoints } from "@/lib/rail/shapes";
 import { getRouteShape } from "@/lib/zditm/gtfs";
 import { metersBetween } from "@/lib/zditm/raptor";
 import { sliceGtfsShape } from "@/lib/zditm/shape-slice";
@@ -36,6 +38,11 @@ const walkCache = (globalForWalk.__pasazerWalkCache ??= new Map<
   { savedAt: number; points: LatLng[]; routed: boolean }
 >());
 
+function isInServiceRegion(lat: number, lon: number): boolean {
+  // Całe województwo zachodniopomorskie (aglomeracja szczecińska + korytarze kolejowe Stargard / Goleniów / Nowogard / Gryfino / Świnoujście / Kołobrzeg / Koszalin)
+  return lat >= 52.6 && lat <= 54.6 && lon >= 13.8 && lon <= 16.8;
+}
+
 function isValidLatLng(value: unknown): value is LatLng {
   return (
     Array.isArray(value) &&
@@ -44,8 +51,7 @@ function isValidLatLng(value: unknown): value is LatLng {
     typeof value[1] === "number" &&
     Number.isFinite(value[0]) &&
     Number.isFinite(value[1]) &&
-    Math.abs(value[0]) <= 90 &&
-    Math.abs(value[1]) <= 180
+    isInServiceRegion(value[0], value[1])
   );
 }
 
@@ -69,7 +75,7 @@ function saveWalkCache(key: string, points: LatLng[], routed: boolean) {
  */
 async function routeWalkSegment(from: LatLng, to: LatLng): Promise<{ points: LatLng[]; routed: boolean }> {
   const straightMeters = metersBetween({ lat: from[0], lon: from[1] }, { lat: to[0], lon: to[1] });
-  if (straightMeters < 20) {
+  if (straightMeters < 20 || straightMeters > 5_000) {
     return { points: [from, to], routed: false };
   }
 
@@ -106,6 +112,14 @@ async function routeWalkSegment(from: LatLng, to: LatLng): Promise<{ points: Lat
 }
 
 export async function POST(request: NextRequest) {
+  const rl = checkRateLimit(request, "plan-geometry", 60, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Zbyt wiele zapytań o mapę trasy. Spróbuj za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
+
   let body: GeometryRequestBody;
   try {
     body = (await request.json()) as GeometryRequestBody;
@@ -113,7 +127,30 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Nieprawidłowy JSON." }, { status: 400 });
   }
 
-  const legs = Array.isArray(body.legs) ? body.legs.slice(0, 6) : [];
+  const legs = Array.isArray(body.legs)
+    ? body.legs
+        .filter(
+          (l): l is TransitLegInput =>
+            Boolean(l && typeof l.line === "string" && l.line.length <= 24 && typeof l.tripId === "string" && l.tripId.length <= 128),
+        )
+        .slice(0, 6)
+        .map((l) => ({
+          ...l,
+          stops: Array.isArray(l.stops)
+            ? l.stops
+                .filter(
+                  (s) =>
+                    s &&
+                    typeof s.lat === "number" &&
+                    typeof s.lon === "number" &&
+                    Number.isFinite(s.lat) &&
+                    Number.isFinite(s.lon) &&
+                    isInServiceRegion(s.lat, s.lon),
+                )
+                .slice(0, 120)
+            : [],
+        }))
+    : [];
   const walks = Array.isArray(body.walks)
     ? body.walks
         .filter((w) => w && isValidLatLng(w.from) && isValidLatLng(w.to))
@@ -126,15 +163,26 @@ export async function POST(request: NextRequest) {
         legs.map(async (leg) => {
           const fallback: LatLng[] = (leg.stops ?? []).map((s) => [s.lat, s.lon]);
           try {
-            const shape = await getRouteShape({ line: leg.line, tripId: leg.tripId });
-            if (shape && leg.stops?.length >= 2) {
-              const sliced = sliceGtfsShape(shape.points, leg.stops);
-              if (sliced && sliced.length >= 2) {
-                return { points: sliced, source: "gtfs-shape" as const };
+            if (leg.mode?.toUpperCase() === "TRAIN") {
+              const railShape = await getRailTripShapePoints(leg.tripId);
+              if (railShape && leg.stops?.length >= 2) {
+                const shapeLonLat: [number, number][] = railShape.map(([lat, lon]) => [lon, lat]);
+                const sliced = sliceGtfsShape(shapeLonLat, leg.stops, 700);
+                if (sliced && sliced.length >= 2) {
+                  return { points: sliced, source: "gtfs-shape" as const };
+                }
+              }
+            } else {
+              const shape = await getRouteShape({ line: leg.line, tripId: leg.tripId });
+              if (shape && leg.stops?.length >= 2) {
+                const sliced = sliceGtfsShape(shape.points, leg.stops);
+                if (sliced && sliced.length >= 2) {
+                  return { points: sliced, source: "gtfs-shape" as const };
+                }
               }
             }
           } catch {
-            // Fallback na współrzędne kolejnych przystanków
+            // Fallback na współrzędne kolejnych przystanków / stacji
           }
           return { points: fallback, source: "stops" as const };
         }),

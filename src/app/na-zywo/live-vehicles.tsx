@@ -34,7 +34,7 @@ export function LiveVehicles({
 
   if (error) {
     return (
-      <p className="mt-6 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger-text)]">
+      <p className="mt-6 rounded-2xl border border-(--danger-border) bg-(--danger-soft) p-4 text-sm text-(--danger-text)">
         Nie udało się odświeżyć danych. Spróbuj ponownie za chwilę.
       </p>
     );
@@ -42,13 +42,13 @@ export function LiveVehicles({
 
   return (
     <section className="mt-7">
-      <div className="flex flex-col justify-between gap-4 border-b border-[var(--border-subtle)] pb-4 sm:flex-row sm:items-end">
+      <div className="flex flex-col justify-between gap-4 border-b border-(--border-subtle) pb-4 sm:flex-row sm:items-end">
         <div>
-          <p className="text-xs font-semibold text-[var(--accent-text)]">Aktualne dane ZDiTM</p>
-          <h2 className="mt-0.5 text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
+          <p className="text-xs font-semibold text-(--accent-text)">Aktualne dane ZDiTM</p>
+          <h2 className="mt-0.5 text-xl font-bold tracking-tight text-foreground sm:text-2xl">
             Aktywne pojazdy w Szczecinie
           </h2>
-          <p className="mt-1 text-xs text-[var(--text-secondary)] tabular-nums">
+          <p className="mt-1 text-xs text-(--text-secondary) tabular-nums">
             {data
               ? `${data.vehicles.length} pojazdów · odświeżono ${new Intl.DateTimeFormat("pl-PL", {
                   hour: "2-digit",
@@ -58,10 +58,10 @@ export function LiveVehicles({
               : "Pobieranie bieżących informacji..."}
           </p>
         </div>
-        <label className="text-xs font-semibold text-[var(--text-secondary)]">
+        <label className="text-xs font-semibold text-(--text-secondary)">
           Filtr linii
           <input
-            className="ml-2.5 w-24 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-sm text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)]"
+            className="ml-2.5 w-24 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-3 py-1.5 text-sm text-foreground outline-none placeholder:text-(--text-muted) focus:border-(--accent-border)"
             value={lineFilter}
             onChange={(event) => setLineFilter(event.target.value)}
             placeholder="np. 7"
@@ -69,9 +69,9 @@ export function LiveVehicles({
         </label>
       </div>
 
-      <div className="mt-3 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)]">
+      <div className="mt-3 divide-y divide-(--border-subtle) overflow-hidden rounded-2xl border border-(--border-subtle) bg-(--bg-card)">
         {data && visibleVehicles.length === 0 ? (
-          <p className="px-4 py-6 text-sm text-[var(--text-secondary)]">
+          <p className="px-4 py-6 text-sm text-(--text-secondary)">
             Brak aktywnych pojazdów pasujących do filtra linii.
           </p>
         ) : (
@@ -79,12 +79,12 @@ export function LiveVehicles({
             const delay = vehicle.delayMinutes;
             const delayColor =
               delay !== null && delay >= 4
-                ? "text-[var(--danger-text)]"
+                ? "text-(--danger-text)"
                 : delay !== null && delay > 0
-                  ? "text-[var(--warn-text)]"
+                  ? "text-(--warn-text)"
                   : delay !== null && delay <= 0
-                    ? "text-[var(--accent-text)]"
-                    : "text-[var(--text-secondary)]";
+                    ? "text-(--accent-text)"
+                    : "text-(--text-secondary)";
 
             return (
               <article
@@ -102,10 +102,10 @@ export function LiveVehicles({
                   {vehicle.line}
                 </Link>
                 <Link href={`/pojazd/${vehicle.id}`} className="group min-w-0">
-                  <h3 className="truncate text-sm font-semibold text-[var(--text-primary)] transition group-hover:text-[var(--accent-text)]">
+                  <h3 className="truncate text-sm font-semibold text-foreground transition group-hover:text-(--accent-text)">
                     {vehicle.headsign ?? "Kierunek w trakcie aktualizacji"}
                   </h3>
-                  <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                  <p className="mt-0.5 truncate text-xs text-(--text-secondary)">
                     {formatTransitMode(vehicle.mode)} · Następny: {vehicle.nextStop ?? "brak danych"}
                   </p>
                   <VehicleAmenities

@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
+import { isRailStopId } from "@/lib/rail/config";
+import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
+import { getRailFeedIdCached } from "@/lib/rail/shapes";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { getServiceAlerts } from "@/lib/zditm/alerts";
 import { zditm } from "@/lib/zditm/config";
 import { getLinesMeta } from "@/lib/zditm/lines-meta";
@@ -29,6 +33,14 @@ type PlanBBody = {
  * zapasowych odjazdów / alternatywnych linii z tego samego węzła przesiadkowego do celu!
  */
 export async function POST(request: NextRequest) {
+  const rl = checkRateLimit(request, "plan-b", 45, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { alternatives: [], error: "Zbyt wiele zapytań o Plan B. Spróbuj za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
+
   let body: PlanBBody;
   try {
     body = (await request.json()) as PlanBBody;
@@ -36,7 +48,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Nieprawidłowy JSON." }, { status: 400 });
   }
 
-  if (!body.transferStopName || !body.destination?.label || !Number.isFinite(body.earliestDepartureSeconds)) {
+  if (
+    !body.transferStopName ||
+    typeof body.transferStopName !== "string" ||
+    body.transferStopName.length > 160 ||
+    !body.destination?.label ||
+    typeof body.destination.label !== "string" ||
+    body.destination.label.length > 160 ||
+    !Number.isFinite(body.earliestDepartureSeconds)
+  ) {
     return NextResponse.json({ error: "Brak wymaganych parametrów dla Planu B." }, { status: 400 });
   }
 
@@ -48,16 +68,26 @@ export async function POST(request: NextRequest) {
     const weekday = parsedDate?.weekday ?? clock.weekday;
     const isToday = dateKey === clock.dateKey;
 
-    const feed = await db.transitFeed.findUnique({
-      where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
-      select: { id: true },
-    });
+    const includeTrains = Boolean(
+      body.filters?.includeTrains ||
+        isRailStopId(body.transferStopId) ||
+        body.destination?.isRail ||
+        isRailStopId(body.destination?.stopId),
+    );
+    const [feed, railFeedId] = await Promise.all([
+      db.transitFeed.findUnique({
+        where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
+        select: { id: true },
+      }),
+      includeTrains ? getRailFeedIdCached() : Promise.resolve(null),
+    ]);
     if (!feed) {
       return NextResponse.json({ alternatives: [] });
     }
 
-    const [realtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
+    const [realtimeSnapshot, railRealtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
       isToday ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
+      isToday && railFeedId ? getRailRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
       isToday ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
       getServiceAlerts().catch(() => null),
       getLinesMeta(),
@@ -65,6 +95,7 @@ export async function POST(request: NextRequest) {
 
     const result = await planRaptorJourneys({
       feedId: feed.id,
+      extraFeedIds: railFeedId ? [railFeedId] : undefined,
       serviceDate,
       dateKey,
       weekday,
@@ -76,15 +107,17 @@ export async function POST(request: NextRequest) {
       direction: "later",
       mode: body.mode === "rush" || body.mode === "relaxed" ? body.mode : "optimal",
       showMore: true,
-      filters: body.filters,
-      windowMinutes: 90,
+      filters: { ...body.filters, includeTrains },
+      windowMinutes: includeTrains ? 180 : 90,
       origin: {
         label: body.transferStopName,
         stopName: body.transferStopName,
         stopId: body.transferStopId,
+        isRail: isRailStopId(body.transferStopId),
       },
       destination: body.destination,
       realtimeMap: realtimeSnapshot?.updates ?? null,
+      railRealtimeMap: railRealtimeSnapshot?.updates ?? null,
       vehiclesByTripId: vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined,
       allAlerts: alertsSnapshot?.alerts ?? [],
       linesMeta,

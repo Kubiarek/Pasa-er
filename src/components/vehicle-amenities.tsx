@@ -37,10 +37,10 @@ export function VehicleAmenities({
         <span
           className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 ${
             occupancy.tone === "low"
-              ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+              ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
               : occupancy.tone === "medium"
-                ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn-text)]"
-                : "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-text)]"
+                ? "border-(--warn-border) bg-(--warn-soft) text-(--warn-text)"
+                : "border-(--danger-border) bg-(--danger-soft) text-(--danger-text)"
           }`}
         >
           <span
@@ -57,14 +57,14 @@ export function VehicleAmenities({
       )}
 
       {hasLowFloor && (
-        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)]">
+        <span className="inline-flex items-center gap-1 rounded-md border border-(--border-subtle) bg-(--bg-elevated) px-2 py-0.5 text-(--text-secondary)">
           <Accessibility className="size-3" strokeWidth={2} />
           <span>{compact ? "Niskop." : "Niskopodłogowy"}</span>
         </span>
       )}
 
       {ticketMachine && ticketMachine !== "Brak biletomatu" && (
-        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)]">
+        <span className="inline-flex items-center gap-1 rounded-md border border-(--border-subtle) bg-(--bg-elevated) px-2 py-0.5 text-(--text-secondary)">
           {info.ticketMachine?.cards ? (
             <CreditCard className="size-3" strokeWidth={2} />
           ) : (
@@ -77,7 +77,7 @@ export function VehicleAmenities({
       {hasFleet && !compact && (
         <span
           title={info.model ? `Tabor #${info.fleetNumber} · ${info.model}` : `Numer taborowy #${info.fleetNumber}`}
-          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[var(--text-secondary)] tabular-nums"
+          className="inline-flex items-center gap-1 rounded-md border border-(--border-subtle) bg-(--bg-elevated) px-2 py-0.5 text-(--text-secondary) tabular-nums"
         >
           <Hash className="size-3" strokeWidth={2} />
           <span>{info.fleetNumber}</span>
@@ -85,7 +85,7 @@ export function VehicleAmenities({
       )}
 
       {info.stuck && (
-        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-0.5 text-[var(--danger-text)]">
+        <span className="inline-flex items-center gap-1 rounded-md border border-(--danger-border) bg-(--danger-soft) px-2 py-0.5 text-(--danger-text)">
           <AlertTriangle className="size-3" strokeWidth={2} />
           <span>Stoi w korku</span>
         </span>
@@ -94,7 +94,7 @@ export function VehicleAmenities({
       {typeof info.id === "number" && !compact && (
         <Link
           href={`/pojazd/${info.id}`}
-          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 font-semibold text-[var(--accent-text)] transition hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]"
+          className="inline-flex items-center gap-1 rounded-md border border-(--border-subtle) bg-(--bg-card) px-2 py-0.5 font-semibold text-(--accent-text) transition hover:border-(--accent-border) hover:bg-(--accent-soft)"
         >
           <span>Śledź GPS</span>
           <ArrowUpRight className="size-3" strokeWidth={2} />

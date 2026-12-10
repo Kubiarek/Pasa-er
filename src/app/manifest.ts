@@ -2,14 +2,17 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
+    id: "/",
     name: "Pasażer — komunikacja Szczecin",
     short_name: "Pasażer",
     description:
       "Błyskawiczny planer podróży, mapa pojazdów GPS na żywo, zatłoczenie, biletomaty i realne odjazdy ZDiTM Szczecin.",
     start_url: "/",
     scope: "/",
+    dir: "ltr",
     display: "standalone",
     orientation: "portrait-primary",
+    prefer_related_applications: false,
     background_color: "#0B0D10",
     theme_color: "#0B0D10",
     lang: "pl",

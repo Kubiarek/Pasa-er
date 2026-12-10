@@ -31,8 +31,19 @@ model TransitFeed {
   trips           Trip[]
   serviceCalendars ServiceCalendar[]
   serviceExceptions ServiceException[]
+  routeShapes     RouteShape[]
 
   @@unique([provider, city])
+}
+
+model RouteShape {
+  id              String      @id @default(cuid())
+  feedId          String
+  shapeExternalId String
+  pointsJson      String
+  feed            TransitFeed @relation(fields: [feedId], references: [id], onDelete: Cascade)
+
+  @@unique([feedId, shapeExternalId])
 }
 
 model Stop {

@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { formatTransitMode } from "@/lib/format";
+import { isRailStopId } from "@/lib/rail/config";
+import { getRailFeedIdCached } from "@/lib/rail/shapes";
 import { zditm } from "@/lib/zditm/config";
 import { getStopsSearchIndex, normalizePolishSearch, type CachedStopEntry } from "@/lib/zditm/stops-index";
 
@@ -24,18 +26,24 @@ export async function GET(request: NextRequest) {
   if (!query) return NextResponse.json({ results: [] });
 
   try {
-    const feed = await db.transitFeed.findUnique({
-      where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
-      select: { id: true },
-    });
+    const [feed, railFeedId] = await Promise.all([
+      db.transitFeed.findUnique({
+        where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
+        select: { id: true },
+      }),
+      getRailFeedIdCached(),
+    ]);
     if (!feed) return NextResponse.json({ results: [] });
 
     const normQuery = normalizePolishSearch(query);
     const queryTokens = normQuery.split(/\s+/).filter(Boolean);
 
-    // Tryb planera: czyste, ujednolicone nazwy zespołów przystankowych (bez polskich znaków też działa!).
+    // Tryb planera: czyste, ujednolicone nazwy zespołów przystankowych ZDiTM + stacji kolejowych PKP/SKM.
     if (mode === "planner") {
-      const allStops = await getStopsSearchIndex(feed.id);
+      const [zditmStops, railStops] = await Promise.all([
+        getStopsSearchIndex(feed.id),
+        railFeedId ? getStopsSearchIndex(railFeedId) : Promise.resolve<CachedStopEntry[]>([]),
+      ]);
       const inferStopMunicipality = (name: string): string => {
         const lower = name.toLocaleLowerCase("pl-PL");
         if (lower.startsWith("police")) return "Police";
@@ -52,41 +60,69 @@ export async function GET(request: NextRequest) {
         return "Szczecin";
       };
 
-      const grouped = new Map<string, { name: string; normalized: string; count: number; lat: number; lon: number }>();
+      type PlannerGroup = {
+        name: string;
+        normalized: string;
+        count: number;
+        lat: number;
+        lon: number;
+        isRail: boolean;
+      };
 
-      for (const stop of allStops) {
-        if (!queryTokens.every((token) => stop.normalized.includes(token))) continue;
-        const key = stop.name.trim().toLocaleLowerCase("pl-PL");
-        const existing = grouped.get(key);
-        if (existing) {
-          existing.count += 1;
-        } else {
-          grouped.set(key, {
-            name: stop.name.trim(),
-            normalized: stop.normalized,
-            count: 1,
-            lat: stop.latitude,
-            lon: stop.longitude,
-          });
+      const grouped = new Map<string, PlannerGroup>();
+      const addStopsToGroup = (list: CachedStopEntry[], isRail: boolean) => {
+        for (const stop of list) {
+          if (!queryTokens.every((token) => stop.normalized.includes(token))) continue;
+          const key = `${isRail ? "rail" : "zditm"}:${stop.name.trim().toLocaleLowerCase("pl-PL")}`;
+          const existing = grouped.get(key);
+          if (existing) {
+            existing.count += 1;
+          } else {
+            grouped.set(key, {
+              name: stop.name.trim(),
+              normalized: stop.normalized,
+              count: 1,
+              lat: stop.latitude,
+              lon: stop.longitude,
+              isRail,
+            });
+          }
         }
-      }
+      };
+
+      addStopsToGroup(zditmStops, false);
+      addStopsToGroup(railStops, true);
 
       const sortedGroups = Array.from(grouped.values())
         .sort((a, b) => {
           const rankDiff = rankStopName(a.normalized, normQuery) - rankStopName(b.normalized, normQuery);
           if (rankDiff !== 0) return rankDiff;
+          if (a.isRail !== b.isRail) return a.isRail ? 1 : -1;
           if (b.count !== a.count) return b.count - a.count;
           return a.name.localeCompare(b.name, "pl-PL");
         })
-        .slice(0, 6);
+        .slice(0, 7);
 
       return NextResponse.json({
         results: sortedGroups.map((group) => {
+          if (group.isRail) {
+            return {
+              type: "stop-group" as const,
+              isRail: true,
+              label: group.name,
+              subtitle: "Stacja kolejowa · Polregio / SKM / PKP IC",
+              stopName: group.name,
+              stopCount: group.count,
+              latitude: group.lat,
+              longitude: group.lon,
+            };
+          }
           const muni = inferStopMunicipality(group.name);
           const polesLabel =
             group.count === 1 ? "1 stanowisko" : group.count < 5 ? `${group.count} stanowiska` : `${group.count} stanowisk`;
           return {
             type: "stop-group" as const,
+            isRail: false,
             label: group.name,
             subtitle: `${muni} · przystanek ZDiTM (${polesLabel})`,
             stopName: group.name,
@@ -100,13 +136,16 @@ export async function GET(request: NextRequest) {
 
     // Tryb ogólnej wyszukiwarki w nagłówku:
     // - linie (np. 8, B, 75),
-    // - ujednolicone przystanki (1 wynik = cały zespół przystankowy, np. „Osiedle Słoneczne · 7 stanowisk”),
+    // - ujednolicone przystanki ZDiTM i stacje kolejowe PKP/SKM,
     // - oraz bezpośrednie wyszukiwanie po 4-5-cyfrowym numerze konkretnego słupka (np. 85054).
     const isSingleLineQuery = query.length === 1 && /^[a-z0-9]$/i.test(query);
     const isPoleCodeQuery = /^\d{4,5}$/.test(query);
 
-    const [allStops, routes] = await Promise.all([
+    const [zditmStops, railStops, routes] = await Promise.all([
       isSingleLineQuery ? Promise.resolve<CachedStopEntry[]>([]) : getStopsSearchIndex(feed.id),
+      isSingleLineQuery || isPoleCodeQuery || !railFeedId
+        ? Promise.resolve<CachedStopEntry[]>([])
+        : getStopsSearchIndex(railFeedId),
       isPoleCodeQuery
         ? Promise.resolve([])
         : db.route.findMany({
@@ -119,6 +158,7 @@ export async function GET(request: NextRequest) {
             take: 20,
           }),
     ]);
+    const allStops = [...zditmStops, ...railStops];
 
     const uniqueLines = Array.from(new Map(routes.map((route) => [route.shortName, route])).values())
       .sort((a, b) => {
@@ -171,18 +211,19 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Normalne wyszukiwanie nazwy przystanku: grupujemy wszystkie słupki w JEDEN czytelny wynik!
+    // Normalne wyszukiwanie nazwy przystanku/stacji: grupujemy osobno ZDiTM i kolej w JEDEN czytelny wynik!
     const groupedStops = new Map<
       string,
-      { name: string; normalized: string; stops: CachedStopEntry[] }
+      { name: string; normalized: string; isRail: boolean; stops: CachedStopEntry[] }
     >();
 
     for (const stop of allStops) {
       if (!queryTokens.every((token) => stop.normalized.includes(token))) continue;
-      const key = stop.name.trim().toLocaleLowerCase("pl-PL");
+      const isRail = isRailStopId(stop.externalId);
+      const key = `${isRail ? "rail" : "zditm"}:${stop.name.trim().toLocaleLowerCase("pl-PL")}`;
       let entry = groupedStops.get(key);
       if (!entry) {
-        entry = { name: stop.name.trim(), normalized: stop.normalized, stops: [] };
+        entry = { name: stop.name.trim(), normalized: stop.normalized, isRail, stops: [] };
         groupedStops.set(key, entry);
       }
       entry.stops.push(stop);
@@ -234,14 +275,15 @@ export async function GET(request: NextRequest) {
       }
       const sortedLines = [...allLines].sort((a, b) => a.localeCompare(b, "pl", { numeric: true }));
       const polesCount = group.stops.length;
-      const polesText =
-        polesCount === 1
+      const polesText = group.isRail
+        ? "Stacja kolejowa"
+        : polesCount === 1
           ? `stan. ${mainPole.externalId}`
           : polesCount < 5
             ? `${polesCount} stanowiska`
             : `${polesCount} stanowisk`;
       const linesPreview = sortedLines.length
-        ? ` · linie ${sortedLines.slice(0, 6).join(", ")}${sortedLines.length > 6 ? "…" : ""}`
+        ? ` · ${group.isRail ? "pociągi" : "linie"} ${sortedLines.slice(0, 6).join(", ")}${sortedLines.length > 6 ? "…" : ""}`
         : "";
 
       return {

@@ -379,12 +379,12 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
 
   if (missing) {
     return (
-      <p className="mt-6 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger-text)]">
+      <p className="mt-6 rounded-2xl border border-(--danger-border) bg-(--danger-soft) p-4 text-sm text-(--danger-text)">
         Ten pojazd nie jest obecnie widoczny w danych ZDiTM. Mógł zakończyć kurs albo stracić sygnał GPS.
       </p>
     );
   }
-  if (!payload) return <p className="mt-6 text-sm text-[var(--text-secondary)]">Pobieranie pozycji i trasy pojazdu...</p>;
+  if (!payload) return <p className="mt-6 text-sm text-(--text-secondary)">Pobieranie pozycji i trasy pojazdu...</p>;
 
   const { vehicle, trip } = payload;
   const modeLabel = formatTransitMode(vehicle.mode);
@@ -407,7 +407,7 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
   return (
     <section className="mt-4 space-y-5">
       <div className="grid gap-5 lg:grid-cols-[0.95fr_1.15fr] lg:items-start">
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5">
+        <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-5">
           <div className="flex flex-wrap items-center gap-2">
             <span
               className="rounded-lg px-2.5 py-1 text-sm font-bold text-white tabular-nums"
@@ -415,25 +415,25 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
             >
               Linia {vehicle.line}
             </span>
-            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+            <span className="text-xs font-semibold uppercase tracking-wider text-(--accent-text)">
               {modeLabel} · na żywo
             </span>
           </div>
 
-          <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+          <h1 className="mt-2.5 text-2xl font-bold tracking-tight text-foreground">
             {trip?.endStopName ? `Kierunek: ${trip.endStopName}` : (vehicle.headsign ?? "Kierunek w aktualizacji")}
           </h1>
 
           {trip?.startStopName && trip?.endStopName && (
-            <p className="mt-1.5 text-xs font-medium text-[var(--text-secondary)]">
-              Trasa kursu: <strong className="text-[var(--text-primary)]">{trip.startStopName}</strong> →{" "}
-              <strong className="text-[var(--text-primary)]">{trip.endStopName}</strong> ({tripStops.length}{" "}
+            <p className="mt-1.5 text-xs font-medium text-(--text-secondary)">
+              Trasa kursu: <strong className="text-foreground">{trip.startStopName}</strong> →{" "}
+              <strong className="text-foreground">{trip.endStopName}</strong> ({tripStops.length}{" "}
               przystanków)
             </p>
           )}
 
           {trip?.staleTripEndTime && (
-            <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3.5 py-2.5 text-xs leading-5 text-[var(--warn-text)]">
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-(--warn-border) bg-(--warn-soft) px-3.5 py-2.5 text-xs leading-5 text-(--warn-text)">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={1.9} />
               <p>
                 <strong>Możliwy błąd nadajnika GPS ZDiTM:</strong> kurs planowo zakończył się o{" "}
@@ -444,41 +444,41 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
           )}
 
           {vehicle.stuck && (
-            <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--danger-text)]">
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3.5 py-2.5 text-xs font-medium text-(--danger-text)">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={1.9} />
               <p>Pojazd stoi w miejscu (możliwy korek lub utrudnienie na trasie).</p>
             </div>
           )}
 
-          <dl className="mt-4 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] text-sm">
+          <dl className="mt-4 divide-y divide-(--border-subtle) border-y border-(--border-subtle) text-sm">
             <div className="flex justify-between gap-4 py-2.5">
-              <dt className="text-[var(--text-secondary)]">Następny przystanek</dt>
-              <dd className="text-right font-semibold text-[var(--text-primary)]">{vehicle.nextStop ?? "brak danych"}</dd>
+              <dt className="text-(--text-secondary)">Następny przystanek</dt>
+              <dd className="text-right font-semibold text-foreground">{vehicle.nextStop ?? "brak danych"}</dd>
             </div>
             <div className="flex justify-between gap-4 py-2.5">
-              <dt className="text-[var(--text-secondary)]">Punktualność</dt>
+              <dt className="text-(--text-secondary)">Punktualność</dt>
               <dd
                 className={`font-semibold tabular-nums ${
                   delay !== null && delay >= 4
-                    ? "text-[var(--danger-text)]"
+                    ? "text-(--danger-text)"
                     : delay !== null && delay > 0
-                      ? "text-[var(--warn-text)]"
-                      : "text-[var(--accent-text)]"
+                      ? "text-(--warn-text)"
+                      : "text-(--accent-text)"
                 }`}
               >
                 {delayLabel(vehicle.delayMinutes)}
               </dd>
             </div>
             <div className="flex justify-between gap-4 py-2.5">
-              <dt className="text-[var(--text-secondary)]">Numer taborowy</dt>
-              <dd className="font-semibold text-[var(--text-primary)] tabular-nums">
+              <dt className="text-(--text-secondary)">Numer taborowy</dt>
+              <dd className="font-semibold text-foreground tabular-nums">
                 {vehicle.fleetNumber ?? "brak danych"}
               </dd>
             </div>
             {vehicle.model && (
               <div className="flex justify-between gap-4 py-2.5">
-                <dt className="text-[var(--text-secondary)]">Pojazd</dt>
-                <dd className="text-right font-semibold text-[var(--text-primary)]">
+                <dt className="text-(--text-secondary)">Pojazd</dt>
+                <dd className="text-right font-semibold text-foreground">
                   {vehicle.model}
                   {vehicle.lowFloor === true ? " · niskopodłogowy" : ""}
                 </dd>
@@ -486,34 +486,34 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
             )}
             {occupancy && (
               <div className="flex justify-between gap-4 py-2.5">
-                <dt className="text-[var(--text-secondary)]">Zatłoczenie (na żywo)</dt>
-                <dd className="font-semibold text-[var(--text-primary)]">{occupancy.label}</dd>
+                <dt className="text-(--text-secondary)">Zatłoczenie (na żywo)</dt>
+                <dd className="font-semibold text-foreground">{occupancy.label}</dd>
               </div>
             )}
             {ticketMachineLabel && (
               <div className="flex justify-between gap-4 py-2.5">
-                <dt className="text-[var(--text-secondary)]">Biletomat</dt>
-                <dd className="font-semibold text-[var(--text-primary)]">{ticketMachineLabel}</dd>
+                <dt className="text-(--text-secondary)">Biletomat</dt>
+                <dd className="font-semibold text-foreground">{ticketMachineLabel}</dd>
               </div>
             )}
             {vehicle.operator && (
               <div className="flex justify-between gap-4 py-2.5">
-                <dt className="text-[var(--text-secondary)]">Przewoźnik</dt>
-                <dd className="text-right font-semibold text-[var(--text-primary)]">{vehicle.operator}</dd>
+                <dt className="text-(--text-secondary)">Przewoźnik</dt>
+                <dd className="text-right font-semibold text-foreground">{vehicle.operator}</dd>
               </div>
             )}
           </dl>
 
           <div className="mt-4 flex flex-wrap gap-2">
             <Link
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[var(--accent-hover)]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-(--accent) px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-(--accent-hover)"
               href={`/linia/${encodeURIComponent(vehicle.line)}`}
             >
               <span>Wszystkie kursy linii {vehicle.line}</span>
               <ArrowRight className="size-3.5" strokeWidth={2} />
             </Link>
             <Link
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition hover:border-[var(--accent-border)]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-4 py-2.5 text-xs font-semibold text-foreground transition hover:border-(--accent-border)"
               href="/na-zywo"
             >
               Mapa całego miasta
@@ -524,8 +524,8 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <div>
-              <p className="text-sm font-bold text-[var(--text-primary)]">Mapa pojazdu i trasy kursu</p>
-              <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+              <p className="text-sm font-bold text-foreground">Mapa pojazdu i trasy kursu</p>
+              <p className="text-xs text-(--text-secondary) tabular-nums">
                 GPS ZDiTM{updatedTime ? ` · ${updatedTime}` : ""} · odświeżanie co 10 s
               </p>
             </div>
@@ -535,8 +535,8 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
                 onClick={focusOnVehicle}
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                   followVehicle
-                    ? "border-[var(--accent)] bg-[var(--accent)] text-white"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
+                    ? "border-(--accent) bg-(--accent) text-white"
+                    : "border-(--border-subtle) bg-(--bg-card) text-foreground hover:border-(--accent-border)"
                 }`}
               >
                 <Crosshair className="size-3.5" strokeWidth={2} />
@@ -545,7 +545,7 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
               <button
                 type="button"
                 onClick={fitFullRoute}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-3 py-1.5 text-xs font-semibold text-(--text-secondary) transition hover:border-(--accent-border) hover:text-foreground"
               >
                 <MapIcon className="size-3.5" strokeWidth={2} />
                 <span>Cała trasa</span>
@@ -553,7 +553,7 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
             </div>
           </div>
 
-          <div className="relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+          <div className="relative overflow-hidden rounded-2xl border border-(--border-subtle) bg-(--bg-elevated)">
             <div
               className="h-90 w-full sm:h-108 lg:h-116"
               ref={containerRef}
@@ -562,12 +562,12 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
           </div>
 
           {tripStops.length > 0 && (
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
+            <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-4">
               <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-[var(--text-primary)] tabular-nums">
+                <h2 className="text-sm font-bold text-foreground tabular-nums">
                   Przystanki kursu ({tripStops.length})
                 </h2>
-                <span className="text-[11px] text-[var(--text-secondary)]">Kliknij przystanek, aby otworzyć tablicę</span>
+                <span className="text-[11px] text-(--text-secondary)">Kliknij przystanek, aby otworzyć tablicę</span>
               </div>
               <ol className="mt-3 max-h-64 space-y-1 overflow-y-auto pr-1 text-xs">
                 {tripStops.map((stop, idx) => {
@@ -578,7 +578,7 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
                     <li
                       key={`${stop.sequence}-${stop.externalId}`}
                       className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 transition ${
-                        isNext ? "bg-[var(--warn-soft)] ring-1 ring-[var(--warn-border)]" : "hover:bg-[var(--bg-elevated)]"
+                        isNext ? "bg-(--warn-soft) ring-1 ring-(--warn-border)" : "hover:bg-(--bg-elevated)"
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
@@ -591,25 +591,25 @@ export function VehiclePanel({ vehicleId }: { vehicleId: string }) {
                         />
                         <Link
                           href={`/przystanek/${encodeURIComponent(stop.externalId)}`}
-                          className={`truncate transition hover:text-[var(--accent-text)] hover:underline ${
+                          className={`truncate transition hover:text-(--accent-text) hover:underline ${
                             isNext
-                              ? "font-bold text-[var(--warn-text)]"
+                              ? "font-bold text-(--warn-text)"
                               : isPassed
-                                ? "text-[var(--text-muted)]"
+                                ? "text-(--text-muted)"
                                 : isEdge
-                                  ? "font-bold text-[var(--text-primary)]"
-                                  : "font-medium text-[var(--text-primary)]"
+                                  ? "font-bold text-foreground"
+                                  : "font-medium text-foreground"
                           }`}
                         >
                           {stop.name}
                         </Link>
                         {isNext && (
-                          <span className="shrink-0 rounded-md bg-[var(--warn-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--warn-text)]">
+                          <span className="shrink-0 rounded-md bg-(--warn-soft) px-1.5 py-0.5 text-[10px] font-bold text-(--warn-text)">
                             następny
                           </span>
                         )}
                       </div>
-                      <span className="shrink-0 font-semibold text-[var(--text-secondary)] tabular-nums">
+                      <span className="shrink-0 font-semibold text-(--text-secondary) tabular-nums">
                         {stop.time ?? ""}
                       </span>
                     </li>

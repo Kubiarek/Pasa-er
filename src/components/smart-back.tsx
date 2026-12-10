@@ -142,7 +142,7 @@ export function SmartBackButton({
     <button
       type="button"
       onClick={handleBack}
-      className={`inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-3 py-1.5 text-xs font-semibold text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground ${className}`}
     >
       <ArrowLeft className="size-3.5" strokeWidth={2} />
       <span>Wróć do {target.label}</span>

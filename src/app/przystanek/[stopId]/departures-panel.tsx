@@ -10,9 +10,11 @@ import { VehicleAmenities, type VehicleInfoBadgeData } from "@/components/vehicl
 import { isFavoriteStop, subscribeFavoriteStops, toggleFavoriteStop } from "@/lib/favorites";
 import { currentWarsawSeconds, formatCountdownSeconds, formatTransitMode } from "@/lib/format";
 import { lineSoftBadgeClass, lineSolidBadgeClass } from "@/lib/line-style";
+import { formatStopPlatformLabel, isRailStopId } from "@/lib/rail/config";
 
 type Departure = {
   platformId?: string;
+  platformCode?: string | null;
   scheduledTime: string;
   actualTime: string | null;
   effectiveSeconds: number;
@@ -36,7 +38,8 @@ type StopAlert = {
 };
 
 type DeparturesResponse = {
-  stop: { name: string };
+  isRail?: boolean;
+  stop: { name: string; platformCode?: string | null };
   scope?: "all" | "single";
   platforms?: StopPlatformInfo[];
   availableLines?: { line: string; mode: string }[];
@@ -139,12 +142,12 @@ export function DeparturesPanel({
 
   if (error) {
     return (
-      <p className="mt-6 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger-text)]">
+      <p className="mt-6 rounded-2xl border border-(--danger-border) bg-(--danger-soft) p-4 text-sm text-(--danger-text)">
         Nie udało się pobrać odjazdów. Spróbuj odświeżyć stronę.
       </p>
     );
   }
-  if (!data) return <p className="mt-6 text-sm text-[var(--text-secondary)]">Pobieranie najbliższych odjazdów...</p>;
+  if (!data) return <p className="mt-6 text-sm text-(--text-secondary)">Pobieranie najbliższych odjazdów...</p>;
 
   const fetchedTime = data.realtimeFetchedAt
     ? new Intl.DateTimeFormat("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(
@@ -154,17 +157,23 @@ export function DeparturesPanel({
   const availableLines = data.availableLines ?? [];
   const platformsCount = data.platforms?.length ?? 1;
   const effectiveScope = platformsCount > 1 ? scope : "single";
+  const isRail = Boolean(data.isRail || isRailStopId(stopId));
+  const currentPlatformLabel = formatStopPlatformLabel(stopId, data.stop.platformCode);
 
   return (
     <section className="mt-4">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-(--border-subtle) pb-4">
         <div>
-          <p className="text-xs font-semibold text-[var(--accent-text)] tabular-nums">
+          <p className="text-xs font-semibold text-(--accent-text) tabular-nums">
             Najbliższe odjazdy (24 h) ·{" "}
-            {effectiveScope === "all" ? `wszystkie stanowiska (${platformsCount})` : `stan. ${stopId}`}
+            {effectiveScope === "all"
+              ? isRail
+                ? `wszystkie perony (${platformsCount})`
+                : `wszystkie stanowiska (${platformsCount})`
+              : (currentPlatformLabel ?? "stacja kolejowa")}
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
               {data.stop.name}
             </h1>
             <button
@@ -175,42 +184,44 @@ export function DeparturesPanel({
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 pinned
-                  ? "bg-[var(--accent)] text-white"
-                  : "border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
+                  ? "bg-(--accent) text-white"
+                  : "border border-(--border-subtle) bg-(--bg-card) text-foreground hover:border-(--accent-border)"
               }`}
             >
               <Star className={`size-3.5 ${pinned ? "fill-current" : ""}`} strokeWidth={1.9} />
               <span>
                 {pinned
                   ? "Przypięty"
-                  : effectiveScope === "all"
-                    ? `Przypnij stan. ${stopId}`
+                  : effectiveScope === "all" && currentPlatformLabel
+                    ? `Przypnij ${currentPlatformLabel}`
                     : "Przypnij do tablicy"}
               </span>
             </button>
           </div>
         </div>
-        <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+        <p className="text-xs text-(--text-secondary) tabular-nums">
           {data.realtimeAvailable
-            ? `GPS ZDiTM${fetchedTime ? ` · ${fetchedTime}` : ""}`
-            : "rozkład ZDiTM · odświeżane co 15 s"}
+            ? `${isRail ? "Live PKP PLK" : "GPS ZDiTM"}${fetchedTime ? ` · ${fetchedTime}` : ""}`
+            : isRail
+              ? "rozkład PKP PLK · odświeżane co 15 s"
+              : "rozkład ZDiTM · odświeżane co 15 s"}
         </p>
       </div>
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[1.25fr_0.9fr] lg:items-start">
         <div className="min-w-0">
           {(availableLines.length > 1 || platformsCount > 1) && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3">
               {availableLines.length > 1 ? (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="mr-1 text-xs font-semibold text-[var(--text-secondary)]">Filtr linii:</span>
+                  <span className="mr-1 text-xs font-semibold text-(--text-secondary)">Filtr linii:</span>
                   <button
                     type="button"
                     onClick={() => setSelectedLine(null)}
                     className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
                       selectedLine === null
-                        ? "bg-[var(--text-primary)] text-[var(--bg-app)]"
-                        : "bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        ? "bg-foreground text-background"
+                        : "bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
                     }`}
                   >
                     Wszystkie
@@ -234,15 +245,19 @@ export function DeparturesPanel({
                   })}
                 </div>
               ) : (
-                <span className="text-xs font-medium text-[var(--text-secondary)] tabular-nums">
-                  {effectiveScope === "all" ? `Wszystkie stanowiska (${platformsCount})` : `Stanowisko ${stopId}`}
+                <span className="text-xs font-medium text-(--text-secondary) tabular-nums">
+                  {effectiveScope === "all"
+                    ? isRail
+                      ? `Wszystkie perony (${platformsCount})`
+                      : `Wszystkie stanowiska (${platformsCount})`
+                    : (currentPlatformLabel ?? "Stacja kolejowa")}
                 </span>
               )}
 
               {platformsCount > 1 && (
                 <a
                   href="#stanowiska-mapa"
-                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-text)] transition hover:opacity-90 lg:hidden"
+                  className="inline-flex items-center gap-1 rounded-lg bg-(--accent-soft) px-2.5 py-1 text-xs font-semibold text-(--accent-text) transition hover:opacity-90 lg:hidden"
                 >
                   <span>Stanowiska ({platformsCount})</span>
                   <ArrowDown className="size-3.5" strokeWidth={2} />
@@ -252,7 +267,7 @@ export function DeparturesPanel({
           )}
 
           {data.alerts && data.alerts.length > 0 && (
-            <div className="mb-3 space-y-2 rounded-2xl border border-[var(--warn-border)] bg-[var(--warn-soft)] p-3.5 text-xs text-[var(--warn-text)]">
+            <div className="mb-3 space-y-2 rounded-2xl border border-(--warn-border) bg-(--warn-soft) p-3.5 text-xs text-(--warn-text)">
               {data.alerts.map((alert) => (
                 <div key={alert.id} className="flex items-start gap-2">
                   <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={1.9} />
@@ -261,7 +276,7 @@ export function DeparturesPanel({
                       {alert.effectLabel}: {alert.header}
                     </p>
                     {alert.description && (
-                      <p className="mt-1 leading-5 text-[var(--text-secondary)]">{alert.description}</p>
+                      <p className="mt-1 leading-5 text-(--text-secondary)">{alert.description}</p>
                     )}
                   </div>
                 </div>
@@ -269,9 +284,9 @@ export function DeparturesPanel({
             </div>
           )}
 
-          <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)]">
+          <div className="divide-y divide-(--border-subtle) overflow-hidden rounded-2xl border border-(--border-subtle) bg-(--bg-card)">
             {data.departures.length === 0 ? (
-              <p className="px-4 py-8 text-sm text-[var(--text-secondary)]">
+              <p className="px-4 py-8 text-sm text-(--text-secondary)">
                 {selectedLine
                   ? `Brak odjazdów linii ${selectedLine} z tego stanowiska w najbliższych 24 godzinach.`
                   : "Brak odjazdów z tego stanowiska w najbliższych 24 godzinach."}
@@ -283,14 +298,14 @@ export function DeparturesPanel({
                   : null;
                 const delay = departure.delayMinutes;
                 const statusColor = departure.cancelled
-                  ? "text-[var(--danger-text)] font-semibold"
+                  ? "text-(--danger-text) font-semibold"
                   : delay !== null && delay >= 4
-                    ? "text-[var(--danger-text)] font-medium"
+                    ? "text-(--danger-text) font-medium"
                     : delay !== null && delay > 0
-                      ? "text-[var(--warn-text)] font-medium"
+                      ? "text-(--warn-text) font-medium"
                       : delay !== null && delay <= 0
-                        ? "text-[var(--accent-text)]"
-                        : "text-[var(--text-secondary)]";
+                        ? "text-(--accent-text)"
+                        : "text-(--text-secondary)";
 
                 return (
                   <article
@@ -298,7 +313,7 @@ export function DeparturesPanel({
                     key={`${departure.tripId}-${departure.scheduledTime}-${index}`}
                   >
                     <div className="min-w-16 text-base font-bold tabular-nums">
-                      <time className={departure.cancelled ? "text-[var(--danger-text)] line-through" : "text-[var(--text-primary)]"}>
+                      <time className={departure.cancelled ? "text-(--danger-text) line-through" : "text-foreground"}>
                         {departure.actualTime ?? departure.scheduledTime}
                       </time>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1">
@@ -306,36 +321,47 @@ export function DeparturesPanel({
                           <span
                             className={`inline-block rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
                               countdown === "teraz"
-                                ? "bg-[var(--accent)] text-white"
-                                : "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                                ? "bg-(--accent) text-white"
+                                : "bg-(--accent-soft) text-(--accent-text)"
                             }`}
                           >
                             {countdown}
                           </span>
                         )}
                         {departure.isNextDay && (
-                          <span className="inline-block rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                          <span className="inline-block rounded-md bg-(--bg-elevated) px-1.5 py-0.5 text-[10px] font-semibold text-(--text-secondary)">
                             jutro
                           </span>
                         )}
                       </div>
                       {departure.actualTime && departure.actualTime !== departure.scheduledTime ? (
-                        <p className="mt-0.5 text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                        <p className="mt-0.5 text-[11px] font-medium text-(--text-muted) tabular-nums">
                           plan {departure.scheduledTime}
                         </p>
                       ) : null}
                     </div>
 
-                    <Link
-                      href={`/linia/${encodeURIComponent(departure.line)}`}
-                      title={`Zobacz trasę linii ${departure.line}`}
-                      className={`flex h-9 min-w-10 items-center justify-center rounded-xl px-2 text-sm font-bold tabular-nums transition ${lineSolidBadgeClass(
-                        departure.line,
-                        departure.mode,
-                      )}`}
-                    >
-                      {departure.line}
-                    </Link>
+                    {departure.mode === "TRAIN" ? (
+                      <span
+                        className={`flex h-9 min-w-10 items-center justify-center rounded-xl px-2 text-xs font-bold tabular-nums ${lineSolidBadgeClass(
+                          departure.line,
+                          departure.mode,
+                        )}`}
+                      >
+                        {departure.line}
+                      </span>
+                    ) : (
+                      <Link
+                        href={`/linia/${encodeURIComponent(departure.line)}`}
+                        title={`Zobacz trasę linii ${departure.line}`}
+                        className={`flex h-9 min-w-10 items-center justify-center rounded-xl px-2 text-sm font-bold tabular-nums transition ${lineSolidBadgeClass(
+                          departure.line,
+                          departure.mode,
+                        )}`}
+                      >
+                        {departure.line}
+                      </Link>
+                    )}
 
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -343,23 +369,23 @@ export function DeparturesPanel({
                           <Link
                             href={`/pojazd/${departure.vehicleInfo.id}`}
                             title={`Śledź ten pojazd linii ${departure.line} na żywo`}
-                            className="truncate text-sm font-semibold text-[var(--text-primary)] transition hover:text-[var(--accent-text)] hover:underline"
+                            className="truncate text-sm font-semibold text-foreground transition hover:text-(--accent-text) hover:underline"
                           >
                             {departure.headsign ?? "Kierunek w trakcie aktualizacji"}
                           </Link>
                         ) : (
-                          <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                          <h2 className="truncate text-sm font-semibold text-foreground">
                             {departure.headsign ?? "Kierunek w trakcie aktualizacji"}
                           </h2>
                         )}
-                        {effectiveScope === "all" && departure.platformId && (
+                        {effectiveScope === "all" && departure.platformId && formatStopPlatformLabel(departure.platformId, departure.platformCode) && (
                           <button
                             type="button"
                             onClick={() => switchToPlatform(departure.platformId!)}
-                            title={`Pokaż odjazdy tylko ze stanowiska ${departure.platformId}`}
-                            className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums transition hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
+                            title={`Pokaż odjazdy tylko z: ${formatStopPlatformLabel(departure.platformId, departure.platformCode)}`}
+                            className="shrink-0 rounded-md border border-(--border-subtle) bg-(--bg-elevated) px-1.5 py-0.5 text-[11px] font-semibold text-(--text-secondary) tabular-nums transition hover:border-(--accent-border) hover:text-foreground"
                           >
-                            stan. {departure.platformId}
+                            {formatStopPlatformLabel(departure.platformId, departure.platformCode)}
                           </button>
                         )}
                       </div>

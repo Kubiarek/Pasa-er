@@ -185,4 +185,9 @@ export const ZDITM_TICKET_LINKS = {
   skycash: "https://www.skycash.com/",
   skaOnline: "https://ska.zditm.szczecin.pl/eltic/Account/Login.aspx",
   tariffOfficial: "https://www.zditm.szczecin.pl/pl/pasazer/bilety-i-oplaty/bilety-jednorazowe",
+  // Oficjalne serwisy sprzedaży biletów kolejowych w Polsce (Polregio / PKP Intercity / KOLEO / BILKOM)
+  polregio: "https://bilety.polregio.pl/",
+  intercity: "https://ebilet.intercity.pl/",
+  koleo: "https://koleo.pl/",
+  bilkom: "https://bilkom.pl/",
 } as const;

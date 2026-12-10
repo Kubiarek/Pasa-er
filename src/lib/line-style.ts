@@ -8,7 +8,17 @@
  * - Autobusy dzienne / regionalne: szmaragdowy (#059669)
  */
 
-export type ZditmLineCategory = "tram" | "fast" | "night" | "ondemand" | "replacement" | "bus";
+export type ZditmLineCategory =
+  | "tram"
+  | "fast"
+  | "night"
+  | "ondemand"
+  | "replacement"
+  | "bus"
+  | "rail-skm"
+  | "rail-regio"
+  | "rail-ic"
+  | "regional-bus";
 
 export function isFastLine(line: string): boolean {
   return /^[A-G]$/i.test(line.trim());
@@ -31,8 +41,16 @@ export function classifyZditmLine(
   mode?: string | null,
   onDemand?: boolean,
 ): ZditmLineCategory {
+  const upperMode = mode?.toUpperCase();
+  const upperLine = line.trim().toUpperCase();
+  if (upperMode === "RAIL" || upperMode === "TRAIN") {
+    if (upperLine.startsWith("SKM") || /^S[1-9]$/.test(upperLine)) return "rail-skm";
+    if (/^(IC|TLK|EIC|EIP|EC)\b/.test(upperLine)) return "rail-ic";
+    return "rail-regio";
+  }
+  if (upperMode === "REGIONAL_BUS") return "regional-bus";
   if (onDemand || isOnDemandNumber(line)) return "ondemand";
-  if (mode?.toUpperCase() === "TRAM") return "tram";
+  if (upperMode === "TRAM") return "tram";
   if (isFastLine(line)) return "fast";
   if (isNightLine(line)) return "night";
   if (isReplacementLine(line)) return "replacement";
@@ -54,6 +72,14 @@ export function lineSolidBadgeClass(line: string, mode?: string | null, onDemand
       return "bg-[#7C3AED] text-white hover:bg-[#6D28D9]";
     case "replacement":
       return "bg-[#D97706] text-white hover:bg-[#B45309]";
+    case "rail-skm":
+      return "bg-[#0284C7] text-white hover:bg-[#0369A1]";
+    case "rail-regio":
+      return "bg-[#EA580C] text-white hover:bg-[#C2410C]";
+    case "rail-ic":
+      return "bg-[#1D4ED8] text-white hover:bg-[#1E40AF]";
+    case "regional-bus":
+      return "bg-[#0D9488] text-white hover:bg-[#0F766E]";
     default:
       return "bg-[#059669] text-white hover:bg-[#047857]";
   }
@@ -74,6 +100,14 @@ export function lineSoftBadgeClass(line: string, mode?: string | null, onDemand?
       return "bg-[#7C3AED]/18 text-[#C4B5FD] light:bg-[#EDE9FE] light:text-[#5B21B6]";
     case "replacement":
       return "bg-[#D97706]/18 text-[#FBBF24] light:bg-[#FEF3C7] light:text-[#B45309]";
+    case "rail-skm":
+      return "bg-[#0284C7]/18 text-[#38BDF8] light:bg-[#E0F2FE] light:text-[#0369A1]";
+    case "rail-regio":
+      return "bg-[#EA580C]/18 text-[#FB923C] light:bg-[#FFEDD5] light:text-[#C2410C]";
+    case "rail-ic":
+      return "bg-[#1D4ED8]/18 text-[#60A5FA] light:bg-[#DBEAFE] light:text-[#1E40AF]";
+    case "regional-bus":
+      return "bg-[#0D9488]/18 text-[#2DD4BF] light:bg-[#CCFBF1] light:text-[#0F766E]";
     default:
       return "bg-[#10B981]/15 text-[#34D399] light:bg-[#D1FAE5] light:text-[#047857]";
   }
@@ -91,6 +125,14 @@ export function lineColorHex(line: string, mode?: string | null, onDemand?: bool
       return "#7C3AED";
     case "replacement":
       return "#D97706";
+    case "rail-skm":
+      return "#0284C7";
+    case "rail-regio":
+      return "#EA580C";
+    case "rail-ic":
+      return "#1D4ED8";
+    case "regional-bus":
+      return "#0D9488";
     default:
       return "#059669";
   }
@@ -108,6 +150,14 @@ export function lineCategoryLabel(line: string, mode?: string | null, onDemand?:
       return "Na żądanie";
     case "replacement":
       return "Linia zastępcza";
+    case "rail-skm":
+      return "SKM Szczecin";
+    case "rail-regio":
+      return "Polregio";
+    case "rail-ic":
+      return "PKP Intercity";
+    case "regional-bus":
+      return "Autobus podmiejski";
     default:
       return "Autobus";
   }

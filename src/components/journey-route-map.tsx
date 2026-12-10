@@ -475,14 +475,15 @@ export function JourneyRouteMap({
   }, [journey.legs, onNavigate, ready, router]);
 
   const hasTransfers = journey.legs.length > 1;
-  const hasBus = journey.legs.some((l) => !l.onDemand && l.mode !== "TRAM");
+  const hasBus = journey.legs.some((l) => !l.onDemand && l.mode !== "TRAM" && l.mode !== "TRAIN");
   const hasTram = journey.legs.some((l) => l.mode === "TRAM");
+  const hasTrain = journey.legs.some((l) => l.mode === "TRAIN");
   const hasOnDemand = journey.legs.some((l) => Boolean(l.onDemand));
 
   return (
     <div className={fillHeight ? "flex h-full min-h-0 flex-col gap-1.5 sm:gap-2.5" : "space-y-3"}>
       <div
-        className={`relative overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] ${
+        className={`relative overflow-hidden rounded-xl border border-(--border-subtle) bg-(--bg-elevated) ${
           fillHeight ? "min-h-0 flex-1" : ""
         }`}
       >
@@ -498,38 +499,46 @@ export function JourneyRouteMap({
               {liveCount === 1 ? "Twój pojazd na żywo" : `${liveCount} pojazdy na żywo`}
             </span>
           )}
-          <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)]/92 px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-sm">
+          <span className="rounded-full border border-(--border-subtle) bg-(--bg-card)/92 px-2.5 py-1 text-[11px] font-medium text-(--text-secondary) shadow-sm">
             {upgradingGeometry
-              ? "Dociągam ulice i chodniki…"
+              ? hasTrain
+                ? "Dociągam tory i ulice…"
+                : "Dociągam ulice i chodniki…"
               : routedInfo.hasGtfs
-                ? `Ulice ZDiTM${routedInfo.hasOsrmWalk ? " · chodniki OSM" : ""}`
+                ? `${hasTrain ? "Tory PKP / ulice ZDiTM" : "Ulice ZDiTM"}${routedInfo.hasOsrmWalk ? " · chodniki OSM" : ""}`
                 : "Trasa po przystankach"}
           </span>
         </div>
       </div>
 
       {/* Zwięzła, czytelna legenda kolorów i przesiadek */}
-      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 px-1 text-[11px] text-[var(--text-secondary)]">
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 px-1 text-[11px] text-(--text-secondary)">
         {hasBus && (
-          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
             <span className="inline-block h-2 w-4 rounded-full bg-[#059669]" />
             Autobus
           </span>
         )}
         {hasTram && (
-          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
             <span className="inline-block h-2 w-4 rounded-full bg-[#2563EB]" />
             Tramwaj
           </span>
         )}
+        {hasTrain && (
+          <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+            <span className="inline-block h-2 w-4 rounded-full bg-[#EA580C]" />
+            Pociąg
+          </span>
+        )}
         {hasOnDemand && (
-          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
             <span className="inline-block h-2 w-4 rounded-full bg-[#7C3AED]" />
             Na żądanie
           </span>
         )}
         {hasTransfers && (
-          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--warn-text)]">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-(--warn-text)">
             <span className="inline-flex size-4 items-center justify-center rounded-full bg-[#D97706] text-[9px] font-bold text-white">
               ⇄
             </span>
@@ -538,7 +547,7 @@ export function JourneyRouteMap({
         )}
         {walkSegments.length > 0 && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block w-4 border-t-2 border-dashed border-[var(--text-muted)]" />
+            <span className="inline-block w-4 border-t-2 border-dashed border-(--text-muted)" />
             Pieszo (chodniki)
           </span>
         )}

@@ -1,10 +1,12 @@
+import Link from "next/link";
+
 import { FavoriteStopsBoard } from "@/components/favorite-stops-board";
 import { SiteHeader } from "@/components/site-header";
 import { JourneyPlanner } from "./plan/journey-planner";
 
 export default function Home() {
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
       <SiteHeader />
 
       <main className="mx-auto w-full max-w-5xl flex-1 px-3.5 pb-10 pt-3 sm:px-6 sm:pt-5 lg:px-8">
@@ -12,10 +14,15 @@ export default function Home() {
         <FavoriteStopsBoard />
       </main>
 
-      <footer className="border-t border-[var(--border-subtle)] px-4 py-5 text-[11px] text-[var(--text-muted)] sm:px-6 lg:px-8">
-        <div className="mx-auto flex max-w-5xl flex-col justify-between gap-1.5 sm:flex-row">
-          <p>Pasażer · Szczecin (ZDiTM API v2 &amp; GTFS-Realtime)</p>
-          <p>Dane: ZDiTM Szczecin (CC0) · OpenStreetMap / Photon</p>
+      <footer className="border-t border-(--border-subtle) px-4 py-5 text-[11px] text-(--text-muted) sm:px-6 lg:px-8">
+        <div className="mx-auto flex max-w-5xl flex-col justify-between gap-1.5 sm:flex-row sm:items-center">
+          <p>Pasażer · Szczecin (nieoficjalna aplikacja · dane otwarte ZDiTM CC0)</p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>© OpenStreetMap · Photon</span>
+            <Link href="/polityka-prywatnosci" className="font-semibold text-(--text-secondary) hover:text-foreground hover:underline">
+              Polityka prywatności
+            </Link>
+          </div>
         </div>
       </footer>
     </div>

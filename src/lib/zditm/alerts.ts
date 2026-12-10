@@ -63,15 +63,29 @@ function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&#(\d+);/g, (_match, dec: string) => {
       const code = Number(dec);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _match;
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _match;
     })
     .replace(/&#x([0-9a-fA-F]+);/g, (_match, hex: string) => {
       const code = parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : _match;
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _match;
     })
     .replace(/&([a-zA-Z]+);/g, (match, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? match)
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function sanitizeHttpUrl(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function pickTranslation(
@@ -150,7 +164,7 @@ async function fetchAlerts(): Promise<AlertsSnapshot> {
 
     const header = pickTranslation(alert.headerText);
     const description = pickTranslation(alert.descriptionText);
-    const url = pickTranslation(alert.url) || null;
+    const url = sanitizeHttpUrl(pickTranslation(alert.url));
     if (!header && !description) continue;
 
     const routeIds = new Set<string>();

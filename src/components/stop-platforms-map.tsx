@@ -6,9 +6,11 @@ import { useEffect, useRef, useState } from "react";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
 
 import { escapeHtml } from "@/lib/format";
+import { formatStopPlatformLabel, isRailStopId } from "@/lib/rail/config";
 
 export type StopPlatformInfo = {
   externalId: string;
+  platformCode?: string | null;
   name: string;
   lat: number;
   lon: number;
@@ -86,16 +88,24 @@ export function StopPlatformsMap({
     for (const platform of platforms) {
       pts.push([platform.lat, platform.lon]);
       const isHighlighted = scope === "single" && platform.isCurrent;
+      const isRail = isRailStopId(platform.externalId);
       const hasTram = platform.lines.some((l) => l.mode === "TRAM");
-      const hasBus = platform.lines.some((l) => l.mode !== "TRAM");
+      const hasBus = platform.lines.some((l) => l.mode !== "TRAM" && l.mode !== "TRAIN");
       const accent = isHighlighted
         ? "#111827"
-        : hasTram && !hasBus
-          ? "#2563EB"
-          : "#059669";
+        : isRail
+          ? "#EA580C"
+          : hasTram && !hasBus
+            ? "#2563EB"
+            : "#059669";
 
-      const shortCode = platform.externalId.slice(-2);
-      const safeId = escapeHtml(platform.externalId);
+      const platLabel = formatStopPlatformLabel(platform.externalId, platform.platformCode);
+      const shortCode = isRail
+        ? platform.platformCode
+          ? `P${platform.platformCode.split(/\s+/)[0]}`
+          : "PKP"
+        : platform.externalId.slice(-2);
+      const safePlatLabel = escapeHtml(platLabel ?? "stacja kolejowa");
       const safeName = escapeHtml(platform.name);
       const linesBadges = platform.lines.length
         ? platform.lines
@@ -103,7 +113,11 @@ export function StopPlatformsMap({
             .map(
               (l) =>
                 `<span style="display:inline-block;padding:1px 5px;border-radius:4px;margin:1px 2px 1px 0;font-weight:700;font-size:10px;background:${
-                  l.mode === "TRAM" ? "#dbeafe;color:#1e40af" : "#d1fae5;color:#065f46"
+                  l.mode === "TRAIN"
+                    ? "#ffedd5;color:#9a3412"
+                    : l.mode === "TRAM"
+                      ? "#dbeafe;color:#1e40af"
+                      : "#d1fae5;color:#065f46"
                 };">${escapeHtml(l.line)}</span>`,
             )
             .join("")
@@ -123,7 +137,7 @@ export function StopPlatformsMap({
       })
         .bindTooltip(
           `<div style="min-width:150px;max-width:230px;white-space:normal;">
-            <div style="font-weight:800;font-size:12px;color:#111827;">${safeName} · stan. ${safeId}${isHighlighted ? " (wybrany)" : ""}</div>
+            <div style="font-weight:800;font-size:12px;color:#111827;">${safeName} · ${safePlatLabel}${isHighlighted ? " (wybrany)" : ""}</div>
             <div style="margin-top:4px;">${linesBadges}</div>
             ${dirs}
           </div>`,
@@ -157,19 +171,19 @@ export function StopPlatformsMap({
   if (platforms.length === 0) return null;
 
   return (
-    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
+    <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-4">
       <div className="mb-3">
-        <h2 className="text-sm font-bold text-[var(--text-primary)]">
+        <h2 className="text-sm font-bold text-foreground">
           {platforms.length > 1 ? `Stanowiska: ${stopName} (${platforms.length})` : `Lokalizacja: ${stopName}`}
         </h2>
-        <p className="text-[11px] text-[var(--text-secondary)]">
+        <p className="text-[11px] text-(--text-secondary)">
           {platforms.length > 1
             ? "Kliknij słupek na mapie lub poniżej, żeby przełączyć stanowisko."
             : "Położenie tego słupka przystankowego na mapie."}
         </p>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+      <div className="overflow-hidden rounded-xl border border-(--border-subtle) bg-(--bg-elevated)">
         <div
           ref={containerRef}
           className="h-60 w-full sm:h-72"
@@ -185,8 +199,8 @@ export function StopPlatformsMap({
               onClick={onSelectAll}
               className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
                 scope === "all"
-                  ? "border-[var(--accent)] bg-[var(--accent)] text-white"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
+                  ? "border-(--accent) bg-(--accent) text-white"
+                  : "border-(--border-subtle) bg-(--bg-elevated) text-foreground hover:border-(--accent-border)"
               }`}
             >
               Wszystkie ({platforms.length})
@@ -209,13 +223,15 @@ export function StopPlatformsMap({
                 }}
                 className={`rounded-xl border px-2.5 py-1.5 text-[11px] transition ${
                   isSelected
-                    ? "border-[var(--text-primary)] bg-[var(--text-primary)] font-bold text-[var(--bg-app)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-border)]"
+                    ? "border-foreground bg-foreground font-bold text-background"
+                    : "border-(--border-subtle) bg-(--bg-elevated) text-foreground hover:border-(--accent-border)"
                 }`}
               >
-                <span className="font-bold tabular-nums">stan. {platform.externalId}</span>
+                <span className="font-bold tabular-nums">
+                  {formatStopPlatformLabel(platform.externalId, platform.platformCode) ?? "stacja"}
+                </span>
                 {previewLines && (
-                  <span className={isSelected ? "ml-1.5 opacity-80" : "ml-1.5 text-[var(--text-secondary)]"}>
+                  <span className={isSelected ? "ml-1.5 opacity-80" : "ml-1.5 text-(--text-secondary)"}>
                     {previewLines}
                     {extraCount}
                   </span>

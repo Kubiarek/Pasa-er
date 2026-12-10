@@ -282,14 +282,14 @@ export function LiveMap({
   }
 
   return (
-    <div className="mt-5 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)]">
+    <div className="mt-5 overflow-hidden rounded-2xl border border-(--border-subtle) bg-(--bg-card)">
       <div className="flex flex-col gap-3 px-4 py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-sm font-bold text-[var(--text-primary)]">Mapa komunikacji</p>
-            <p className="mt-0.5 text-xs text-[var(--text-secondary)] tabular-nums">{layerStatus}</p>
+            <p className="text-sm font-bold text-foreground">Mapa komunikacji</p>
+            <p className="mt-0.5 text-xs text-(--text-secondary) tabular-nums">{layerStatus}</p>
           </div>
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-(--text-secondary)">
             <span className="inline-flex items-center gap-1">
               <span className="inline-block size-2 rounded-full bg-[#059669]" />
               autobus
@@ -309,13 +309,13 @@ export function LiveMap({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--text-primary)]">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-foreground">
           <label className="flex items-center gap-1.5 font-medium">
             <input
               checked={showBuses}
               onChange={(event) => setShowBuses(event.target.checked)}
               type="checkbox"
-              className="accent-[var(--accent)]"
+              className="accent-(--accent)"
             />
             Autobusy
           </label>
@@ -324,7 +324,7 @@ export function LiveMap({
               checked={showTrams}
               onChange={(event) => setShowTrams(event.target.checked)}
               type="checkbox"
-              className="accent-[var(--accent)]"
+              className="accent-(--accent)"
             />
             Tramwaje
           </label>
@@ -333,14 +333,14 @@ export function LiveMap({
               checked={showStops}
               onChange={(event) => setShowStops(event.target.checked)}
               type="checkbox"
-              className="accent-[var(--accent)]"
+              className="accent-(--accent)"
             />
             Przystanki
           </label>
           <label className="flex items-center gap-2 font-medium">
             Linia
             <input
-              className="w-20 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-base text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] sm:text-xs"
+              className="w-20 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 py-1 text-base text-foreground outline-none placeholder:text-(--text-muted) focus:border-(--accent-border) sm:text-xs"
               onChange={(event) => {
                 setLine(event.target.value);
                 if (!event.target.value.trim()) setShape(null);
@@ -353,7 +353,7 @@ export function LiveMap({
       </div>
 
       {mapError ? (
-        <p className="border-t border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2.5 text-xs text-[var(--danger-text)]">
+        <p className="border-t border-(--danger-border) bg-(--danger-soft) px-4 py-2.5 text-xs text-(--danger-text)">
           Nie udało się pobrać części tła mapy. Sprawdź połączenie z internetem i odśwież stronę.
         </p>
       ) : null}

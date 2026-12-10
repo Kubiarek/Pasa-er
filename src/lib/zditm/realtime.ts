@@ -5,15 +5,18 @@ import { zditm } from "./config";
 const TRIP_CANCELED = GtfsRealtimeBindings.transit_realtime.TripDescriptor.ScheduleRelationship.CANCELED;
 const STOP_SKIPPED = GtfsRealtimeBindings.transit_realtime.TripUpdate.StopTimeUpdate.ScheduleRelationship.SKIPPED;
 
-type StopUpdate = {
+export type StopUpdate = {
   sequence: number;
   delaySeconds: number | null;
+  actualDepartureUnix?: number | null;
+  actualArrivalUnix?: number | null;
   cancelled: boolean;
 };
 
 export type RealtimeTripUpdate = {
   cancelled: boolean;
   tripDelaySeconds: number | null;
+  startDate?: string | null;
   stopsBySequence: Map<number, StopUpdate>;
   sortedStops: StopUpdate[];
 };
@@ -136,13 +139,31 @@ export async function getRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
 export function resolveStopRealtime(
   tripUpdate: RealtimeTripUpdate | undefined,
   sequence: number,
+  scheduledUnixSeconds?: number | null,
+  eventKind: "departure" | "arrival" = "departure",
 ): { delaySeconds: number | null; cancelled: boolean } {
   if (!tripUpdate) return { delaySeconds: null, cancelled: false };
   if (tripUpdate.cancelled) return { delaySeconds: null, cancelled: true };
 
+  const computeDelay = (stop: StopUpdate): number | null => {
+    if (stop.delaySeconds !== null) return stop.delaySeconds;
+    if (scheduledUnixSeconds != null && Number.isFinite(scheduledUnixSeconds)) {
+      const actualUnix =
+        eventKind === "arrival"
+          ? (stop.actualArrivalUnix ?? stop.actualDepartureUnix ?? null)
+          : (stop.actualDepartureUnix ?? stop.actualArrivalUnix ?? null);
+      if (actualUnix != null && Number.isFinite(actualUnix)) {
+        const diff = actualUnix - scheduledUnixSeconds;
+        // Ochrona przed błędnymi przesunięciami między dobami (> 6 h)
+        if (Math.abs(diff) <= 6 * 3600) return diff;
+      }
+    }
+    return null;
+  };
+
   const exact = tripUpdate.stopsBySequence.get(sequence);
   if (exact) {
-    return { delaySeconds: exact.delaySeconds, cancelled: exact.cancelled };
+    return { delaySeconds: computeDelay(exact), cancelled: exact.cancelled };
   }
 
   // Propagacja opóźnienia z ostatniego wcześniejszego przystanku

@@ -9,6 +9,7 @@ import {
   Home,
   MapPin,
   Plus,
+  Route as RouteIcon,
   Search,
   Trash2,
   TramFront,
@@ -17,13 +18,18 @@ import {
 
 import {
   readPinnedPlaces,
+  readSavedRoutes,
   removePinnedPlace,
+  removeSavedRoute,
   savePinnedPlace,
   subscribePinnedPlaces,
+  subscribeSavedRoutes,
   type PinnedPlaceIcon,
   type PinnedPlaceItem,
   type RecentPlaceItem,
+  type SavedRouteItem,
 } from "@/lib/favorites";
+import { triggerHaptic } from "@/lib/native-bridge";
 import { MapPointPickerModal } from "./map-point-picker-modal";
 
 export function PinnedIcon({
@@ -190,14 +196,14 @@ export function AddPinnedPlaceModal({
           if (e.target === e.currentTarget) onClose();
         }}
       >
-        <div className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-2xl sm:rounded-2xl">
-          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
-            <h2 className="text-sm font-bold text-[var(--text-primary)]">Dodaj przypięte miejsce</h2>
+        <div className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl border border-(--border-strong) bg-(--bg-card) shadow-2xl sm:rounded-2xl">
+          <div className="flex items-center justify-between border-b border-(--border-subtle) px-4 py-3">
+            <h2 className="text-sm font-bold text-foreground">Dodaj przypięte miejsce</h2>
             <button
               type="button"
               onClick={onClose}
               aria-label="Zamknij"
-              className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-foreground"
             >
               <X className="size-4" strokeWidth={2} />
             </button>
@@ -206,7 +212,7 @@ export function AddPinnedPlaceModal({
           <div className="space-y-4 overflow-y-auto p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
             {/* Presety nazwy */}
             <div>
-              <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              <span className="block text-[11px] font-semibold uppercase tracking-wider text-(--text-secondary)">
                 Etykieta miejsca
               </span>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -220,8 +226,8 @@ export function AddPinnedPlaceModal({
                     }}
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
                       name === preset.name
-                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
+                        : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
                     }`}
                   >
                     <PinnedIcon icon={preset.icon} className="size-3.5" />
@@ -236,13 +242,13 @@ export function AddPinnedPlaceModal({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Własna nazwa (np. Dom, Uczelnia, Siłka)…"
-                className="mt-2 h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 text-base text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] sm:text-sm"
+                className="mt-2 h-10 w-full rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3 text-base text-foreground outline-none placeholder:text-(--text-muted) focus:border-(--accent) sm:text-sm"
               />
             </div>
 
             {/* Wybór ikony */}
             <div>
-              <span className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+              <span className="block text-[11px] font-semibold uppercase tracking-wider text-(--text-secondary)">
                 Ikona
               </span>
               <div className="mt-1.5 grid grid-cols-6 gap-1.5">
@@ -255,8 +261,8 @@ export function AddPinnedPlaceModal({
                     onClick={() => setIcon(opt.id)}
                     className={`flex h-9 items-center justify-center rounded-xl border transition ${
                       icon === opt.id
-                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
+                        : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
                     }`}
                   >
                     <PinnedIcon icon={opt.id} className="size-4" />
@@ -268,13 +274,13 @@ export function AddPinnedPlaceModal({
             {/* Wybór adresu / przystanku / punktu z mapy */}
             <div>
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-(--text-secondary)">
                   Adres, przystanek lub punkt
                 </span>
                 <button
                   type="button"
                   onClick={() => setMapPickerOpen(true)}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-text)] hover:underline"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-(--accent-text) hover:underline"
                 >
                   <MapPin className="size-3.5" strokeWidth={2} />
                   <span>Wskaż na mapie</span>
@@ -282,25 +288,25 @@ export function AddPinnedPlaceModal({
               </div>
 
               {chosenPlace ? (
-                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2.5">
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-(--accent-border) bg-(--accent-soft) px-3 py-2.5">
                   <div className="min-w-0">
-                    <p className="truncate text-xs font-bold text-[var(--text-primary)]">{chosenPlace.label}</p>
+                    <p className="truncate text-xs font-bold text-foreground">{chosenPlace.label}</p>
                     {chosenPlace.subtitle && (
-                      <p className="truncate text-[11px] text-[var(--text-secondary)]">{chosenPlace.subtitle}</p>
+                      <p className="truncate text-[11px] text-(--text-secondary)">{chosenPlace.subtitle}</p>
                     )}
                   </div>
                   <button
                     type="button"
                     onClick={() => setChosenPlace(null)}
-                    className="rounded-lg p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    className="rounded-lg p-1 text-(--text-secondary) hover:text-foreground"
                   >
                     <X className="size-4" strokeWidth={2} />
                   </button>
                 </div>
               ) : (
                 <>
-                  <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 focus-within:border-[var(--accent)]">
-                    <Search className="size-4 shrink-0 text-[var(--text-muted)]" strokeWidth={1.9} />
+                  <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3 focus-within:border-(--accent)">
+                    <Search className="size-4 shrink-0 text-(--text-muted)" strokeWidth={1.9} />
                     <input
                       id="pinned-place-query"
                       name="pinned-place-query"
@@ -316,15 +322,15 @@ export function AddPinnedPlaceModal({
                       }}
                       placeholder="np. Genewska 36, Plac Rodła, Wyszyńskiego…"
                       autoComplete="off"
-                      className="h-10 min-w-0 flex-1 bg-transparent text-base text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] sm:text-sm"
+                      className="h-10 min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-(--text-muted) sm:text-sm"
                     />
                   </div>
                   {trimmed.length >= 2 && (
-                    <div className="mt-2 max-h-44 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] divide-y divide-[var(--border-subtle)]">
+                    <div className="mt-2 max-h-44 overflow-y-auto rounded-xl border border-(--border-subtle) bg-(--bg-elevated) divide-y divide-(--border-subtle)">
                       {searching && suggestions.length === 0 ? (
-                        <p className="px-3 py-2.5 text-xs text-[var(--text-secondary)]">Szukam…</p>
+                        <p className="px-3 py-2.5 text-xs text-(--text-secondary)">Szukam…</p>
                       ) : suggestions.length === 0 ? (
-                        <p className="px-3 py-2.5 text-xs text-[var(--text-secondary)]">Brak pasujących miejsc.</p>
+                        <p className="px-3 py-2.5 text-xs text-(--text-secondary)">Brak pasujących miejsc.</p>
                       ) : (
                         suggestions.map((item) => (
                           <button
@@ -335,18 +341,18 @@ export function AddPinnedPlaceModal({
                               setQuery("");
                               setSuggestions([]);
                             }}
-                            className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition hover:bg-[var(--bg-hover)]"
+                            className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition hover:bg-(--bg-hover)"
                           >
                             {item.kind === "stop" ? (
-                              <TramFront className="size-3.5 shrink-0 text-[var(--accent)]" strokeWidth={1.9} />
+                              <TramFront className="size-3.5 shrink-0 text-(--accent)" strokeWidth={1.9} />
                             ) : (
-                              <MapPin className="size-3.5 shrink-0 text-[var(--text-secondary)]" strokeWidth={1.9} />
+                              <MapPin className="size-3.5 shrink-0 text-(--text-secondary)" strokeWidth={1.9} />
                             )}
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate text-xs font-semibold text-[var(--text-primary)]">
+                              <span className="block truncate text-xs font-semibold text-foreground">
                                 {item.label}
                               </span>
-                              <span className="block truncate text-[11px] text-[var(--text-secondary)]">
+                              <span className="block truncate text-[11px] text-(--text-secondary)">
                                 {item.subtitle}
                               </span>
                             </span>
@@ -363,7 +369,7 @@ export function AddPinnedPlaceModal({
               type="button"
               disabled={!chosenPlace}
               onClick={handleSave}
-              className="h-11 w-full rounded-xl bg-[var(--accent)] text-sm font-bold text-white transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              className="h-11 w-full rounded-xl bg-(--accent) text-sm font-bold text-white transition hover:bg-(--accent-hover) disabled:cursor-not-allowed disabled:opacity-45"
             >
               Zapisz przypięte miejsce
             </button>
@@ -393,22 +399,30 @@ export function AddPinnedPlaceModal({
 
 export function PinnedPlacesBar({
   onLaunchToPinned,
+  onLaunchSavedRoute,
   activePinnedId,
 }: {
   onLaunchToPinned: (item: PinnedPlaceItem) => void;
+  onLaunchSavedRoute?: (route: SavedRouteItem) => void;
   activePinnedId?: string | null;
 }) {
   const [places, setPlaces] = useState<PinnedPlaceItem[]>([]);
+  const [savedRoutes, setSavedRoutes] = useState<SavedRouteItem[]>([]);
   const [addOpen, setAddOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [previews, setPreviews] = useState<Record<string, { clock: string; line: string }>>({});
 
   useEffect(() => {
-    const t = window.setTimeout(() => setPlaces(readPinnedPlaces()), 0);
-    const unsub = subscribePinnedPlaces(() => setPlaces(readPinnedPlaces()));
+    const t = window.setTimeout(() => {
+      setPlaces(readPinnedPlaces());
+      setSavedRoutes(readSavedRoutes());
+    }, 0);
+    const unsubPlaces = subscribePinnedPlaces(() => setPlaces(readPinnedPlaces()));
+    const unsubRoutes = subscribeSavedRoutes(() => setSavedRoutes(readSavedRoutes()));
     return () => {
       window.clearTimeout(t);
-      unsub();
+      unsubPlaces();
+      unsubRoutes();
     };
   }, []);
 
@@ -487,19 +501,20 @@ export function PinnedPlacesBar({
               type="button"
               onClick={() => {
                 if (editMode) return;
+                triggerHaptic("light");
                 onLaunchToPinned(item);
               }}
               title={`Jedź z GPS do: ${item.place.label}`}
               className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
                 isActive
-                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+                  ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
+                  : "border-(--border-subtle) bg-(--bg-card) text-foreground hover:border-(--border-strong) hover:bg-(--bg-elevated)"
               }`}
             >
-              <PinnedIcon icon={item.icon} className="size-3.5 text-[var(--accent)]" />
-              <span className="max-w-[110px] truncate">{item.name}</span>
+              <PinnedIcon icon={item.icon} className="size-3.5 text-(--accent)" />
+              <span className="max-w-27.5 truncate">{item.name}</span>
               {preview && !editMode && (
-                <span className="ml-0.5 rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--text-secondary)] tabular-nums">
+                <span className="ml-0.5 rounded-md bg-(--bg-elevated) px-1.5 py-0.5 text-[10px] font-bold text-(--text-secondary) tabular-nums">
                   {preview.line} · {preview.clock}
                 </span>
               )}
@@ -509,7 +524,7 @@ export function PinnedPlacesBar({
                 type="button"
                 onClick={() => removePinnedPlace(item.id)}
                 aria-label={`Usuń ${item.name}`}
-                className="-ml-2 inline-flex size-6 items-center justify-center rounded-full border border-[var(--danger-border)] bg-[var(--bg-card)] text-[var(--danger-text)]"
+                className="-ml-2 inline-flex size-6 items-center justify-center rounded-full border border-(--danger-border) bg-(--bg-card) text-(--danger-text)"
               >
                 <Trash2 className="size-3" strokeWidth={2} />
               </button>
@@ -518,20 +533,61 @@ export function PinnedPlacesBar({
         );
       })}
 
+      {/* Zapisane trasy 1-klik (bez podglądu odjazdów — jedno kliknięcie od razu odpala wyszukiwanie!) */}
+      {onLaunchSavedRoute &&
+        savedRoutes.map((route) => (
+          <div key={route.id} className="relative flex shrink-0 items-center">
+            <button
+              type="button"
+              onClick={() => {
+                if (editMode) return;
+                triggerHaptic("light");
+                onLaunchSavedRoute(route);
+              }}
+              title={`Uruchom zapisaną trasę: ${route.origin.label} → ${route.destination.label}`}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-2.5 text-xs font-semibold text-foreground transition hover:border-(--accent-border) hover:bg-(--bg-elevated)"
+            >
+              <RouteIcon className="size-3.5 shrink-0 text-(--info-text)" strokeWidth={2} />
+              <span className="max-w-22 truncate">{route.origin.label}</span>
+              <span className="text-(--text-muted)">→</span>
+              <span className="max-w-22 truncate">{route.destination.label}</span>
+            </button>
+            {editMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("warning");
+                  removeSavedRoute(route.id);
+                }}
+                aria-label={`Usuń trasę ${route.origin.label} – ${route.destination.label}`}
+                className="-ml-2 inline-flex size-6 items-center justify-center rounded-full border border-(--danger-border) bg-(--bg-card) text-(--danger-text)"
+              >
+                <Trash2 className="size-3" strokeWidth={2} />
+              </button>
+            )}
+          </div>
+        ))}
+
       <button
         type="button"
-        onClick={() => setAddOpen(true)}
-        className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-dashed border-[var(--border-strong)] bg-transparent px-3 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
+        onClick={() => {
+          triggerHaptic("selection");
+          setAddOpen(true);
+        }}
+        className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-dashed border-(--border-strong) bg-transparent px-3 text-xs font-semibold text-(--text-secondary) transition hover:border-(--accent-border) hover:text-(--accent-text)"
       >
         <Plus className="size-3.5" strokeWidth={2} />
-        <span>{places.length === 0 ? "Przypnij miejsce (Dom, Praca…)" : "Dodaj"}</span>
+        <span>{places.length === 0 && savedRoutes.length === 0 ? "Przypnij miejsce (Dom, Praca…)" : "Dodaj"}</span>
       </button>
 
-      {places.length > 0 && (
+      {(places.length > 0 || savedRoutes.length > 0) && (
         <button
           type="button"
-          onClick={() => setEditMode((prev) => !prev)}
-          className="ml-auto shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+          onClick={() => {
+            triggerHaptic("selection");
+            setEditMode((prev) => !prev);
+          }}
+          className="ml-auto shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-(--text-muted) transition hover:text-foreground"
         >
           {editMode ? "Gotowe" : "Edytuj"}
         </button>
