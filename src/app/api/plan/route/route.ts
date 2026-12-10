@@ -18,6 +18,9 @@ import { getRealtimeTripUpdates } from "@/lib/zditm/realtime";
 import { formatGtfsTime, parseClockTime, parseDateKey, shiftDateKey, warsawClock, type WarsawClock } from "@/lib/zditm/service-date";
 import { getLiveVehicles, indexVehiclesByTripId } from "@/lib/zditm/vehicles";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 30;
+
 type CursorBody = {
   kind: PlanCursor["kind"];
   date: string;

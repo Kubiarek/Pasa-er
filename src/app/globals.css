@@ -28,6 +28,11 @@ body {
   color: var(--foreground);
 }
 
+.leaflet-container {
+  isolation: isolate;
+  z-index: 0;
+}
+
 .vehicle-marker {
   display: flex;
   height: 32px;

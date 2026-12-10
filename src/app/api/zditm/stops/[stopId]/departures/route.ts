@@ -10,6 +10,8 @@ import { getActiveServiceIds } from "@/lib/zditm/schedule";
 import { formatGtfsTime, shiftDateKey, warsawClock } from "@/lib/zditm/service-date";
 import { getLiveVehicles, indexVehiclesByTripId } from "@/lib/zditm/vehicles";
 
+export const dynamic = "force-dynamic";
+
 type RouteContext = { params: Promise<{ stopId: string }> };
 
 // Bufor wsteczny (30 min), żeby opóźnione pojazdy nie znikały z tablicy zanim przyjadą.
@@ -244,20 +246,23 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
         }))
       : [];
 
-    return NextResponse.json({
-      source: zditm.agency,
-      stop: { id: stop.externalId, name: stop.name },
-      scope: isAllScope ? "all" : "single",
-      platforms,
-      availableLines,
-      selectedLine: lineFilter,
-      nowSeconds: nowSec,
-      generatedAt: new Date().toISOString(),
-      realtimeFetchedAt: realtimeSnapshot?.fetchedAt ?? null,
-      realtimeAvailable: realtimeSnapshot !== null,
-      alerts: stopAlerts,
-      departures,
-    });
+    return NextResponse.json(
+      {
+        source: zditm.agency,
+        stop: { id: stop.externalId, name: stop.name },
+        scope: isAllScope ? "all" : "single",
+        platforms,
+        availableLines,
+        selectedLine: lineFilter,
+        nowSeconds: nowSec,
+        generatedAt: new Date().toISOString(),
+        realtimeFetchedAt: realtimeSnapshot?.fetchedAt ?? null,
+        realtimeAvailable: realtimeSnapshot !== null,
+        alerts: stopAlerts,
+        departures,
+      },
+      { headers: { "Cache-Control": "no-store, max-age=0" } },
+    );
   } catch {
     return NextResponse.json({ error: "Nie udało się pobrać odjazdów przystanku." }, { status: 502 });
   }

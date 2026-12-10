@@ -9,6 +9,8 @@ import { getRealtimeTripUpdates, resolveStopRealtime } from "@/lib/zditm/realtim
 import { getActiveServiceIds } from "@/lib/zditm/schedule";
 import { formatGtfsTime, shiftDateKey, warsawClock } from "@/lib/zditm/service-date";
 
+export const dynamic = "force-dynamic";
+
 type RouteContext = { params: Promise<{ line: string }> };
 
 const LATE_LOOKBACK_SECONDS = 30 * 60;
@@ -240,7 +242,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
         ? { externalId: selectedStopEntry.stop.externalId, name: selectedStopEntry.stop.name }
         : null,
       departures,
-    });
+    }, { headers: { "Cache-Control": "no-store, max-age=0" } });
   } catch {
     return NextResponse.json({ error: "Nie udało się pobrać rozkładu linii." }, { status: 502 });
   }

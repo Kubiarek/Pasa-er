@@ -9,6 +9,7 @@ import { sliceGtfsShape, type LatLngPoint } from "@/lib/zditm/shape-slice";
 import { getLiveVehicles } from "@/lib/zditm/vehicles";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 type RouteContext = { params: Promise<{ vehicleId: string }> };
 

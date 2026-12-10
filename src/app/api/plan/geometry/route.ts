@@ -4,6 +4,9 @@ import { getRouteShape } from "@/lib/zditm/gtfs";
 import { metersBetween } from "@/lib/zditm/raptor";
 import { sliceGtfsShape } from "@/lib/zditm/shape-slice";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 30;
+
 type LatLng = [number, number]; // [lat, lon]
 
 type TransitLegInput = {

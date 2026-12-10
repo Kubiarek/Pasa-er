@@ -205,6 +205,8 @@ export async function getRouteShape(options: {
 }
 
 export function prewarmGtfsShapes() {
+  // Na Vercel Serverless CPU zamraża się natychmiast po odpowiedzi HTTP — nie wolno odpalać `void` pobierania w tle!
+  if (process.env.VERCEL === "1") return;
   const existing = getCachedShapes();
   if (existing && Date.now() - existing.fetchedAt < SHAPES_TTL_MS) return;
   if (getInFlightShapes()) return;
