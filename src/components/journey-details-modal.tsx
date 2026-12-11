@@ -13,6 +13,7 @@ import {
   Footprints,
   Maximize2,
   Minimize2,
+  Navigation,
   PhoneCall,
   RefreshCw,
   ShieldAlert,
@@ -24,6 +25,7 @@ import {
 import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
 import { cancelDepartureReminder, scheduleDepartureReminder, triggerHaptic } from "@/lib/native-bridge";
 import { formatStopPlatformLabel } from "@/lib/rail/config";
+import { readActiveTrip, startActiveTrip, stopActiveTrip } from "@/lib/trip-tracker";
 import { JourneyRouteMap } from "./journey-route-map";
 import { TicketAssistantModal } from "./ticket-assistant-modal";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "./vehicle-amenities";
@@ -147,9 +149,32 @@ export function JourneyDetailsModal({
   const [mapExpanded, setMapExpanded] = useState(initialTab === "map");
   const [ticketOpen, setTicketOpen] = useState(false);
   const [reminderStatus, setReminderStatus] = useState<"idle" | "set" | "denied">("idle");
+  const [isTrackingThis, setIsTrackingThis] = useState(false);
   const [planBState, setPlanBState] = useState<
     Record<number, { loading: boolean; items: PlanBAlternative[]; error?: string }>
   >({});
+
+  const todayWarsawKey = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Warsaw",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const isTodayJourney = !journey.serviceDate || journey.serviceDate === todayWarsawKey;
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      const active = readActiveTrip();
+      setIsTrackingThis(
+        Boolean(
+          active &&
+            active.journey.totalDepartureSeconds === journey.totalDepartureSeconds &&
+            active.journey.legs[0]?.tripExternalId === journey.legs[0]?.tripExternalId,
+        ),
+      );
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [journey]);
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -301,6 +326,37 @@ export function JourneyDetailsModal({
                   {reminderStatus === "set" ? "Ustawiono" : reminderStatus === "denied" ? "Zablok." : "Przypomnij"}
                 </span>
               </button>
+              {isTodayJourney && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isTrackingThis) {
+                      stopActiveTrip();
+                      setIsTrackingThis(false);
+                      triggerHaptic("light");
+                    } else {
+                      startActiveTrip({
+                        originLabel,
+                        destinationLabel,
+                        destinationPoint,
+                        mode,
+                        journey,
+                      });
+                      setIsTrackingThis(true);
+                      triggerHaptic("success");
+                    }
+                  }}
+                  title={isTrackingThis ? "Zatrzymaj śledzenie przejazdu" : "Śledź ten przejazd (pasek postępu + alerty awaryjne)"}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition ${
+                    isTrackingThis
+                      ? "border-(--accent) bg-(--accent) text-white"
+                      : "border-(--accent-border) bg-(--accent-soft) text-(--accent-text) hover:bg-(--accent) hover:text-white"
+                  }`}
+                >
+                  <Navigation className="size-3.5" strokeWidth={2.2} />
+                  <span>{isTrackingThis ? "Śledzisz" : "Jedź"}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

@@ -410,11 +410,41 @@ export function JourneyRouteMap({
     };
   }, [destCoord, destinationLabel, journey, onNavigate, originCoord, originLabel, ready, router, walkSegments]);
 
-  // 3. Pozycja GPS pojazdów tej konkretnej trasy na żywo (odświeżana co 10 s)
+  // 3. Pozycja GPS pojazdów tej konkretnej trasy na żywo (WYŁĄCZNIE dla dzisiejszej daty — nigdy na przyszłe dni!)
+  const [isFutureDate, setIsFutureDate] = useState(false);
+  const [checkedGps, setCheckedGps] = useState(false);
+
   useEffect(() => {
     if (!ready || !layersRef.current) return;
     let active = true;
-    const tripIds = new Set(journey.legs.map((leg) => leg.tripExternalId));
+
+    const todayKey = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Warsaw",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+
+    const svcDate = journey.serviceDate;
+    const isTodayRoute = !svcDate || svcDate === todayKey;
+    const hasZditmLegs = journey.legs.some((l) => l.mode !== "TRAIN");
+
+    if (!isTodayRoute || !hasZditmLegs) {
+      layersRef.current.vehicles.clearLayers();
+      const t = window.setTimeout(() => {
+        if (active) {
+          setIsFutureDate(!isTodayRoute);
+          setLiveCount(0);
+          setCheckedGps(true);
+        }
+      }, 0);
+      return () => {
+        active = false;
+        window.clearTimeout(t);
+      };
+    }
+
+    const tripIds = new Set(journey.legs.filter((l) => l.mode !== "TRAIN").map((leg) => leg.tripExternalId));
 
     async function refreshVehicles() {
       try {
@@ -425,7 +455,9 @@ export function JourneyRouteMap({
 
         const { L, vehicles } = layersRef.current;
         vehicles.clearLayers();
+        setIsFutureDate(false);
         setLiveCount(matched.length);
+        setCheckedGps(true);
 
         for (const vehicle of matched) {
           const delayed = (vehicle.delayMinutes ?? 0) > 0;
@@ -472,7 +504,7 @@ export function JourneyRouteMap({
       active = false;
       window.clearInterval(timer);
     };
-  }, [journey.legs, onNavigate, ready, router]);
+  }, [journey.legs, journey.serviceDate, onNavigate, ready, router]);
 
   const hasTransfers = journey.legs.length > 1;
   const hasBus = journey.legs.some((l) => !l.onDemand && l.mode !== "TRAM" && l.mode !== "TRAIN");
@@ -493,12 +525,20 @@ export function JourneyRouteMap({
           aria-label={`Mapa trasy ${originLabel} – ${destinationLabel}`}
         />
         <div className="pointer-events-none absolute top-3 left-3 z-400 flex flex-wrap gap-1.5">
-          {liveCount > 0 && (
+          {!isFutureDate && liveCount > 0 ? (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0B0D10]/90 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm">
               <span className="size-2 animate-pulse rounded-full bg-[#10B981]" />
-              {liveCount === 1 ? "Twój pojazd na żywo" : `${liveCount} pojazdy na żywo`}
+              {liveCount === 1 ? "Pojazd na żywo (GPS)" : `${liveCount} pojazdy na żywo`}
             </span>
-          )}
+          ) : !isFutureDate && checkedGps && !hasTrain ? (
+            <span className="rounded-full border border-(--border-subtle) bg-(--bg-card)/92 px-2.5 py-1 text-[11px] font-medium text-(--text-secondary) shadow-sm">
+              Pojazd nie posiada aktywnej lokalizacji GPS
+            </span>
+          ) : isFutureDate ? (
+            <span className="rounded-full border border-(--border-subtle) bg-(--bg-card)/92 px-2.5 py-1 text-[11px] font-medium text-(--text-secondary) shadow-sm">
+              Kurs planowany (rozkład)
+            </span>
+          ) : null}
           <span className="rounded-full border border-(--border-subtle) bg-(--bg-card)/92 px-2.5 py-1 text-[11px] font-medium text-(--text-secondary) shadow-sm">
             {upgradingGeometry
               ? hasTrain

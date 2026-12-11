@@ -197,16 +197,16 @@ const MODE_PROFILES: Record<TravelStyle, ModeProfile> = {
     tightSlackThresholdSec: 0,
   },
   rush: {
-    maxRounds: 5, // aż do 4 przesiadek (5 odcinków) dla ekstremalnych okazji czasowych!
-    walkSpeedMpm: 95, // szybki krok
-    minSameStopTransferSec: 60, // nawet 1 min na tym samym słupku
-    transferBufferSec: 30, // przejście + 30 s (np. 2 min przejścia i 2 min różnicy!)
-    minDifferentStopTransferSec: 90,
-    maxTransferWalkMeters: 450,
+    maxRounds: 5, // aż do 4 przesiadek — całkowicie ignoruje bufory trybu optymalnego, szuka ekstremalnych okazji „na styk”
+    walkSpeedMpm: 98, // szybki krok
+    minSameStopTransferSec: 45, // nawet < 1 min na tym samym słupku
+    transferBufferSec: 15, // przejście + 15 s (realne przesiadki na styk)
+    minDifferentStopTransferSec: 60,
+    maxTransferWalkMeters: 520,
     maxTransferWaitSec: 25 * 60,
-    transferPenaltySec: 45, // czysta walka o najwcześniejszy przyjazd
+    transferPenaltySec: 30, // czysta walka o najwcześniejszy przyjazd
     allowTightTransfers: true,
-    tightSlackThresholdSec: 150,
+    tightSlackThresholdSec: 180,
   },
   relaxed: {
     maxRounds: 4, // do 3 przesiadek jeśli na dalekiej trasie nie da się inaczej
@@ -214,9 +214,9 @@ const MODE_PROFILES: Record<TravelStyle, ModeProfile> = {
     minSameStopTransferSec: 360, // min. 6 min zapasu na słupku
     transferBufferSec: 300, // przejście + 5 min zapasu
     minDifferentStopTransferSec: 420, // min. 7 min przy przejściu
-    maxTransferWalkMeters: 220,
+    maxTransferWalkMeters: 260,
     maxTransferWaitSec: 40 * 60,
-    transferPenaltySec: 12 * 60, // bardzo silny priorytet tras bezpośrednich i bezstresowych
+    transferPenaltySec: 12 * 60, // silny priorytet tras bezpośrednich, tramwajów i mniej zatłoczonych pojazdów (API v2)
     allowTightTransfers: false,
     tightSlackThresholdSec: 0,
   },
@@ -225,8 +225,9 @@ const MODE_PROFILES: Record<TravelStyle, ModeProfile> = {
 const TIMETABLE_CACHE_TTL_MS = 15 * 60_000;
 const MAX_CACHED_DAYS = 5;
 const MAX_FOOTPATH_METERS = 650;
-const MAX_ORIGIN_WALK_METERS = 1_100;
-const MAX_RELAXED_NEARBY_METERS = 520;
+const MAX_ORIGIN_WALK_PRIMARY_METERS = 620;
+const MAX_ORIGIN_WALK_FALLBACK_METERS = 1_050;
+const MAX_RELAXED_NEARBY_METERS = 650;
 const MAX_SHOW_MORE_NEARBY_METERS = 650;
 const MAX_FALLBACK_NEARBY_METERS = 650;
 const MAX_WALKING_ONLY_METERS = 1_650;
@@ -735,12 +736,16 @@ export async function planRaptorJourneys(params: {
     }
     if (Number.isFinite(point.latitude) && Number.isFinite(point.longitude)) {
       const coord = { lat: point.latitude!, lon: point.longitude! };
-      const ranked = tt.stops
+      const allRanked = tt.stops
         .map((stop) => ({ idx: stop.idx, meters: Math.round(metersBetween(coord, stop) * WALK_DETOUR_FACTOR) }))
-        .filter((entry) => entry.meters <= MAX_ORIGIN_WALK_METERS)
-        .sort((a, b) => a.meters - b.meters)
-        .slice(0, 10);
-      for (const entry of ranked) {
+        .filter((entry) => entry.meters <= MAX_ORIGIN_WALK_FALLBACK_METERS)
+        .sort((a, b) => a.meters - b.meters);
+      // Domyślnie szukamy wyłącznie w sensownym promieniu pieszym (~620 m), żeby nie proponować
+      // odległych przystanków 1 km dalej; na 1050 m przechodzimy dopiero gdy w pobliżu brak przystanków.
+      const primaryRadius = mode === "relaxed" || showMore ? 780 : MAX_ORIGIN_WALK_PRIMARY_METERS;
+      const nearby = allRanked.filter((e) => e.meters <= primaryRadius);
+      const picked = (nearby.length > 0 ? nearby : allRanked).slice(0, 8);
+      for (const entry of picked) {
         result.set(entry.idx, {
           walkMin: Math.max(1, Math.ceil(entry.meters / profile.walkSpeedMpm)),
           walkMeters: entry.meters,
@@ -953,14 +958,15 @@ export async function planRaptorJourneys(params: {
     totalWalkMeters: number,
     hasTightTransfer: boolean,
     hasUnbookableOnDemand: boolean,
+    crowdingPenaltySec = 0,
+    calmTramBonusSec = 0,
   ): number => {
     const onDemandPenalty = hasUnbookableOnDemand ? 25 * 60 : 0;
-    const walkPenalty = (totalWalkMeters / 100) * (mode === "relaxed" ? 50 : 12);
+    const walkPenalty = (totalWalkMeters / 100) * (mode === "relaxed" ? 40 : mode === "optimal" ? 36 : 12);
     const tightPenalty = hasTightTransfer && mode !== "rush" ? 10 * 60 : 0;
+    const comfortAdj = crowdingPenaltySec - calmTramBonusSec;
 
     if (isArriveBy) {
-      // Przy „Przyjazd na godzinę”: cel to wyjść jak najpóźniej, dotrzeć <= afterSeconds,
-      // w trybie spokojnym z lekkim zapasem (5+ min przed czasem), a w trybie szybkim nawet na ostatnią minutę!
       const earlyBufferSec = Math.max(0, afterSeconds - totalArr);
       const bufferPenalty =
         mode === "relaxed"
@@ -972,13 +978,13 @@ export async function planRaptorJourneys(params: {
               ? (2 * 60 - earlyBufferSec) * 1.2
               : earlyBufferSec * 0.25
             : earlyBufferSec * 0.15;
-      return -totalDep + bufferPenalty + transfers * profile.transferPenaltySec + walkPenalty + tightPenalty + onDemandPenalty;
+      return -totalDep + bufferPenalty + transfers * profile.transferPenaltySec + walkPenalty + tightPenalty + onDemandPenalty + comfortAdj;
     }
 
     if (direction === "earlier") {
-      return -totalDep + (totalArr - totalDep) * 0.3 + transfers * profile.transferPenaltySec + onDemandPenalty;
+      return -totalDep + (totalArr - totalDep) * 0.3 + transfers * profile.transferPenaltySec + onDemandPenalty + comfortAdj;
     }
-    return totalArr + transfers * profile.transferPenaltySec + walkPenalty + tightPenalty + onDemandPenalty;
+    return totalArr + transfers * profile.transferPenaltySec + walkPenalty + tightPenalty + onDemandPenalty + comfortAdj;
   };
 
   // Optymalizator punktów przesiadkowych: dla gotowego łańcucha pojazdów (Trip A -> Trip B)
@@ -1158,10 +1164,22 @@ export async function planRaptorJourneys(params: {
     const hasTightTransfer = steps.some((s) => s.tightTransfer);
 
     let hasUnbookableOnDemand = false;
+    let crowdingPenaltySec = 0;
+    let calmTramBonusSec = 0;
     for (const s of steps) {
       const trip = tt.trips[s.tripIdx];
       const info = getOnDemandInfo(trip.line, s.scheduledDep, isRealtimeDay, effectiveNowRel ?? nowSeconds, linesMeta);
       if (info?.tooLateToOrder) hasUnbookableOnDemand = true;
+      // W trybie „Spokojna podróż” wykorzystujemy realne dane o napełnieniu pojazdów z ZDiTM API v2
+      // (unikamy zatłoczonych kursów i lekko preferujemy płynne, wydzielone torowiska tramwajowe!).
+      if (mode === "relaxed") {
+        const veh = vehiclesByTripId?.get(trip.externalId);
+        const occ = veh?.occupancyStatus;
+        if (occ === "STANDING_ROOM_ONLY") crowdingPenaltySec += 6 * 60;
+        else if (occ === "CRUSHED_STANDING_ROOM_ONLY" || occ === "FULL") crowdingPenaltySec += 12 * 60;
+        else if (occ === "EMPTY" || occ === "MANY_SEATS_AVAILABLE") calmTramBonusSec += 3 * 60;
+        if (trip.mode === "TRAM") calmTramBonusSec += 2 * 60;
+      }
     }
 
     const dedupKey = steps.map((s) => `${tt.trips[s.tripIdx].id}`).join("->");
@@ -1183,7 +1201,16 @@ export async function planRaptorJourneys(params: {
       hasTightTransfer,
       hasUnbookableOnDemand,
       earlierByMinutes,
-      score: computeScore(totalDep, totalArr, transfers, totalWalkMeters, hasTightTransfer, hasUnbookableOnDemand),
+      score: computeScore(
+        totalDep,
+        totalArr,
+        transfers,
+        totalWalkMeters,
+        hasTightTransfer,
+        hasUnbookableOnDemand,
+        crowdingPenaltySec,
+        calmTramBonusSec,
+      ),
     };
   };
 
@@ -2032,21 +2059,21 @@ export async function planRaptorJourneys(params: {
             ? (() => {
                 const prevStep = cand.steps[idx - 1];
                 const walkSec = step.transferWalkMinutes * 60;
-                const prevDelayed = (prevStep.delayMinutes ?? 0) >= 2;
+                const prevDelayed = prevStep.realtimeApplied && (prevStep.delayMinutes ?? 0) >= 2;
                 if (
-                  step.transferWaitSec < 120 ||
-                  (walkSec > 0 && step.transferWaitSec < walkSec + 60) ||
-                  (prevDelayed && step.transferWaitSec < 180)
+                  isRealtimeDay &&
+                  ((prevDelayed && step.transferWaitSec < Math.max(150, walkSec + 60)) ||
+                    (prevStep.realtimeApplied && walkSec > 0 && step.transferWaitSec < walkSec + 45))
                 ) {
                   return "threatened" as const;
                 }
-                if (step.tightTransfer || step.transferWaitSec < 180) {
+                if (mode === "rush" && step.tightTransfer) {
                   return "tight" as const;
                 }
                 return "ok" as const;
               })()
             : undefined,
-        tightTransfer: idx > 0 ? step.tightTransfer : undefined,
+        tightTransfer: idx > 0 && mode === "rush" ? step.tightTransfer : undefined,
         onDemand: onDemandRaw
           ? {
               phone: onDemandRaw.phone,
@@ -2091,9 +2118,9 @@ export async function planRaptorJourneys(params: {
       isEarliestArrival: !isArriveBy && cand.earlierByMinutes === undefined && cand.totalArr === fastestMainArrival,
       isBestArriveMatch: isArriveBy && cand.dedupKey === bestArriveByKey,
       isDirect: legs.length === 1,
-      hasTightTransfer: cand.hasTightTransfer,
+      hasTightTransfer: mode === "rush" && cand.hasTightTransfer,
       hasTransferRisk: legs.some((l) => l.transferRisk === "threatened"),
-      lowArriveMargin: isArriveBy && !strictCursor && afterSeconds - cand.totalArr < 5 * 60,
+      lowArriveMargin: false,
       earlierByMinutes: cand.earlierByMinutes,
       arriveBeforeMinutes: isArriveBy && !strictCursor ? Math.max(0, Math.round((afterSeconds - cand.totalArr) / 60)) : undefined,
       bunchingNote: cand.bunchingNote,

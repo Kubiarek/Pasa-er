@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 
+import { ActiveTripBanner } from "@/components/active-trip-banner";
 import { MobileBottomNav } from "@/components/mobile-bottom-nav";
 import { PwaRuntime } from "@/components/pwa-runtime";
 import { NavigationTracker } from "@/components/smart-back";
@@ -66,6 +67,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       </head>
       <body className="flex min-h-full flex-col bg-background text-foreground pb-[calc(4.25rem+env(safe-area-inset-bottom))] md:pb-0">
         <NavigationTracker />
+        <ActiveTripBanner />
         {children}
         <MobileBottomNav />
         <PwaRuntime />

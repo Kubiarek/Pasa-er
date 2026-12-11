@@ -1,0 +1,794 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowRight,
+  ArrowUpDown,
+  Building,
+  ChevronRight,
+  Clock,
+  Loader2,
+  Map as MapIcon,
+  Search,
+  TrainFront,
+} from "lucide-react";
+
+import { DateTimePicker, type TimeType } from "@/components/date-time-picker";
+import { JourneyDetailsModal, type DetailJourney } from "@/components/journey-details-modal";
+import { currentWarsawSeconds, formatCountdownSeconds } from "@/lib/format";
+import { lineSolidBadgeClass } from "@/lib/line-style";
+import { triggerHaptic } from "@/lib/native-bridge";
+import { formatStopPlatformLabel } from "@/lib/rail/config";
+import { RailMap, type RailStationSummary } from "./rail-map";
+
+type RailTab = "search" | "stations" | "map";
+
+type StationDeparture = {
+  platformId?: string;
+  platformCode?: string | null;
+  scheduledTime: string;
+  actualTime: string | null;
+  effectiveSeconds: number;
+  isNextDay?: boolean;
+  delayMinutes: number | null;
+  cancelled: boolean;
+  line: string;
+  mode: string;
+  headsign: string | null;
+  tripId: string;
+};
+
+type StationBoardResponse = {
+  stop: { name: string };
+  platforms?: { externalId: string; platformCode?: string | null }[];
+  departures: StationDeparture[];
+  realtimeAvailable: boolean;
+  realtimeFetchedAt: string | null;
+};
+
+const POPULAR_CORRIDORS = [
+  { from: "Szczecin Główny", to: "Stargard", label: "Szczecin → Stargard" },
+  { from: "Szczecin Główny", to: "Goleniów", label: "Szczecin → Goleniów" },
+  { from: "Szczecin Główny", to: "Gryfino", label: "Szczecin → Gryfino" },
+  { from: "Szczecin Główny", to: "Nowogard", label: "Szczecin → Nowogard" },
+  { from: "Szczecin Główny", to: "Świnoujście", label: "Szczecin → Świnoujście" },
+  { from: "Szczecin Główny", to: "Kołobrzeg", label: "Szczecin → Kołobrzeg" },
+];
+
+const QUICK_STATIONS = [
+  "Szczecin Główny",
+  "Szczecin Dąbie",
+  "Stargard",
+  "Goleniów",
+  "Gryfino",
+  "Nowogard",
+  "Świnoujście",
+];
+
+const toDate = (offsetDays = 0) => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Warsaw",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const val = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value);
+  return new Date(Date.UTC(val("year"), val("month") - 1, val("day") + offsetDays)).toISOString().slice(0, 10);
+};
+
+const toTime = () =>
+  new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Warsaw",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date());
+
+const toClock = (seconds: number) => {
+  const norm = ((Math.round(seconds) % 86_400) + 86_400) % 86_400;
+  return `${String(Math.floor(norm / 3600)).padStart(2, "0")}:${String(Math.floor((norm % 3600) / 60)).padStart(2, "0")}`;
+};
+
+function StationPickerInput({
+  label,
+  value,
+  stations,
+  onSelect,
+}: {
+  label: string;
+  value: string;
+  stations: RailStationSummary[];
+  onSelect: (stationName: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+
+  const displayValue = open ? query : value;
+
+  const filtered = useMemo(() => {
+    const q = displayValue.trim().toLocaleLowerCase("pl-PL");
+    if (!q) return stations.slice(0, 10);
+    return stations.filter((s) => s.name.toLocaleLowerCase("pl-PL").includes(q)).slice(0, 8);
+  }, [displayValue, stations]);
+
+  return (
+    <div className="relative">
+      <div className="flex items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3 py-2 focus-within:border-[#EA580C]">
+        <TrainFront className="size-4 shrink-0 text-[#EA580C]" strokeWidth={2} />
+        <input
+          type="text"
+          value={displayValue}
+          placeholder={label}
+          onFocus={() => {
+            setQuery(value);
+            setOpen(true);
+          }}
+          onBlur={() => window.setTimeout(() => setOpen(false), 160)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+          }}
+          className="min-w-0 flex-1 bg-transparent text-sm font-medium text-foreground outline-none placeholder:text-(--text-muted)"
+        />
+      </div>
+      {open && filtered.length > 0 && (
+        <ul className="absolute inset-x-0 top-full z-30 mt-1 max-h-56 divide-y divide-(--border-subtle) overflow-y-auto rounded-xl border border-(--border-strong) bg-(--bg-card) shadow-xl">
+          {filtered.map((s) => (
+            <li key={s.name}>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onSelect(s.name);
+                  setQuery(s.name);
+                  setOpen(false);
+                }}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-(--bg-elevated)"
+              >
+                <span className="font-semibold text-foreground">{s.name}</span>
+                <span className="text-[10px] text-(--text-muted)">Stacja PKP</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function RailHub() {
+  const [tab, setTab] = useState<RailTab>("search");
+  const [stations, setStations] = useState<RailStationSummary[]>([]);
+
+  // Wyszukiwarka połączeń kolejowych
+  const [fromStation, setFromStation] = useState("Szczecin Główny");
+  const [toStation, setToStation] = useState("Stargard");
+  const [todayKey, setTodayKey] = useState("");
+  const [tomorrowKey, setTomorrowKey] = useState("");
+  const [dayAfterKey, setDayAfterKey] = useState("");
+  const [date, setDate] = useState("");
+  const [time, setTime] = useState("");
+  const [timeType, setTimeType] = useState<TimeType>("depart");
+  const [isLiveNow, setIsLiveNow] = useState(true);
+  const [searching, setSearching] = useState(false);
+  const [journeys, setJourneys] = useState<DetailJourney[]>([]);
+  const [searchError, setSearchError] = useState("");
+  const [hasSearched, setHasSearched] = useState(false);
+  const [selectedJourney, setSelectedJourney] = useState<DetailJourney | null>(null);
+
+  // Tablica Dworców
+  const [selectedStation, setSelectedStation] = useState<RailStationSummary | null>(null);
+  const [stationSearch, setStationSearch] = useState("");
+  const [board, setBoard] = useState<StationBoardResponse | null>(null);
+  const [loadingBoard, setLoadingBoard] = useState(false);
+  const [platformFilter, setPlatformFilter] = useState<string>("all");
+  const [carrierFilter, setCarrierFilter] = useState<"all" | "pr" | "ic">("all");
+  const [directionFilter, setDirectionFilter] = useState("");
+  const [nowSec, setNowSec] = useState<number | null>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      const t0 = toDate(0);
+      setTodayKey(t0);
+      setTomorrowKey(toDate(1));
+      setDayAfterKey(toDate(2));
+      setDate(t0);
+      setTime(toTime());
+      setNowSec(currentWarsawSeconds());
+    }, 0);
+    const clock = window.setInterval(() => setNowSec(currentWarsawSeconds()), 15_000);
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(clock);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function loadStations() {
+      try {
+        const res = await fetch("/api/rail/stations");
+        if (!res.ok) return;
+        const json = (await res.json()) as { stations?: RailStationSummary[] };
+        if (active && json.stations?.length) {
+          setStations(json.stations);
+          setSelectedStation((prev) => prev ?? json.stations![0]);
+        }
+      } catch {
+        // Ignoruj
+      }
+    }
+    void loadStations();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const searchRail = useCallback(
+    async (overrideFrom?: string, overrideTo?: string) => {
+      const orig = (overrideFrom ?? fromStation).trim();
+      const dest = (overrideTo ?? toStation).trim();
+      if (!orig || !dest) return;
+      setSearching(true);
+      setSearchError("");
+      setHasSearched(true);
+      try {
+        const res = await fetch("/api/plan/route", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            origin: { label: orig, stopName: orig, isRail: true },
+            destination: { label: dest, stopName: dest, isRail: true },
+            date: date || toDate(0),
+            time: isLiveNow && timeType === "depart" ? toTime() : time || toTime(),
+            timeType,
+            mode: "optimal",
+            showMore: true,
+            filters: { directOnly: false, tramsOnly: false, excludeFast: false, includeTrains: true },
+          }),
+        });
+        const payload = (await res.json()) as { journeys?: DetailJourney[]; error?: string };
+        if (!res.ok) {
+          setSearchError(payload.error ?? "Nie udało się wyszukać pociągów.");
+          setJourneys([]);
+          return;
+        }
+        // Pokaż przede wszystkim połączenia kolejowe
+        const list = (payload.journeys ?? []).filter((j) => j.legs.some((l) => l.mode === "TRAIN"));
+        setJourneys(list);
+      } catch {
+        setSearchError("Brak połączenia z serwerem rozkładu kolei.");
+      } finally {
+        setSearching(false);
+      }
+    },
+    [date, fromStation, isLiveNow, time, timeType, toStation],
+  );
+
+  // Załaduj tablicę wybranego dworca
+  useEffect(() => {
+    if (tab !== "stations" || !selectedStation) return;
+    let active = true;
+    async function loadBoard() {
+      setLoadingBoard(true);
+      try {
+        const res = await fetch(
+          `/api/zditm/stops/${encodeURIComponent(selectedStation!.primaryStopId)}/departures?scope=all`,
+          { cache: "no-store" },
+        );
+        if (active && res.ok) {
+          const json = (await res.json()) as StationBoardResponse;
+          setBoard(json);
+        }
+      } catch {
+        // Ignoruj
+      } finally {
+        if (active) setLoadingBoard(false);
+      }
+    }
+    void loadBoard();
+    const timer = window.setInterval(() => void loadBoard(), 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [selectedStation, tab]);
+
+  const uniquePlatforms = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const dep of board?.departures ?? []) {
+      const label = formatStopPlatformLabel(dep.platformId, dep.platformCode);
+      if (label && dep.platformId) map.set(label, label);
+    }
+    return [...map.values()].sort((a, b) => a.localeCompare(b, "pl", { numeric: true }));
+  }, [board?.departures]);
+
+  const filteredBoardDepartures = useMemo(() => {
+    const dirQ = directionFilter.trim().toLocaleLowerCase("pl-PL");
+    return (board?.departures ?? []).filter((d) => {
+      if (platformFilter !== "all") {
+        const lbl = formatStopPlatformLabel(d.platformId, d.platformCode);
+        if (lbl !== platformFilter) return false;
+      }
+      if (carrierFilter !== "all") {
+        const isIc = /^(IC|TLK|EIC|EIP|EC)\b/i.test(d.line);
+        if (carrierFilter === "ic" && !isIc) return false;
+        if (carrierFilter === "pr" && isIc) return false;
+      }
+      if (dirQ && !(d.headsign ?? "").toLocaleLowerCase("pl-PL").includes(dirQ)) return false;
+      return true;
+    });
+  }, [board?.departures, carrierFilter, directionFilter, platformFilter]);
+
+  const filteredStationsList = useMemo(() => {
+    const q = stationSearch.trim().toLocaleLowerCase("pl-PL");
+    if (!q) return stations.slice(0, 12);
+    return stations.filter((s) => s.name.toLocaleLowerCase("pl-PL").includes(q)).slice(0, 12);
+  }, [stationSearch, stations]);
+
+  const handleOpenStationFromMap = useCallback((station: RailStationSummary) => {
+    setSelectedStation(station);
+    setPlatformFilter("all");
+    setCarrierFilter("all");
+    setDirectionFilter("");
+    setTab("stations");
+  }, []);
+
+  return (
+    <section className="space-y-4">
+      {/* Nagłówek i przełącznik 3 modułów kolejowych */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className="flex size-9 items-center justify-center rounded-xl bg-[#EA580C] text-white">
+            <TrainFront className="size-5" strokeWidth={2} />
+          </span>
+          <div>
+            <h1 className="text-lg font-bold tracking-tight text-foreground sm:text-xl">
+              Kolej · Zachodniopomorskie
+            </h1>
+            <p className="text-xs text-(--text-secondary)">
+              Polregio · SKM Szczecin (S1–S3) · PKP Intercity (IC / TLK / EIC / EIP)
+            </p>
+          </div>
+        </div>
+
+        <div className="grid w-full grid-cols-3 gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-1 text-xs font-semibold sm:w-auto">
+          {(
+            [
+              { id: "search", label: "Połączenia", icon: Search },
+              { id: "stations", label: "Dworce", icon: Building },
+              { id: "map", label: "Mapa pociągów", icon: MapIcon },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  triggerHaptic("selection");
+                  setTab(item.id);
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 transition ${
+                  tab === item.id
+                    ? "bg-[#EA580C] text-white"
+                    : "text-(--text-secondary) hover:text-foreground"
+                }`}
+              >
+                <Icon className="size-3.5" strokeWidth={2} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* TAB 1: WYSZUKIWARKA POŁĄCZEŃ KOLEJOWYCH */}
+      {tab === "search" && (
+        <div className="mx-auto max-w-3xl space-y-3.5">
+          {/* Szybkie korytarze kolejowe */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+            {POPULAR_CORRIDORS.map((c) => (
+              <button
+                key={c.label}
+                type="button"
+                onClick={() => {
+                  triggerHaptic("light");
+                  setFromStation(c.from);
+                  setToStation(c.to);
+                  void searchRail(c.from, c.to);
+                }}
+                className="shrink-0 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-3 py-1.5 text-xs font-semibold text-(--text-secondary) transition hover:border-[#EA580C]/50 hover:text-foreground"
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3.5 sm:p-4">
+            <div className="grid gap-2 md:grid-cols-[1fr_auto_1fr] md:items-center">
+              <StationPickerInput
+                label="Stacja początkowa (np. Szczecin Główny)"
+                value={fromStation}
+                stations={stations}
+                onSelect={setFromStation}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const a = fromStation;
+                  setFromStation(toStation);
+                  setToStation(a);
+                }}
+                aria-label="Zamień stacje"
+                className="mx-auto -my-2 z-10 flex size-8 items-center justify-center rounded-full border border-(--border-strong) bg-(--bg-card) text-(--text-secondary) hover:text-foreground md:my-0"
+              >
+                <ArrowUpDown className="size-3.5" strokeWidth={2} />
+              </button>
+              <StationPickerInput
+                label="Stacja docelowa (np. Stargard, Goleniów)"
+                value={toStation}
+                stations={stations}
+                onSelect={setToStation}
+              />
+            </div>
+
+            <div className="mt-2.5 flex items-center gap-2">
+              <DateTimePicker
+                date={date}
+                time={time}
+                timeType={timeType}
+                isLiveNow={isLiveNow}
+                todayKey={todayKey}
+                tomorrowKey={tomorrowKey}
+                dayAfterKey={dayAfterKey}
+                onChange={(next) => {
+                  setDate(next.date);
+                  setTime(next.time);
+                  setTimeType(next.timeType);
+                  setIsLiveNow(next.isLiveNow);
+                }}
+              />
+              <button
+                type="button"
+                disabled={searching}
+                onClick={() => void searchRail()}
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#EA580C] px-4 text-xs font-bold text-white transition hover:bg-[#C2410C] disabled:opacity-60"
+              >
+                {searching ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
+                <span>Szukaj pociągu</span>
+              </button>
+            </div>
+          </div>
+
+          {searchError && (
+            <p className="rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3.5 py-2.5 text-xs text-(--danger-text)">
+              {searchError}
+            </p>
+          )}
+
+          {hasSearched && !searching && journeys.length === 0 && !searchError && (
+            <p className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-4 text-xs text-(--text-secondary)">
+              Brak połączeń kolejowych w najbliższym oknie czasowym. Zmień godzinę lub dzień podróży.
+            </p>
+          )}
+
+          {journeys.length > 0 && (
+            <div className="space-y-2">
+              {journeys.map((j, idx) => {
+                const first = j.legs[0];
+                const last = j.legs[j.legs.length - 1];
+                const plat = formatStopPlatformLabel(first.board.externalId, first.board.platformCode);
+                const delay = first.realtimeApplied ? first.delayMinutes : null;
+                return (
+                  <article
+                    key={`${first.tripExternalId}-${idx}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      triggerHaptic("light");
+                      setSelectedJourney(j);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedJourney(j);
+                      }
+                    }}
+                    className="cursor-pointer rounded-2xl border border-(--border-subtle) bg-(--bg-card) px-4 py-3 transition hover:border-[#EA580C]/55 hover:bg-(--bg-elevated)/60 active:scale-[0.99]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-baseline gap-2 tabular-nums">
+                        <span className="text-lg font-bold text-foreground">
+                          {toClock(first.departureSeconds)} → {toClock(last.arrivalSeconds)}
+                        </span>
+                        <span className="text-xs font-semibold text-(--text-secondary)">
+                          {j.totalDurationMinutes} min
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {delay !== null && (
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                              delay >= 4
+                                ? "bg-(--danger-soft) text-(--danger-text)"
+                                : delay > 0
+                                  ? "bg-(--warn-soft) text-(--warn-text)"
+                                  : "bg-(--accent-soft) text-(--accent-text)"
+                            }`}
+                          >
+                            {delay > 0 ? `+${delay} min` : delay < 0 ? `${delay} min` : "na czas"}
+                          </span>
+                        )}
+                        <ChevronRight className="size-4 text-(--text-muted)" strokeWidth={2} />
+                      </div>
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                      {j.legs.map((leg, i) => (
+                        <span key={`${leg.tripExternalId}-${i}`} className="inline-flex items-center gap-1.5">
+                          {i > 0 && <span className="text-(--text-muted)">›</span>}
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-xs font-bold ${lineSolidBadgeClass(leg.line, leg.mode)}`}
+                          >
+                            {leg.line}
+                          </span>
+                          {j.legs.length === 1 && leg.direction && (
+                            <span className="font-medium text-(--text-secondary)">{leg.direction}</span>
+                          )}
+                        </span>
+                      ))}
+                      {plat && (
+                        <span className="ml-auto rounded-md border border-(--border-subtle) bg-(--bg-elevated) px-2 py-0.5 font-mono text-[11px] text-(--text-secondary)">
+                          {plat}
+                        </span>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: TABLICA DWORCÓW (cały dworzec, filtr peronów/torów, przewoźnik, kierunek) */}
+      {tab === "stations" && (
+        <div className="space-y-3.5">
+          {/* Szybki wybór największych dworców + wyszukiwarka dworca */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {QUICK_STATIONS.map((name) => {
+              const st = stations.find((s) => s.name.toLowerCase() === name.toLowerCase());
+              if (!st) return null;
+              const active = selectedStation?.name === st.name;
+              return (
+                <button
+                  key={st.name}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    setSelectedStation(st);
+                    setPlatformFilter("all");
+                    setDirectionFilter("");
+                  }}
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? "border-[#EA580C] bg-[#EA580C] text-white"
+                      : "border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) hover:text-foreground"
+                  }`}
+                >
+                  {st.name}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid gap-3 lg:grid-cols-[260px_minmax(0,1fr)] lg:items-start">
+            {/* Boczna lista dworców */}
+            <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3">
+              <div className="flex items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-2.5 py-1.5">
+                <Search className="size-3.5 text-(--text-muted)" />
+                <input
+                  type="text"
+                  value={stationSearch}
+                  onChange={(e) => setStationSearch(e.target.value)}
+                  placeholder="Szukaj dworca…"
+                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-(--text-muted)"
+                />
+              </div>
+              <ul className="mt-2 max-h-72 divide-y divide-(--border-subtle) overflow-y-auto">
+                {filteredStationsList.map((st) => {
+                  const active = selectedStation?.name === st.name;
+                  return (
+                    <li key={st.name}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedStation(st);
+                          setPlatformFilter("all");
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-xs transition ${
+                          active
+                            ? "bg-[#EA580C]/14 font-bold text-[#FB923C] light:text-[#C2410C]"
+                            : "text-foreground hover:bg-(--bg-elevated)"
+                        }`}
+                      >
+                        <span className="truncate">{st.name}</span>
+                        <ChevronRight className="size-3.5 shrink-0 opacity-60" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+
+            {/* Tablica odjazdów wybranego dworca */}
+            <div className="space-y-3">
+              <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-foreground">
+                      {selectedStation?.name ?? "Wybierz dworzec"}
+                    </h2>
+                    <p className="text-[11px] text-(--text-secondary)">
+                      {board?.realtimeAvailable ? "Opóźnienia PKP PLK na żywo" : "Rozkład jazdy PKP PLK"} · najbliższe
+                      odjazdy
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: "all", label: "Wszystkie" },
+                        { id: "pr", label: "Polregio / SKM" },
+                        { id: "ic", label: "PKP IC" },
+                      ] as const
+                    ).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setCarrierFilter(c.id)}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                          carrierFilter === c.id
+                            ? "border-[#EA580C] bg-[#EA580C] text-white"
+                            : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
+                        }`}
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Filtry peronów / torów + kierunek */}
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-(--border-subtle) pt-2.5">
+                  <input
+                    type="text"
+                    value={directionFilter}
+                    onChange={(e) => setDirectionFilter(e.target.value)}
+                    placeholder="Filtruj kierunek (np. Poznań, Stargard)…"
+                    className="h-8 min-w-44 flex-1 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 text-xs text-foreground outline-none focus:border-[#EA580C]"
+                  />
+                  {uniquePlatforms.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setPlatformFilter("all")}
+                        className={`rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                          platformFilter === "all"
+                            ? "bg-foreground text-background"
+                            : "bg-(--bg-elevated) text-(--text-secondary)"
+                        }`}
+                      >
+                        Wszystkie perony
+                      </button>
+                      {uniquePlatforms.map((plat) => (
+                        <button
+                          key={plat}
+                          type="button"
+                          onClick={() => setPlatformFilter(plat)}
+                          className={`rounded-lg px-2 py-1 font-mono text-[11px] font-semibold ${
+                            platformFilter === plat
+                              ? "bg-[#EA580C] text-white"
+                              : "bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
+                          }`}
+                        >
+                          {plat}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="divide-y divide-(--border-subtle) overflow-hidden rounded-2xl border border-(--border-subtle) bg-(--bg-card)">
+                {loadingBoard && !board ? (
+                  <p className="flex items-center gap-2 p-5 text-xs text-(--text-secondary)">
+                    <Loader2 className="size-4 animate-spin" />
+                    <span>Ładowanie tablicy odjazdów…</span>
+                  </p>
+                ) : filteredBoardDepartures.length === 0 ? (
+                  <p className="p-5 text-xs text-(--text-secondary)">
+                    Brak pociągów spełniających wybrane filtry w najbliższych 24 godzinach.
+                  </p>
+                ) : (
+                  filteredBoardDepartures.map((dep, idx) => {
+                    const plat = formatStopPlatformLabel(dep.platformId, dep.platformCode);
+                    const countdown = !dep.cancelled ? formatCountdownSeconds(dep.effectiveSeconds, nowSec, true) : null;
+                    return (
+                      <div
+                        key={`${dep.tripId}-${dep.scheduledTime}-${idx}`}
+                        className="grid grid-cols-[64px_auto_1fr_auto] items-center gap-3 px-4 py-3 text-xs"
+                      >
+                        <div className="tabular-nums">
+                          <span
+                            className={`block text-base font-bold ${
+                              dep.cancelled ? "text-(--danger-text) line-through" : "text-foreground"
+                            }`}
+                          >
+                            {dep.actualTime ?? dep.scheduledTime}
+                          </span>
+                          {countdown && (
+                            <span className="inline-block rounded bg-(--accent-soft) px-1.5 py-0.25 text-[10px] font-bold text-(--accent-text)">
+                              {countdown}
+                            </span>
+                          )}
+                        </div>
+
+                        <span
+                          className={`flex h-8 min-w-11 items-center justify-center rounded-lg px-2 text-xs font-bold ${lineSolidBadgeClass(
+                            dep.line,
+                            "TRAIN",
+                          )}`}
+                        >
+                          {dep.line}
+                        </span>
+
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-foreground">
+                            {dep.headsign ?? "Pociąg pasażerski"}
+                          </p>
+                          <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-(--text-secondary)">
+                            <Clock className="size-3" />
+                            <span>
+                              {dep.cancelled
+                                ? "odwołany"
+                                : dep.delayMinutes === null
+                                  ? "rozkładowo"
+                                  : dep.delayMinutes > 0
+                                    ? `+${dep.delayMinutes} min opóźnienia`
+                                    : "na czas"}
+                            </span>
+                          </p>
+                        </div>
+
+                        {plat && (
+                          <span className="shrink-0 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2 py-1 font-mono text-[11px] font-semibold text-foreground">
+                            {plat}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: MAPA POCIĄGÓW ZACHODNIOPOMORSKIEGO */}
+      {tab === "map" && <RailMap stations={stations} onSelectStation={handleOpenStationFromMap} />}
+
+      {selectedJourney && (
+        <JourneyDetailsModal
+          journey={selectedJourney}
+          originLabel={fromStation}
+          destinationLabel={toStation}
+          mode="optimal"
+          onClose={() => setSelectedJourney(null)}
+        />
+      )}
+    </section>
+  );
+}

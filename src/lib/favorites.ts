@@ -16,6 +16,56 @@ export type RecentPlaceItem = {
 
 export type PinnedPlaceIcon = "home" | "school" | "work" | "gym" | "pin" | "heart";
 
+export type SavedRouteColor = "emerald" | "blue" | "amber" | "rose" | "violet" | "cyan";
+
+export const SAVED_ROUTE_COLORS: Record<
+  SavedRouteColor,
+  { label: string; dot: string; soft: string; border: string; text: string }
+> = {
+  emerald: {
+    label: "Zielony",
+    dot: "#10B981",
+    soft: "bg-[#10B981]/14",
+    border: "border-[#10B981]/35",
+    text: "text-[#34D399] light:text-[#047857]",
+  },
+  blue: {
+    label: "Niebieski",
+    dot: "#3B82F6",
+    soft: "bg-[#3B82F6]/14",
+    border: "border-[#3B82F6]/35",
+    text: "text-[#60A5FA] light:text-[#1D4ED8]",
+  },
+  amber: {
+    label: "Pomarańczowy",
+    dot: "#F59E0B",
+    soft: "bg-[#F59E0B]/14",
+    border: "border-[#F59E0B]/35",
+    text: "text-[#FBBF24] light:text-[#B45309]",
+  },
+  rose: {
+    label: "Czerwony",
+    dot: "#F43F5E",
+    soft: "bg-[#F43F5E]/14",
+    border: "border-[#F43F5E]/35",
+    text: "text-[#FB7185] light:text-[#BE123C]",
+  },
+  violet: {
+    label: "Fioletowy",
+    dot: "#8B5CF6",
+    soft: "bg-[#8B5CF6]/14",
+    border: "border-[#8B5CF6]/35",
+    text: "text-[#A78BFA] light:text-[#6D28D9]",
+  },
+  cyan: {
+    label: "Turkusowy",
+    dot: "#06B6D4",
+    soft: "bg-[#06B6D4]/14",
+    border: "border-[#06B6D4]/35",
+    text: "text-[#22D3EE] light:text-[#0E7490]",
+  },
+};
+
 export type PinnedPlaceItem = {
   id: string;
   name: string;
@@ -25,22 +75,44 @@ export type PinnedPlaceItem = {
 
 export type SavedRouteItem = {
   id: string;
+  name?: string;
+  icon?: PinnedPlaceIcon;
+  color?: SavedRouteColor;
   origin: RecentPlaceItem;
   destination: RecentPlaceItem;
+  createdAt: number;
+};
+
+export type ScheduledTripAlarm = {
+  id: string;
+  name: string;
+  origin: RecentPlaceItem;
+  destination: RecentPlaceItem;
+  time: string;
+  timeType: "depart" | "arrive";
+  /** 1=Pn .. 7=Nd; puste gdy jednorazowy z `oneOffDate` */
+  weekdays: number[];
+  oneOffDate?: string | null;
+  mode: "optimal" | "rush" | "relaxed";
+  includeTrains?: boolean;
+  enabled: boolean;
   createdAt: number;
 };
 
 const STORAGE_KEY = "pasazer-favorite-stops";
 const PINNED_PLACES_KEY = "pasazer-pinned-places";
 const SAVED_ROUTES_KEY = "pasazer-saved-routes";
+const TRIP_ALARMS_KEY = "pasazer-trip-alarms";
 const RECENT_PLACES_KEY = "pasazer-recent-places";
 const HISTORY_KEY = "pasazer-journey-history";
 const EVENT_NAME = "pasazer:favorites-changed";
 const PINNED_EVENT_NAME = "pasazer:pinned-places-changed";
 const SAVED_ROUTES_EVENT_NAME = "pasazer:saved-routes-changed";
+const TRIP_ALARMS_EVENT_NAME = "pasazer:trip-alarms-changed";
 const MAX_FAVORITES = 8;
 const MAX_PINNED_PLACES = 10;
-const MAX_SAVED_ROUTES = 8;
+const MAX_SAVED_ROUTES = 12;
+const MAX_TRIP_ALARMS = 10;
 const MAX_RECENT_PLACES = 5;
 
 function safeSetItem(key: string, value: string) {
@@ -257,6 +329,36 @@ export function toggleSavedRoute(origin: RecentPlaceItem, destination: RecentPla
   return { saved: !exists, items: next };
 }
 
+export function saveCustomRoute(input: {
+  id?: string;
+  name: string;
+  icon: PinnedPlaceIcon;
+  color: SavedRouteColor;
+  origin: RecentPlaceItem;
+  destination: RecentPlaceItem;
+}): SavedRouteItem[] {
+  const cleanName = input.name.trim().slice(0, 32) || `${input.origin.label} → ${input.destination.label}`;
+  const current = readSavedRoutes();
+  const item: SavedRouteItem = {
+    id: input.id ?? `route-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+    icon: input.icon,
+    color: input.color,
+    origin: input.origin,
+    destination: input.destination,
+    createdAt: Date.now(),
+  };
+  const filtered = current.filter(
+    (r) =>
+      r.id !== item.id &&
+      routePairKey(r.origin, r.destination) !== routePairKey(input.origin, input.destination),
+  );
+  const next = [item, ...filtered].slice(0, MAX_SAVED_ROUTES);
+  safeSetItem(SAVED_ROUTES_KEY, JSON.stringify(next));
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SAVED_ROUTES_EVENT_NAME));
+  return next;
+}
+
 export function removeSavedRoute(id: string): SavedRouteItem[] {
   const next = readSavedRoutes().filter((item) => item.id !== id);
   safeSetItem(SAVED_ROUTES_KEY, JSON.stringify(next));
@@ -269,6 +371,66 @@ export function subscribeSavedRoutes(listener: () => void): () => void {
   window.addEventListener("storage", listener);
   return () => {
     window.removeEventListener(SAVED_ROUTES_EVENT_NAME, listener);
+    window.removeEventListener("storage", listener);
+  };
+}
+
+export function readTripAlarms(): ScheduledTripAlarm[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(TRIP_ALARMS_KEY) ?? "[]");
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter(
+        (item): item is ScheduledTripAlarm =>
+          Boolean(
+            item &&
+              typeof item.id === "string" &&
+              typeof item.name === "string" &&
+              typeof item.time === "string" &&
+              item.origin?.label &&
+              item.destination?.label,
+          ),
+      )
+      .slice(0, MAX_TRIP_ALARMS);
+  } catch {
+    return [];
+  }
+}
+
+export function saveTripAlarm(input: Omit<ScheduledTripAlarm, "id" | "createdAt"> & { id?: string }): ScheduledTripAlarm[] {
+  const current = readTripAlarms();
+  const item: ScheduledTripAlarm = {
+    ...input,
+    id: input.id ?? `alarm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: input.name.trim().slice(0, 40) || `${input.origin.label} → ${input.destination.label}`,
+    createdAt: Date.now(),
+  };
+  const next = [item, ...current.filter((a) => a.id !== item.id)].slice(0, MAX_TRIP_ALARMS);
+  safeSetItem(TRIP_ALARMS_KEY, JSON.stringify(next));
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(TRIP_ALARMS_EVENT_NAME));
+  return next;
+}
+
+export function toggleTripAlarm(id: string): ScheduledTripAlarm[] {
+  const next = readTripAlarms().map((a) => (a.id === id ? { ...a, enabled: !a.enabled } : a));
+  safeSetItem(TRIP_ALARMS_KEY, JSON.stringify(next));
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(TRIP_ALARMS_EVENT_NAME));
+  return next;
+}
+
+export function removeTripAlarm(id: string): ScheduledTripAlarm[] {
+  const next = readTripAlarms().filter((a) => a.id !== id);
+  safeSetItem(TRIP_ALARMS_KEY, JSON.stringify(next));
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(TRIP_ALARMS_EVENT_NAME));
+  return next;
+}
+
+export function subscribeTripAlarms(listener: () => void): () => void {
+  window.addEventListener(TRIP_ALARMS_EVENT_NAME, listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    window.removeEventListener(TRIP_ALARMS_EVENT_NAME, listener);
     window.removeEventListener("storage", listener);
   };
 }

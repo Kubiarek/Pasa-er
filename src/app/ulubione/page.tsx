@@ -1,26 +1,18 @@
-import { Star } from "lucide-react";
+import type { Metadata } from "next";
 
 import { SiteHeader } from "@/components/site-header";
 import { FavoritesManager } from "./favorites-manager";
 
+export const metadata: Metadata = {
+  title: "Zapisane trasy i alarmy — Pasażer Szczecin",
+  description: "Twoje szybkie trasy z własną nazwą, ikoną i kolorem, alarmy przejazdów oraz przypięte miejsca.",
+};
+
 export default function FavoritesPage() {
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground">
+    <div className="min-h-screen bg-background text-foreground">
       <SiteHeader />
-      <main className="mx-auto w-full max-w-5xl flex-1 px-3 pb-24 pt-4 sm:px-6 sm:pt-6 lg:px-8">
-        <div className="mb-4 flex items-center gap-2.5">
-          <span className="flex size-8 items-center justify-center rounded-xl bg-(--accent-soft) text-(--accent-text)">
-            <Star className="size-4" strokeWidth={2} />
-          </span>
-          <div>
-            <h1 className="text-xl font-bold tracking-[-0.03em] text-foreground sm:text-2xl">
-              Ulubione miejsca i przystanki
-            </h1>
-            <p className="text-xs text-(--text-secondary)">
-              Skróty 1-klik z GPS na ekranie głównym oraz tablica odjazdów na żywo.
-            </p>
-          </div>
-        </div>
+      <main className="mx-auto max-w-4xl px-3.5 pb-12 pt-4 sm:px-6 lg:px-8">
         <FavoritesManager />
       </main>
     </div>

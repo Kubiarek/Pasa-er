@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { checkRateLimit } from "@/lib/rate-limit";
+import { searchSzczecinPois } from "@/lib/zditm/szczecin-poi";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +11,7 @@ type GeocodeResult = {
   city: string;
   latitude: number;
   longitude: number;
+  isPoi?: boolean;
 };
 
 type PhotonFeature = {
@@ -30,9 +32,34 @@ type PhotonFeature = {
   };
 };
 
+type NominatimItem = {
+  lat?: string;
+  lon?: string;
+  name?: string;
+  class?: string;
+  type?: string;
+  address?: {
+    road?: string;
+    pedestrian?: string;
+    footway?: string;
+    square?: string;
+    house_number?: string;
+    suburb?: string;
+    city_district?: string;
+    neighbourhood?: string;
+    city?: string;
+    town?: string;
+    village?: string;
+    municipality?: string;
+    county?: string;
+  };
+};
+
 // Prostokąt geograficzny całej aglomeracji obsługiwanej przez ZDiTM Szczecin
 // (Szczecin, Police, Mierzyn, Dobra, Bezrzecze, Warzymice, Przecław, Wołczkowo, Tanowo, Kołbaskowo, Kobylanka)
 const AGGLO_BBOX = "14.30,53.28,14.85,53.62";
+// Nominatim viewbox: left,top,right,bottom (lon_min,lat_max,lon_max,lat_min)
+const NOMINATIM_VIEWBOX = "14.30,53.62,14.85,53.28";
 const SZCZECIN_LAT = 53.4285;
 const SZCZECIN_LON = 14.5528;
 
@@ -40,11 +67,12 @@ const CACHE_TTL_MS = 15 * 60_000;
 const MAX_CACHE_ENTRIES = 350;
 
 const globalForGeocode = globalThis as unknown as {
-  __pasazerGeocodeCacheV2?: Map<string, { savedAt: number; results: GeocodeResult[] }>;
+  __pasazerGeocodeCacheV3?: Map<string, { savedAt: number; results: GeocodeResult[]; source: string }>;
+  __pasazerPhotonCooldownUntil?: number;
 };
-const cache = (globalForGeocode.__pasazerGeocodeCacheV2 ??= new Map<
+const cache = (globalForGeocode.__pasazerGeocodeCacheV3 ??= new Map<
   string,
-  { savedAt: number; results: GeocodeResult[] }
+  { savedAt: number; results: GeocodeResult[]; source: string }
 >());
 
 const SKIPPED_OSM_VALUES = new Set([
@@ -57,7 +85,6 @@ const SKIPPED_OSM_VALUES = new Set([
   "traffic_signals",
 ]);
 
-// Mapa miejscowości gminnych wokół Szczecina -> czytelna nazwa gminy dla rozróżnienia
 const GMINA_BY_LOCALITY: Record<string, string> = {
   mierzyn: "gm. Dobra",
   bezrzecze: "gm. Dobra",
@@ -74,9 +101,10 @@ const GMINA_BY_LOCALITY: Record<string, string> = {
   załam: "Szczecin",
 };
 
-function saveCache(key: string, results: GeocodeResult[]) {
+function saveCache(key: string, results: GeocodeResult[], source: string) {
+  if (results.length === 0) return;
   if (cache.has(key)) cache.delete(key);
-  cache.set(key, { savedAt: Date.now(), results });
+  cache.set(key, { savedAt: Date.now(), results, source });
   while (cache.size > MAX_CACHE_ENTRIES) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey === undefined) break;
@@ -93,6 +121,28 @@ function normalizeStr(v: string): string {
     .replace(/[\u0300-\u036f]/g, "");
 }
 
+function buildSubtitle(
+  streetFull: string,
+  includeStreet: boolean,
+  city: string,
+  district: string,
+  county?: string,
+): string {
+  const parts: string[] = [];
+  if (includeStreet && streetFull) parts.push(streetFull);
+  if (city) parts.push(city);
+  if (district && normalizeStr(district) !== normalizeStr(city)) {
+    parts.push(district);
+  } else if (city) {
+    const gmina = GMINA_BY_LOCALITY[city.toLocaleLowerCase("pl-PL")];
+    if (gmina) parts.push(gmina);
+    else if (county && normalizeStr(county) !== normalizeStr(city)) {
+      parts.push(county);
+    }
+  }
+  return parts.join(" · ") || "Aglomeracja Szczecin";
+}
+
 function formatPhotonFeature(feature: PhotonFeature): GeocodeResult | null {
   const coords = feature.geometry?.coordinates;
   const props = feature.properties;
@@ -100,7 +150,6 @@ function formatPhotonFeature(feature: PhotonFeature): GeocodeResult | null {
   const [longitude, latitude] = coords;
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
 
-  // Odfiltruj duplikaty przystanków z OSM (przystanki ZDiTM mamy bezpośrednio z naszej bazy GTFS!)
   if (props.osm_value && SKIPPED_OSM_VALUES.has(props.osm_value)) return null;
   if (props.osm_key === "public_transport") return null;
 
@@ -112,62 +161,151 @@ function formatPhotonFeature(feature: PhotonFeature): GeocodeResult | null {
   const district = props.district?.trim() || "";
 
   let label = "";
-  const subtitleParts: string[] = [];
+  let includeStreetInSubtitle = false;
+  let isPoi = false;
 
   if (streetFull && (!name || normalizeStr(name) === normalizeStr(streetBase))) {
     label = streetFull;
   } else if (name && streetFull && normalizeStr(name) !== normalizeStr(streetFull)) {
     label = name;
-    subtitleParts.push(streetFull);
+    includeStreetInSubtitle = true;
+    isPoi = true;
   } else if (name) {
     label = name;
+    isPoi = props.type !== "street" && props.type !== "city" && props.type !== "district" && props.type !== "locality";
   } else if (streetFull) {
     label = streetFull;
   } else {
     return null;
   }
 
-  // Zawsze pokazuj dokładną miejscowość i dzielnicę / gminę (np. „Szczecin · Stare Miasto”, „Police · Osiedle…”, „Mierzyn · gm. Dobra”)
-  if (city) {
-    subtitleParts.push(city);
-  }
-  if (district && normalizeStr(district) !== normalizeStr(city)) {
-    subtitleParts.push(district);
-  } else if (city) {
-    const gmina = GMINA_BY_LOCALITY[city.toLocaleLowerCase("pl-PL")];
-    if (gmina) subtitleParts.push(gmina);
-    else if (props.county && normalizeStr(props.county) !== normalizeStr(city)) {
-      subtitleParts.push(props.county);
-    }
+  return {
+    label,
+    subtitle: buildSubtitle(streetFull, includeStreetInSubtitle, city, district, props.county),
+    city: city || "Szczecin",
+    latitude,
+    longitude,
+    isPoi: isPoi || undefined,
+  };
+}
+
+function formatNominatimItem(item: NominatimItem): GeocodeResult | null {
+  const latitude = Number(item.lat);
+  const longitude = Number(item.lon);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+  if (item.class === "public_transport") return null;
+  if (item.type && SKIPPED_OSM_VALUES.has(item.type)) return null;
+
+  const addr = item.address ?? {};
+  const streetBase = (addr.road || addr.pedestrian || addr.square || addr.footway || "").trim();
+  const houseNumber = (addr.house_number || "").trim();
+  const streetFull = streetBase ? `${streetBase}${houseNumber ? ` ${houseNumber}` : ""}` : "";
+  const name = (item.name || "").trim();
+  const city = (addr.city || addr.town || addr.village || "").trim();
+  const district = (addr.suburb || addr.city_district || addr.neighbourhood || "").trim();
+
+  let label = "";
+  let includeStreetInSubtitle = false;
+  let isPoi = false;
+
+  if (streetFull && (!name || normalizeStr(name) === normalizeStr(streetBase))) {
+    label = streetFull;
+  } else if (name && streetFull && normalizeStr(name) !== normalizeStr(streetFull)) {
+    label = name;
+    includeStreetInSubtitle = true;
+    isPoi = true;
+  } else if (name) {
+    label = name;
+    isPoi = item.class !== "highway" && item.class !== "boundary" && item.class !== "place";
+  } else if (streetFull) {
+    label = streetFull;
+  } else {
+    return null;
   }
 
   return {
     label,
-    subtitle: subtitleParts.join(" · ") || "Aglomeracja Szczecin",
+    subtitle: buildSubtitle(streetFull, includeStreetInSubtitle, city, district, addr.county),
     city: city || "Szczecin",
     latitude,
     longitude,
+    isPoi: isPoi || undefined,
   };
 }
 
-async function queryPhoton(url: string): Promise<PhotonFeature[]> {
-  const response = await fetch(url, {
-    headers: {
-      Accept: "application/json",
-      "User-Agent": "Pasazer-Szczecin/0.2 (Szczecin transit assistant)",
-    },
-    signal: AbortSignal.timeout(4_000),
-  });
-  if (!response.ok) throw new Error(`Photon HTTP ${response.status}`);
-  const payload = (await response.json()) as { features?: PhotonFeature[] };
-  return Array.isArray(payload.features) ? payload.features : [];
+async function queryPhotonSingle(query: string): Promise<GeocodeResult[] | null> {
+  if ((globalForGeocode.__pasazerPhotonCooldownUntil ?? 0) > Date.now()) {
+    return null;
+  }
+  const url = new URL("https://photon.komoot.io/api/");
+  url.searchParams.set("q", query);
+  url.searchParams.set("bbox", AGGLO_BBOX);
+  url.searchParams.set("limit", "30");
+
+  try {
+    const response = await fetch(url.toString(), {
+      headers: {
+        Accept: "application/json",
+        "User-Agent": "Pasazer-Szczecin/0.3 (https://pasazer-szczecin.vercel.app)",
+      },
+      signal: AbortSignal.timeout(3_200),
+    });
+    if (response.status === 429 || response.status >= 500) {
+      globalForGeocode.__pasazerPhotonCooldownUntil = Date.now() + 30_000;
+      return null;
+    }
+    if (!response.ok) return null;
+    const payload = (await response.json()) as { features?: PhotonFeature[] };
+    const features = Array.isArray(payload.features) ? payload.features : [];
+    const results: GeocodeResult[] = [];
+    for (const f of features) {
+      const formatted = formatPhotonFeature(f);
+      if (formatted) results.push(formatted);
+    }
+    return results;
+  } catch {
+    globalForGeocode.__pasazerPhotonCooldownUntil = Date.now() + 25_000;
+    return null;
+  }
+}
+
+async function queryNominatim(query: string): Promise<GeocodeResult[]> {
+  const url = new URL("https://nominatim.openstreetmap.org/search");
+  url.searchParams.set("format", "jsonv2");
+  url.searchParams.set("addressdetails", "1");
+  url.searchParams.set("bounded", "1");
+  url.searchParams.set("viewbox", NOMINATIM_VIEWBOX);
+  url.searchParams.set("limit", "14");
+  url.searchParams.set("q", query);
+
+  try {
+    const response = await fetch(url.toString(), {
+      headers: {
+        Accept: "application/json",
+        "Accept-Language": "pl",
+        "User-Agent": "Pasazer-Szczecin/0.3 (https://pasazer-szczecin.vercel.app)",
+      },
+      signal: AbortSignal.timeout(3_500),
+    });
+    if (!response.ok) return [];
+    const payload = (await response.json()) as NominatimItem[];
+    if (!Array.isArray(payload)) return [];
+    const results: GeocodeResult[] = [];
+    for (const item of payload) {
+      const formatted = formatNominatimItem(item);
+      if (formatted) results.push(formatted);
+    }
+    return results;
+  } catch {
+    return [];
+  }
 }
 
 /**
- * Geokoder dla całej aglomeracji ZDiTM Szczecin (Photon / Komoot API z bounding boxem
- * `14.30..14.85, 53.28..53.62`, bez sztywnego dopisywania „Szczecin”).
- * Rozróżnia duble ulic między gminami (np. Wyszyńskiego w Szczecinie i w Policach)
- * oraz natychmiast odnajduje adresy w gminach ościennych (np. Genewska 36 -> Mierzyn).
+ * 3-warstwowy geokoder aglomeracji ZDiTM Szczecin:
+ * 0. Lokalny indeks popularnych miejsc Szczecina (0 ms: SCI, CH Galaxy, Galeria Kaskada, TME, ZUT, US, szpitale, stadiony).
+ * 1. Pojedyncze zapytanie do Photon (Komoot API) w bboxie aglomeracji (bez rate-limitujących dubli).
+ * 2. Automatyczny fallback do Nominatim OSM (świetny dla „Sklep + ulica”, np. „Lidl Krasińskiego”, oraz przy chwilowym 503 Photona).
  */
 export async function GET(request: NextRequest) {
   const rl = checkRateLimit(request, "plan-geocode", 90, 60_000);
@@ -180,7 +318,7 @@ export async function GET(request: NextRequest) {
 
   const query = request.nextUrl.searchParams.get("q")?.trim();
   if (!query || query.length < 2) {
-    return NextResponse.json({ results: [], source: "photon" });
+    return NextResponse.json({ results: [], source: "local" });
   }
   if (query.length > 120) {
     return NextResponse.json({ results: [], error: "Zapytanie jest zbyt długie." }, { status: 400 });
@@ -189,69 +327,85 @@ export async function GET(request: NextRequest) {
   const cacheKey = normalizeStr(query);
   const cached = cache.get(cacheKey);
   if (cached && Date.now() - cached.savedAt < CACHE_TTL_MS) {
-    return NextResponse.json({ results: cached.results, source: "cache" });
+    return NextResponse.json({ results: cached.results, source: cached.source });
   }
 
   try {
+    const qNorm = normalizeStr(query);
+    const qTokens = qNorm.split(/\s+/).filter((t) => t.length >= 2);
     const hasNumber = /\d/.test(query);
 
-    // 1. Zapytanie po ulicach/adresach w całym prostokącie aglomeracji ZDiTM (bez ostrego biasu,
-    //    żeby np. „Wyszyńskiego” i „Wyszyńskiego 10” zwracały zarówno Szczecin, jak i Police!):
-    //    - gdy użytkownik NIE wpisał numeru domu: pytamy tylko o layer=street (limit=50),
-    //      żeby dziesiątki numerów domów ze Szczecina nie wypchnęły ulic o tej samej nazwie w Policach/Mierzynie;
-    //    - gdy użytkownik WPISAŁ numer domu: pytamy o layer=house + layer=street (limit=30).
-    const streetUrl = new URL("https://photon.komoot.io/api/");
-    streetUrl.searchParams.set("q", query);
-    streetUrl.searchParams.set("bbox", AGGLO_BBOX);
-    if (hasNumber) {
-      streetUrl.searchParams.append("layer", "house");
-      streetUrl.searchParams.append("layer", "street");
-      streetUrl.searchParams.set("limit", "30");
-    } else {
-      streetUrl.searchParams.append("layer", "street");
-      streetUrl.searchParams.set("limit", "50");
+    // 0. Natychmiastowe popularne miejsca Szczecina (0 ms, zero ruchu sieciowego)
+    const curatedPois: GeocodeResult[] = searchSzczecinPois(query).map((poi) => ({
+      label: poi.label,
+      subtitle: poi.subtitle,
+      city: poi.city,
+      latitude: poi.latitude,
+      longitude: poi.longitude,
+      isPoi: true,
+    }));
+
+    // Jeśli zapytanie bez numeru domu jednoznacznie trafia w popularne miejsce (np. „sci”, „galaxy”, „kaskada”),
+    // zwracamy natychmiast w 0 ms, oszczędzając limity zewnętrznych geokoderów.
+    if (curatedPois.length > 0 && !hasNumber && qTokens.length <= 2) {
+      saveCache(cacheKey, curatedPois.slice(0, 8), "Szczecin POI");
+      return NextResponse.json({ results: curatedPois.slice(0, 8), source: "Szczecin POI" });
     }
 
-    // 2. Dla zapytań bez numeru domu równolegle szukamy też punktów POI (np. Galaxy, Stadion, Szpital)
-    const poiUrl = new URL("https://photon.komoot.io/api/");
-    poiUrl.searchParams.set("q", query);
-    poiUrl.searchParams.set("bbox", AGGLO_BBOX);
-    poiUrl.searchParams.set("lat", String(SZCZECIN_LAT));
-    poiUrl.searchParams.set("lon", String(SZCZECIN_LON));
-    poiUrl.searchParams.set("limit", "10");
+    // 1. Pojedyncze zapytanie do Photona (ulice + numery + sklepy/POI naraz)
+    let externalResults: GeocodeResult[] = [];
+    let sourceLabel = "Photon (OpenStreetMap)";
+    const photonRes = await queryPhotonSingle(query);
 
-    const [streetFeatures, poiFeatures] = await Promise.all([
-      queryPhoton(streetUrl.toString()),
-      hasNumber ? Promise.resolve([]) : queryPhoton(poiUrl.toString()).catch(() => []),
-    ]);
+    if (photonRes && photonRes.length > 0) {
+      externalResults = photonRes;
+    } else {
+      // 2. Fallback do Nominatim OSM (gdy Photon zwróci 503/timeout LUB 0 trafień, np. „Lidl Krasińskiego”)
+      const nomRes = await queryNominatim(query);
+      if (nomRes.length > 0) {
+        externalResults = nomRes;
+        sourceLabel = "Nominatim (OpenStreetMap)";
+      }
+    }
 
     const seen = new Set<string>();
     const combined: GeocodeResult[] = [];
 
-    // Najpierw ulice/adresy, potem unikalne POI
-    for (const feature of [...streetFeatures, ...poiFeatures]) {
-      const formatted = formatPhotonFeature(feature);
-      if (!formatted) continue;
-
-      // Deduplikacja segmentów tej samej ulicy w tym samym mieście (zachowuje osobno Szczecin, Police, Mierzyn!)
-      const dedupKey = `${normalizeStr(formatted.label)}|${normalizeStr(formatted.city)}`;
-      if (seen.has(dedupKey)) continue;
-      seen.add(dedupKey);
-      combined.push(formatted);
+    for (const poi of curatedPois) {
+      const key = `poi:${normalizeStr(poi.label)}`;
+      seen.add(key);
+      combined.push(poi);
     }
 
-    // Odfiltruj przypadkowe trafienia fuzzy Photona (np. zupełnie inna ulica), jeśli mamy realne dopasowania słów z zapytania
-    const qNorm = normalizeStr(query);
-    const qTokens = qNorm.split(/\s+/).filter((t) => t.length >= 2);
-    const matchingTokenHits = combined.filter((item) => {
-      const haystack = normalizeStr(`${item.label} ${item.subtitle}`);
-      return qTokens.some((tok) => haystack.includes(tok));
-    });
-    const rankedPool = matchingTokenHits.length > 0 ? matchingTokenHits : combined;
+    for (const item of externalResults) {
+      const locKey = item.isPoi
+        ? `${normalizeStr(item.label)}|${normalizeStr(item.subtitle)}|${item.latitude.toFixed(3)},${item.longitude.toFixed(3)}`
+        : `${normalizeStr(item.label)}|${normalizeStr(item.city)}`;
+      if (seen.has(locKey)) continue;
+      seen.add(locKey);
+      combined.push(item);
+    }
 
-    // Lekkie sortowanie: preferuj dokładniejsze dopasowanie oraz Szczecin przed gminami ościennymi,
-    // ale zawsze zachowuj różne miejscowości (np. Szczecin i Police obok siebie!)
+    const matchingTokenHits = combined.filter((item) => {
+      if (curatedPois.includes(item)) return true;
+      const haystack = normalizeStr(`${item.label} ${item.subtitle}`);
+      return qTokens.every((tok) => haystack.includes(tok));
+    });
+    const partialTokenHits =
+      matchingTokenHits.length > 0
+        ? matchingTokenHits
+        : combined.filter((item) => {
+            const haystack = normalizeStr(`${item.label} ${item.subtitle}`);
+            return qTokens.some((tok) => haystack.includes(tok));
+          });
+    const rankedPool = partialTokenHits.length > 0 ? partialTokenHits : combined;
+
+    const curatedSet = new Set(curatedPois);
     rankedPool.sort((a, b) => {
+      const aCur = curatedSet.has(a) ? 0 : 1;
+      const bCur = curatedSet.has(b) ? 0 : 1;
+      if (aCur !== bCur) return aCur - bCur;
+
       const aNorm = normalizeStr(a.label);
       const bNorm = normalizeStr(b.label);
       const aScore = aNorm === qNorm ? 0 : aNorm.includes(qNorm) ? 1 : qTokens.every((t) => aNorm.includes(t)) ? 2 : 3;
@@ -267,9 +421,9 @@ export async function GET(request: NextRequest) {
       return distA - distB;
     });
 
-    const results = rankedPool.slice(0, 7);
-    saveCache(cacheKey, results);
-    return NextResponse.json({ results, source: "Photon (OpenStreetMap)" });
+    const results = rankedPool.slice(0, 8);
+    saveCache(cacheKey, results, sourceLabel);
+    return NextResponse.json({ results, source: sourceLabel });
   } catch {
     return NextResponse.json(
       { results: [], error: "Wyszukiwarka adresów chwilowo nie odpowiada." },

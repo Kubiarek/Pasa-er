@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bell,
+  Bookmark,
   Compass,
   ExternalLink,
   Info,
@@ -13,8 +14,8 @@ import {
   MapPin,
   Moon,
   Search,
-  Star,
   Sun,
+  TrainFront,
   TramFront,
   X,
 } from "lucide-react";
@@ -154,18 +155,30 @@ export function SiteHeader() {
   };
 
   const isPlanner = pathname === "/" || pathname === "/plan";
+  const isRail = pathname.startsWith("/pociagi");
   const isLive = pathname.startsWith("/na-zywo") || pathname.startsWith("/pojazd");
   const isFavorites = pathname.startsWith("/ulubione");
   const hasHighAlert = alerts.some((a) => a.severity === "high");
 
+  const handleResetHome = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    triggerHaptic("light");
+    if (pathname === "/") {
+      event.preventDefault();
+      window.history.replaceState(null, "", "/");
+      window.dispatchEvent(new Event("pasazer:reset-planner"));
+    }
+  };
+
   return (
     <>
       <header className="sticky top-0 z-40 border-b border-(--border-subtle) bg-(--bg-header) pt-[env(safe-area-inset-top)] backdrop-blur-md">
-        <div className="mx-auto flex h-13 max-w-5xl items-center justify-between gap-3 px-4 sm:h-14 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-13 max-w-7xl items-center justify-between gap-3 px-4 sm:h-14 sm:px-6 lg:px-8">
           <div className="flex items-center gap-5">
             <Link
-              className="flex items-center gap-2 text-lg font-bold tracking-tight text-foreground"
+              className="flex items-center gap-2 text-lg font-bold tracking-tight text-foreground transition active:opacity-80"
               href="/"
+              onClick={handleResetHome}
+              title="Wróć do pustego planera"
             >
               <span>
                 pasażer<span className="text-(--accent)">.</span>
@@ -181,6 +194,7 @@ export function SiteHeader() {
             >
               <Link
                 href="/"
+                onClick={handleResetHome}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
                   isPlanner
                     ? "bg-(--bg-elevated) text-foreground"
@@ -189,6 +203,17 @@ export function SiteHeader() {
               >
                 <Compass className="size-3.5" strokeWidth={1.9} />
                 <span>Planer</span>
+              </Link>
+              <Link
+                href="/pociagi"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                  isRail
+                    ? "bg-[#EA580C]/16 text-[#FB923C] light:bg-[#FFEDD5] light:text-[#C2410C]"
+                    : "text-(--text-secondary) hover:text-foreground"
+                }`}
+              >
+                <TrainFront className="size-3.5" strokeWidth={1.9} />
+                <span>Pociągi</span>
               </Link>
               <Link
                 href="/na-zywo"
@@ -209,8 +234,8 @@ export function SiteHeader() {
                     : "text-(--text-secondary) hover:text-foreground"
                 }`}
               >
-                <Star className="size-3.5" strokeWidth={1.9} />
-                <span>Ulubione</span>
+                <Bookmark className="size-3.5" strokeWidth={1.9} />
+                <span>Zapisane</span>
               </Link>
             </nav>
           </div>
