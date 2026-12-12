@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CalendarClock,
@@ -15,10 +16,12 @@ import {
 } from "lucide-react";
 
 import type { DetailJourney } from "@/components/journey-details-modal";
-import { currentWarsawSeconds } from "@/lib/format";
 import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
+import { closeLiveTripNotification, syncLiveTripNotification } from "@/lib/live-activity-bridge";
 import { triggerHaptic } from "@/lib/native-bridge";
 import {
+  computeJourneyEpochMs,
+  computeTripLiveProgress,
   DEFAULT_NOTIFICATION_PREFS,
   readActiveTrip,
   readNotificationPrefs,
@@ -106,17 +109,19 @@ function sendSystemNotificationOnce(
 }
 
 /**
- * Przypięty pasek aktywnego trybu „Jedź” (z GPS, progresem odcinków, alertami awaryjnymi
- * oraz 1-klikowym „Nie zdążyłem” z doborem alternatywy od bieżącego etapu/pozycji)
- * + strażnik zaplanowanych podróży z `/zaplanowane`.
+ * Aktywny pasek śledzenia przejazdu („Jedź”) + strażnik zaplanowanych podróży.
+ * - `variant="banner"`: renderowany czysto pod `<header>` na wszystkich zakładkach POZA `/zaplanowane` (zero dublowania i zero czarnego paska nad logo!).
+ * - `variant="embedded"`: renderowany w miejscu na górze listy w `/zaplanowane`.
  */
-export function ActiveTripBanner() {
+export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | "embedded" }) {
+  const pathname = usePathname();
+  const isPlannedPage = pathname.startsWith("/zaplanowane");
+
   const [trip, setTrip] = useState<ActiveTrackedTrip | null>(null);
   const [plannedTrips, setPlannedTrips] = useState<PlannedTrip[]>([]);
   const [prefs, setPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFS);
-  const [nowSec, setNowSec] = useState<number>(0);
   const [nowMs, setNowMs] = useState<number>(0);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(variant === "embedded");
 
   const [userGps, setUserGps] = useState<{ lat: number; lon: number; accuracy: number } | null>(null);
   const [liveDelayByTripId, setLiveDelayByTripId] = useState<Record<string, number | null>>({});
@@ -125,13 +130,13 @@ export function ActiveTripBanner() {
   const [missedAlts, setMissedAlts] = useState<MissedAlternativesState | null>(null);
   const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(() => new Set());
   const notifiedKeysRef = useRef<Set<string>>(new Set());
+  const ongoingStartedTripRef = useRef<string | null>(null);
 
   useEffect(() => {
     const sync = () => {
       setTrip(readActiveTrip());
       setPlannedTrips(readPlannedTrips());
       setPrefs(readNotificationPrefs());
-      setNowSec(currentWarsawSeconds());
       setNowMs(Date.now());
     };
     const t = window.setTimeout(sync, 0);
@@ -143,10 +148,7 @@ export function ActiveTripBanner() {
     });
     const u2 = subscribePlannedTrips(() => setPlannedTrips(readPlannedTrips()));
     const u3 = subscribeNotificationPrefs(() => setPrefs(readNotificationPrefs()));
-    const clock = window.setInterval(() => {
-      setNowSec(currentWarsawSeconds());
-      setNowMs(Date.now());
-    }, 15_000);
+    const clock = window.setInterval(() => setNowMs(Date.now()), 15_000);
     return () => {
       window.clearTimeout(t);
       u1();
@@ -156,9 +158,11 @@ export function ActiveTripBanner() {
     };
   }, []);
 
-  // Opcjonalne śledzenie pozycji GPS użytkownika podczas aktywnego trybu „Jedź”
+  // Opcjonalne śledzenie GPS użytkownika w trybie „Jedź” (tylko jedna instancja aktywna na raz!)
+  const shouldRunWatchers = variant === "banner" ? !isPlannedPage : true;
+
   useEffect(() => {
-    if (!trip || !prefs.useGpsTracking || typeof navigator === "undefined" || !navigator.geolocation) {
+    if (!shouldRunWatchers || !trip || !prefs.useGpsTracking || typeof navigator === "undefined" || !navigator.geolocation) {
       return;
     }
     const watchId = navigator.geolocation.watchPosition(
@@ -170,16 +174,104 @@ export function ActiveTripBanner() {
         });
       },
       () => {
-        // Jeśli użytkownik odmówił GPS, działamy płynnie w oparciu o czas rozkładowy i GPS pojazdu
+        // Brak GPS nie blokuje śledzenia rozkładowego / GPS pojazdu
       },
       { enableHighAccuracy: true, maximumAge: 15_000, timeout: 10_000 },
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [prefs.useGpsTracking, trip]);
+  }, [prefs.useGpsTracking, shouldRunWatchers, trip]);
+
+  const handleMissedConnection = useCallback(
+    async (forcedLegIdx?: number) => {
+      if (!trip) return;
+      triggerHaptic("warning");
+
+      const currentNow = Date.now();
+      const prog = computeTripLiveProgress(trip, currentNow, liveDelayByTripId);
+      const legs = trip.journey.legs;
+      const activeIdx = forcedLegIdx ?? prog.currentLegIdx;
+      const activeLeg = legs[activeIdx] ?? legs[0];
+
+      const useLiveGpsOrigin = Boolean(userGps && userGps.accuracy <= 250);
+      const originPoint = useLiveGpsOrigin
+        ? {
+            label: `Moja lokalizacja (okolice ${activeLeg.board.name})`,
+            latitude: userGps!.lat,
+            longitude: userGps!.lon,
+          }
+        : {
+            label: activeLeg.board.name,
+            stopName: activeLeg.board.name,
+            stopId: activeLeg.board.externalId,
+          };
+
+      const fromDisplay = useLiveGpsOrigin
+        ? `Twoja pozycja GPS (etap ${activeIdx + 1}/${legs.length})`
+        : `${activeLeg.board.name} (etap ${activeIdx + 1}/${legs.length})`;
+
+      setMissedAlts({ loading: true, fromLabel: fromDisplay, journeys: [] });
+
+      try {
+        const res = await fetch("/api/plan/route", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            origin: originPoint,
+            destination: trip.destinationPoint ?? { label: trip.destinationLabel },
+            date: toTodayWarsaw(),
+            time: toNowWarsawHHMM(),
+            timeType: "depart",
+            mode: trip.mode,
+            filters: { includeTrains: legs.some((l) => l.mode === "TRAIN") },
+          }),
+        });
+        const payload = (await res.json()) as { journeys?: DetailJourney[]; error?: string };
+        if (!res.ok) {
+          setMissedAlts({
+            loading: false,
+            fromLabel: fromDisplay,
+            journeys: [],
+            error: payload.error ?? "Nie udało się dobrać alternatywy.",
+          });
+          return;
+        }
+        const missedTripId = activeLeg.tripExternalId;
+        const fresh = (payload.journeys ?? []).filter((j) => j.legs[0]?.tripExternalId !== missedTripId).slice(0, 4);
+        setMissedAlts({
+          loading: false,
+          fromLabel: fromDisplay,
+          journeys: fresh.length > 0 ? fresh : (payload.journeys ?? []).slice(0, 4),
+        });
+      } catch {
+        setMissedAlts({
+          loading: false,
+          fromLabel: fromDisplay,
+          journeys: [],
+          error: "Brak połączenia z serwerem planera.",
+        });
+      }
+    },
+    [liveDelayByTripId, trip, userGps],
+  );
+
+  // Słuchaj kliknięć w akcje przypiętego powiadomienia Service Workera („Nie zdążyłem” / „Zakończ”)
+  useEffect(() => {
+    if (!shouldRunWatchers || typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      const msgType = (event.data as { type?: string } | null)?.type;
+      if (msgType === "PASAZER_STOP_ACTIVE_TRIP") {
+        stopActiveTrip();
+      } else if (msgType === "PASAZER_TRIGGER_MISSED") {
+        void handleMissedConnection();
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, [handleMissedConnection, shouldRunWatchers]);
 
   // 1. Monitoring aktywnie śledzonego przejazdu (co 35 s — alerty ZDiTM + opóźnienia GPS pojazdów)
   useEffect(() => {
-    if (!trip) return;
+    if (!shouldRunWatchers || !trip) return;
     let active = true;
 
     async function checkLiveStatus() {
@@ -255,7 +347,7 @@ export function ActiveTripBanner() {
 
         if (active) setIncidents(nextIncidents);
       } catch {
-        // Nie przerywaj paska przy chwilowym braku sieci
+        // Ignoruj chwilowy błąd sieci
       }
     }
 
@@ -265,11 +357,11 @@ export function ActiveTripBanner() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [prefs, trip]);
+  }, [prefs, shouldRunWatchers, trip]);
 
-  // 2. Strażnik zaplanowanych podróży (`/zaplanowane`): przypomnienie X min przed wyjazdem + monitoring odwołań i alertów!
+  // 2. Strażnik zaplanowanych podróży (uruchamiany tylko w `banner`, żeby nie dublować zapytań)
   useEffect(() => {
-    if (plannedTrips.length === 0) return;
+    if (variant !== "banner" || plannedTrips.length === 0) return;
     let active = true;
 
     async function checkPlannedTrips() {
@@ -277,7 +369,6 @@ export function ActiveTripBanner() {
       const leadMs = prefs.reminderLeadMinutes * 60_000;
       const foundWarnings: EmergencyIncident[] = [];
 
-      // Sprawdzaj podróże w oknie przypomnienia (do leadMs przed wyjazdem i 15 min po)
       const inWindow = plannedTrips
         .filter((p) => p.departureEpochMs - now <= leadMs && p.departureEpochMs - now >= -15 * 60_000)
         .slice(0, 3);
@@ -287,7 +378,6 @@ export function ActiveTripBanner() {
         const linesLabel = p.journey.legs.map((l) => l.line).join(" → ");
         const depClock = toClock(p.journey.totalDepartureSeconds);
 
-        // 1 czyste przypomnienie przed wyjazdem
         sendSystemNotificationOnce(
           `planned-reminder:${p.id}`,
           `Zaplanowana podróż za ${minsUntil > 0 ? `${minsUntil} min` : "chwilę"}`,
@@ -297,7 +387,6 @@ export function ActiveTripBanner() {
           "light",
         );
 
-        // Sprawdź awaryjnie utrudnienia ZDiTM / odwołania dla tej zaplanowanej podróży
         if (prefs.warnOnCancelled || prefs.warnOnDisruptions) {
           try {
             const res = await fetch("/api/plan/route", {
@@ -331,7 +420,7 @@ export function ActiveTripBanner() {
               sendSystemNotificationOnce(key, title, al.header, prefs, notifiedKeysRef);
             }
           } catch {
-            // Ignoruj błąd sieci
+            // Ignoruj
           }
         }
       }
@@ -345,115 +434,59 @@ export function ActiveTripBanner() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [plannedTrips, prefs]);
+  }, [plannedTrips, prefs, variant]);
 
-  // Ciche powiadomienie o zbliżającej się przesiadce w trakcie „Jedź” (jeśli włączone w ustawieniach)
+  // Synchronizuj jedno przypięte aktywne powiadomienie (styl Bolt / Dynamic Island bridge!)
   useEffect(() => {
-    if (!trip || !prefs.liveProgressUpdates || nowSec === 0) return;
+    if (!shouldRunWatchers || !trip || nowMs === 0) return;
+
+    const prog = computeTripLiveProgress(trip, nowMs, liveDelayByTripId);
     const legs = trip.journey.legs;
-    for (let i = 0; i < legs.length - 1; i += 1) {
-      const leg = legs[i];
-      const nextLeg = legs[i + 1];
-      const secToAlight = leg.arrivalSeconds - nowSec;
-      if (secToAlight > 0 && secToAlight <= 180) {
-        sendSystemNotificationOnce(
-          `progress-xfer:${trip.id}:${i}`,
-          `Zbliżasz się do przesiadki (${leg.alight.name})`,
-          `Wysiądź z ${leg.line} i przesiądź się na ${nextLeg.line} o ${toClock(nextLeg.departureSeconds)}.`,
-          prefs,
-          notifiedKeysRef,
-          "light",
-        );
-      }
+    const currentLeg = legs[prog.currentLegIdx] ?? legs[0];
+    const nextTransferLeg = prog.currentLegIdx < legs.length - 1 ? legs[prog.currentLegIdx + 1] : null;
+    if (!currentLeg) return;
+
+    if (prog.isFinished) {
+      void closeLiveTripNotification(trip.id);
+      return;
     }
-  }, [nowSec, prefs, trip]);
 
-  /**
-   * Inteligentne „Nie zdążyłem”:
-   * Wykrywa, na którym etapie jesteś (np. uciekła Ci 2. z 3 przesiadek na przystanku X,
-   * albo używa Twojej aktualnej pozycji GPS!), i od razu dobiera najlepsze alternatywne połączenia od TERAZ do celu!
-   */
-  const handleMissedConnection = async (forcedLegIdx?: number) => {
-    if (!trip) return;
-    triggerHaptic("warning");
+    const phaseText = prog.isBeforeBoarding
+      ? `Wsiadasz za ${Math.max(1, prog.minsToBoard)} min (${currentLeg.board.name})`
+      : nextTransferLeg
+        ? `Przesiadka: ${nextTransferLeg.board.name} → ${nextTransferLeg.line}`
+        : `W trasie do: ${currentLeg.alight.name}`;
 
-    const legs = trip.journey.legs;
-    const activeIdx =
-      forcedLegIdx ??
-      (() => {
-        const idx = legs.findIndex((l) => nowSec <= l.arrivalSeconds);
-        return idx >= 0 ? idx : legs.length - 1;
-      })();
-    const activeLeg = legs[activeIdx] ?? legs[0];
+    const isInitial = ongoingStartedTripRef.current !== trip.id;
+    ongoingStartedTripRef.current = trip.id;
 
-    // Jeśli mamy dokładny GPS użytkownika (< 250 m) i użytkownik jest w terenie, startujemy z aktualnej lokalizacji GPS;
-    // w przeciwnym razie startujemy dokładnie z przystanku, na którym uciekł pojazd (np. przystanek 2. z 3 przesiadek!).
-    const useLiveGpsOrigin = Boolean(userGps && userGps.accuracy <= 250);
-    const originPoint = useLiveGpsOrigin
-      ? {
-          label: `Moja lokalizacja (okolice ${activeLeg.board.name})`,
-          latitude: userGps!.lat,
-          longitude: userGps!.lon,
-        }
-      : {
-          label: activeLeg.board.name,
-          stopName: activeLeg.board.name,
-          stopId: activeLeg.board.externalId,
-        };
+    const delaySec = liveDelayByTripId[currentLeg.tripExternalId] ?? null;
 
-    const fromDisplay = useLiveGpsOrigin
-      ? `Twoja pozycja GPS (etap ${activeIdx + 1}/${legs.length})`
-      : `${activeLeg.board.name} (etap ${activeIdx + 1}/${legs.length})`;
+    void syncLiveTripNotification(
+      {
+        tripId: trip.id,
+        line: currentLeg.line,
+        destination: trip.destinationLabel,
+        nextStop: currentLeg.alight.name,
+        phaseText,
+        etaClock: toClock(trip.journey.totalArrivalSeconds),
+        minsLeft: prog.minsLeft,
+        progressPct: Math.round(prog.progressPct),
+        delayMinutes: delaySec === null ? null : Math.round(delaySec / 60),
+        transferLine: nextTransferLeg?.line ?? null,
+        transferStop: nextTransferLeg?.board.name ?? null,
+        transferClock: nextTransferLeg ? toClock(nextTransferLeg.departureSeconds) : null,
+        status: prog.isBeforeBoarding ? "boarding" : nextTransferLeg ? "transfer" : "riding",
+      },
+      { allowWebNotification: prefs.browserNotifications && prefs.liveProgressUpdates, isInitial },
+    );
+  }, [liveDelayByTripId, nowMs, prefs.browserNotifications, prefs.liveProgressUpdates, shouldRunWatchers, trip]);
 
-    setMissedAlts({ loading: true, fromLabel: fromDisplay, journeys: [] });
+  // W zakładce /zaplanowane górny pasek (`variant="banner"`) ukrywa się wizualnie, żeby NIE dublować karty w miejscu!
+  if (variant === "banner" && isPlannedPage) return null;
 
-    try {
-      const res = await fetch("/api/plan/route", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          origin: originPoint,
-          destination: trip.destinationPoint ?? { label: trip.destinationLabel },
-          date: toTodayWarsaw(),
-          time: toNowWarsawHHMM(),
-          timeType: "depart",
-          mode: trip.mode,
-          filters: { includeTrains: legs.some((l) => l.mode === "TRAIN") },
-        }),
-      });
-      const payload = (await res.json()) as { journeys?: DetailJourney[]; error?: string };
-      if (!res.ok) {
-        setMissedAlts({
-          loading: false,
-          fromLabel: fromDisplay,
-          journeys: [],
-          error: payload.error ?? "Nie udało się dobrać alternatywy.",
-        });
-        return;
-      }
-      // Odfiltruj identyczny kurs, który właśnie uciekł
-      const missedTripId = activeLeg.tripExternalId;
-      const fresh = (payload.journeys ?? [])
-        .filter((j) => j.legs[0]?.tripExternalId !== missedTripId)
-        .slice(0, 4);
-      setMissedAlts({
-        loading: false,
-        fromLabel: fromDisplay,
-        journeys: fresh.length > 0 ? fresh : (payload.journeys ?? []).slice(0, 4),
-      });
-    } catch {
-      setMissedAlts({
-        loading: false,
-        fromLabel: fromDisplay,
-        journeys: [],
-        error: "Brak połączenia z serwerem planera.",
-      });
-    }
-  };
-
-  // Najbliższa zaplanowana podróż w oknie <= 20 min przed wyjazdem (gdy nie jedziemy jeszcze aktywnie)
   const imminentPlanned =
-    !trip && nowMs > 0
+    variant === "banner" && !trip && nowMs > 0
       ? plannedTrips.find(
           (p) =>
             !dismissedKeys.has(`imminent:${p.id}`) &&
@@ -462,30 +495,18 @@ export function ActiveTripBanner() {
         ) ?? null
       : null;
 
-  const visiblePlannedWarnings = plannedWarnings.filter((w) => !dismissedKeys.has(w.key));
+  const visiblePlannedWarnings = variant === "banner" ? plannedWarnings.filter((w) => !dismissedKeys.has(w.key)) : [];
   const visibleIncidents = incidents.filter((w) => !dismissedKeys.has(w.key));
 
+  if (variant === "embedded" && !trip) return null;
   if (!trip && !imminentPlanned && visiblePlannedWarnings.length === 0) return null;
 
-  // Wylicz postęp przejazdu (0..100%) + aktualny etap + status GPS
+  const prog = trip && nowMs > 0 ? computeTripLiveProgress(trip, nowMs, liveDelayByTripId) : null;
   const legs = trip?.journey.legs ?? [];
-  const tripStart = trip?.journey.totalDepartureSeconds ?? 0;
-  const tripEnd = trip?.journey.totalArrivalSeconds ?? 1;
-  const totalSpan = Math.max(60, tripEnd - tripStart);
-  const progressPct = trip ? Math.max(0, Math.min(100, ((nowSec - tripStart) / totalSpan) * 100)) : 0;
-
-  const currentLegIdx = legs.length > 0 ? Math.max(0, legs.findIndex((l) => nowSec <= l.arrivalSeconds)) : 0;
-  const currentLeg = legs[currentLegIdx] ?? legs[legs.length - 1] ?? null;
+  const currentLegIdx = prog?.currentLegIdx ?? 0;
+  const currentLeg = legs[currentLegIdx] ?? legs[0] ?? null;
   const nextTransferLeg = currentLeg && currentLegIdx < legs.length - 1 ? legs[currentLegIdx + 1] : null;
-  const minsLeft = trip ? Math.max(0, Math.round((tripEnd - nowSec) / 60)) : 0;
-
-  // Wykryj bieżącą fazę podróży (przed odjazdem / w pojeździe / po przyjeździe) + odległość GPS od przystanku
-  const currentDelaySec = currentLeg ? (liveDelayByTripId[currentLeg.tripExternalId] ?? null) : null;
-  const effectiveBoardDep = currentLeg
-    ? currentLeg.scheduledDepartureSeconds + (currentDelaySec ?? 0)
-    : 0;
-  const isBeforeCurrentBoarding = Boolean(currentLeg && nowSec < effectiveBoardDep);
-  const isTripFinished = Boolean(trip && nowSec > tripEnd + 60);
+  const totalSpanMs = prog ? Math.max(60_000, prog.arrivalEpochMs - prog.departureEpochMs) : 60_000;
 
   const distToBoardMeters = (() => {
     if (!userGps || !currentLeg?.stops?.[0]) return null;
@@ -493,354 +514,379 @@ export function ActiveTripBanner() {
   })();
 
   const phaseText = (() => {
-    if (!currentLeg) return "";
-    if (isTripFinished) return "Powinieneś być u celu — możesz zakończyć śledzenie";
-    if (isBeforeCurrentBoarding) {
-      const minToBoard = Math.max(1, Math.round((effectiveBoardDep - nowSec) / 60));
-      const distStr = distToBoardMeters !== null && distToBoardMeters < 2500 ? ` · ${distToBoardMeters} m do przystanku` : "";
-      return `Wsiadasz za ${minToBoard} min (${currentLeg.board.name}${distStr})`;
+    if (!currentLeg || !prog) return "";
+    if (prog.isFinished) return "Powinieneś być u celu — możesz zakończyć śledzenie";
+    if (prog.isBeforeBoarding) {
+      const distStr = distToBoardMeters !== null && distToBoardMeters < 2500 ? ` · ${distToBoardMeters} m` : "";
+      return `Wsiadasz za ${Math.max(1, prog.minsToBoard)} min · ${currentLeg.board.name}${distStr}`;
     }
     if (nextTransferLeg) {
-      return `Przesiadka na ${nextTransferLeg.board.name} → ${nextTransferLeg.line} o ${toClock(nextTransferLeg.departureSeconds)}`;
+      return `Przesiadka: ${nextTransferLeg.board.name} → ${nextTransferLeg.line} o ${toClock(nextTransferLeg.departureSeconds)}`;
     }
     return `W trasie do: ${currentLeg.alight.name} (${toClock(currentLeg.arrivalSeconds)})`;
   })();
 
-  return (
-    <div className="sticky top-13 z-35 border-b border-(--border-subtle) bg-(--bg-card)/95 backdrop-blur-md sm:top-14">
-      <div className="mx-auto max-w-7xl px-3.5 py-2 sm:px-6 lg:px-8">
-        {/* Aktywnie śledzony przejazd („Jedź”) */}
-        {trip && currentLeg && (
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setExpanded((p) => !p)}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-              >
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-(--accent) text-white">
-                  <Navigation className="size-3.5" strokeWidth={2.2} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${lineSolidBadgeClass(
-                        currentLeg.line,
-                        currentLeg.mode,
-                        Boolean(currentLeg.onDemand),
-                      )}`}
-                    >
-                      {currentLeg.line}
-                    </span>
-                    <span className="truncate">{trip.destinationLabel}</span>
-                    {legs.length > 1 && (
-                      <span className="shrink-0 rounded bg-(--bg-elevated) px-1.5 py-px text-[10px] font-semibold text-(--text-secondary) tabular-nums">
-                        etap {currentLegIdx + 1}/{legs.length}
-                      </span>
-                    )}
-                    <span className="shrink-0 font-normal text-(--text-secondary) tabular-nums">
-                      · {minsLeft > 0 ? `jeszcze ${minsLeft} min` : "u celu"} ({toClock(tripEnd)})
-                    </span>
-                  </div>
-                  <p className="flex items-center gap-1 truncate text-[11px] text-(--text-secondary) tabular-nums">
-                    {userGps && <LocateFixed className="size-3 shrink-0 text-(--accent)" strokeWidth={2} />}
-                    <span className="truncate">{phaseText}</span>
-                  </p>
-                </div>
-                {expanded ? (
-                  <ChevronUp className="size-4 shrink-0 text-(--text-muted)" strokeWidth={2} />
-                ) : (
-                  <ChevronDown className="size-4 shrink-0 text-(--text-muted)" strokeWidth={2} />
-                )}
-              </button>
-
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={missedAlts?.loading}
-                  onClick={() => void handleMissedConnection()}
-                  title="Dobierz alternatywne połączenie od Twojego aktualnego miejsca / przesiadki"
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-(--warn-border) bg-(--warn-soft) px-2 text-[11px] font-bold text-(--warn-text) transition hover:brightness-110 disabled:opacity-50"
-                >
-                  <RotateCcw className={`size-3 ${missedAlts?.loading ? "animate-spin" : ""}`} strokeWidth={2.2} />
-                  <span>Nie zdążyłem</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic("light");
-                    stopActiveTrip();
-                  }}
-                  aria-label="Zakończ śledzenie przejazdu"
-                  title="Zakończ śledzenie"
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2 text-[11px] font-semibold text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
-                >
-                  <X className="size-3" strokeWidth={2.2} />
-                  <span className="hidden sm:inline">Zakończ</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Segmentowany pasek postępu z przesiadkami */}
-            <div className="relative flex h-2 w-full items-center gap-1 overflow-hidden rounded-full bg-(--bg-elevated)">
-              {legs.map((leg, idx) => {
-                const segStartPct = Math.max(0, ((leg.departureSeconds - tripStart) / totalSpan) * 100);
-                const segEndPct = Math.min(100, ((leg.arrivalSeconds - tripStart) / totalSpan) * 100);
-                const segWidth = Math.max(4, segEndPct - segStartPct);
-                const hex = lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
-                return (
-                  <div
-                    key={`${leg.tripExternalId}-${idx}`}
-                    style={{
-                      position: "absolute",
-                      left: `${segStartPct}%`,
-                      width: `${segWidth}%`,
-                      backgroundColor: hex,
-                    }}
-                    className="h-full rounded-full opacity-90"
-                    title={`${leg.line}: ${toClock(leg.departureSeconds)} → ${toClock(leg.arrivalSeconds)}`}
-                  />
-                );
-              })}
-              <div
-                style={{ left: `calc(${progressPct}% - 4px)` }}
-                className="absolute top-1/2 z-10 size-2.5 -translate-y-1/2 rounded-full border-2 border-white bg-foreground shadow"
-              />
-            </div>
-
-            {expanded && (
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-(--text-secondary)">
-                {legs.map((leg, i) => (
-                  <span
-                    key={`${leg.tripExternalId}-step-${i}`}
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 tabular-nums ${
-                      i === currentLegIdx
-                        ? "border-(--accent-border) bg-(--accent-soft) text-foreground"
-                        : "border-(--border-subtle) bg-(--bg-elevated)"
-                    }`}
-                  >
-                    <span
-                      className={`rounded px-1 py-px text-[10px] font-bold ${lineSolidBadgeClass(
-                        leg.line,
-                        leg.mode,
-                        Boolean(leg.onDemand),
-                      )}`}
-                    >
-                      {leg.line}
-                    </span>
-                    <span className="font-semibold text-foreground">{toClock(leg.departureSeconds)}</span>
-                    <span>
-                      {leg.board.name} → {leg.alight.name}
-                    </span>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {/* Alternatywy po kliknięciu „Nie zdążyłem” (dobrane od bieżącej pozycji GPS lub aktualnej przesiadki!) */}
-            {missedAlts && (
-              <div className="space-y-1.5 rounded-xl border border-(--border-strong) bg-(--bg-elevated) p-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-bold text-foreground">
-                    Alternatywa od: <span className="text-(--accent-text)">{missedAlts.fromLabel}</span>
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setMissedAlts(null)}
-                    aria-label="Zamknij alternatywy"
-                    className="rounded p-0.5 text-(--text-muted) hover:text-foreground"
-                  >
-                    <X className="size-3.5" strokeWidth={2} />
-                  </button>
-                </div>
-
-                {missedAlts.loading ? (
-                  <p className="flex items-center gap-1.5 py-1 text-(--text-secondary)">
-                    <RefreshCw className="size-3.5 animate-spin" />
-                    <span>Dobieram najbliższe połączenia z Twojego miejsca…</span>
-                  </p>
-                ) : missedAlts.error ? (
-                  <p className="text-(--danger-text)">{missedAlts.error}</p>
-                ) : missedAlts.journeys.length === 0 ? (
-                  <p className="text-(--text-secondary)">Nie znaleziono szybszego połączenia w tej chwili.</p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {missedAlts.journeys.map((alt, idx) => (
-                      <div
-                        key={`missed-${idx}-${alt.totalDepartureSeconds}`}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-2"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-bold text-foreground tabular-nums">
-                              {toClock(alt.legs[0]?.departureSeconds ?? alt.totalDepartureSeconds)} →{" "}
-                              {toClock(alt.legs[alt.legs.length - 1]?.arrivalSeconds ?? alt.totalArrivalSeconds)}
-                            </span>
-                            <span className="text-[11px] text-(--text-secondary) tabular-nums">
-                              ({alt.totalDurationMinutes} min)
-                            </span>
-                            {alt.legs.map((l, li) => (
-                              <span
-                                key={`${l.tripExternalId}-${li}`}
-                                className={`rounded px-1.5 py-px text-[10px] font-bold ${lineSolidBadgeClass(
-                                  l.line,
-                                  l.mode,
-                                  Boolean(l.onDemand),
-                                )}`}
-                              >
-                                {l.line}
-                              </span>
-                            ))}
-                          </div>
-                          {alt.legs[0] && (
-                            <p className="mt-0.5 truncate text-[11px] text-(--text-secondary)">
-                              Wsiądź na: <strong className="text-foreground">{alt.legs[0].board.name}</strong>
-                            </p>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            triggerHaptic("success");
-                            startActiveTrip({
-                              originLabel: alt.legs[0]?.board.name ?? missedAlts.fromLabel,
-                              destinationLabel: trip.destinationLabel,
-                              originPoint: alt.legs[0]
-                                ? { label: alt.legs[0].board.name, stopName: alt.legs[0].board.name }
-                                : trip.originPoint,
-                              destinationPoint: trip.destinationPoint,
-                              mode: trip.mode,
-                              journey: alt,
-                            });
-                            setMissedAlts(null);
-                          }}
-                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-(--accent) px-2.5 text-[11px] font-bold text-white hover:bg-(--accent-hover)"
-                        >
-                          <Navigation className="size-3" strokeWidth={2.2} />
-                          <span>Jedź tą trasą</span>
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Alerty WYŁĄCZNIE awaryjne dla śledzonej trasy */}
-            {visibleIncidents.map((inc) => (
-              <div
-                key={inc.key}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2 text-xs text-(--danger-text)"
-              >
-                <div className="flex min-w-0 items-start gap-2">
-                  {inc.kind === "transfer-risk" ? (
-                    <ShieldAlert className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
-                  ) : (
-                    <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
-                  )}
-                  <div className="min-w-0">
-                    <p className="font-bold">{inc.title}</p>
-                    <p className="text-[11px] opacity-90">{inc.detail}</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {inc.transferLegIndex !== undefined && (
-                    <button
-                      type="button"
-                      disabled={missedAlts?.loading}
-                      onClick={() => void handleMissedConnection(inc.transferLegIndex)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-current/30 bg-(--bg-card) px-2.5 py-1 text-[11px] font-bold text-foreground"
-                    >
-                      <RefreshCw className={`size-3 ${missedAlts?.loading ? "animate-spin" : ""}`} strokeWidth={2} />
-                      <span>Dobierz alternatywę</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setDismissedKeys((prev) => new Set(prev).add(inc.key))}
-                    aria-label="Ukryj ostrzeżenie"
-                    className="rounded p-1 hover:bg-black/10"
-                  >
-                    <X className="size-3.5" strokeWidth={2} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Zbliżająca się zaplanowana podróż (<= 20 min do odjazdu) -> 1-klik przejście w „Jedź” */}
-        {imminentPlanned && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--accent-border) bg-(--accent-soft) px-3 py-2 text-xs">
-            <div className="flex min-w-0 items-center gap-2">
-              <CalendarClock className="size-4 shrink-0 text-(--accent-text)" strokeWidth={2} />
-              <div className="min-w-0">
-                <p className="truncate font-bold text-foreground">
-                  Zbliża się zaplanowana podróż ({toClock(imminentPlanned.journey.totalDepartureSeconds)})
-                </p>
-                <p className="truncate text-[11px] text-(--text-secondary)">
-                  {imminentPlanned.journey.legs.map((l) => l.line).join(" → ")} · {imminentPlanned.originLabel} →{" "}
-                  {imminentPlanned.destinationLabel}
-                </p>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic("success");
-                  startActiveTrip({
-                    originLabel: imminentPlanned.originLabel,
-                    destinationLabel: imminentPlanned.destinationLabel,
-                    originPoint: imminentPlanned.originPoint,
-                    destinationPoint: imminentPlanned.destinationPoint,
-                    mode: imminentPlanned.mode,
-                    plannedTripId: imminentPlanned.id,
-                    journey: imminentPlanned.journey,
-                  });
-                  removePlannedTrip(imminentPlanned.id);
-                }}
-                className="inline-flex h-7 items-center gap-1 rounded-lg bg-(--accent) px-2.5 text-[11px] font-bold text-white hover:bg-(--accent-hover)"
-              >
-                <Navigation className="size-3" strokeWidth={2.2} />
-                <span>Jedź teraz</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setDismissedKeys((prev) => new Set(prev).add(`imminent:${imminentPlanned.id}`))}
-                aria-label="Ukryj przypomnienie"
-                className="rounded p-1 text-(--text-secondary) hover:text-foreground"
-              >
-                <X className="size-3.5" strokeWidth={2} />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Ostrzeżenia awaryjne dla zaplanowanych podróży (odwołany kurs / utrudnienie ZDiTM) */}
-        {visiblePlannedWarnings.map((warn) => (
-          <div
-            key={warn.key}
-            className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-(--warn-border) bg-(--warn-soft) px-3 py-2 text-xs text-(--warn-text)"
-          >
-            <div className="flex min-w-0 items-start gap-2">
-              <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
-              <div className="min-w-0">
-                <p className="font-bold">{warn.title}</p>
-                <p className="text-[11px] opacity-90">{warn.detail}</p>
-              </div>
-            </div>
+  const innerContent = (
+    <div className="space-y-2">
+      {trip && currentLeg && prog && (
+        <div className="space-y-2">
+          {/* Wiersz 1: Linia + Cel + Czas pozostały + Zwiń/Zakończ — nigdy nie ścina nazwy celu! */}
+          <div className="flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => setDismissedKeys((prev) => new Set(prev).add(warn.key))}
-              aria-label="Zamknij alert"
-              className="rounded p-1 hover:bg-black/10"
+              onClick={() => setExpanded((p) => !p)}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            >
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-(--accent) text-white">
+                <Navigation className="size-3.5" strokeWidth={2.2} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${lineSolidBadgeClass(
+                      currentLeg.line,
+                      currentLeg.mode,
+                      Boolean(currentLeg.onDemand),
+                    )}`}
+                  >
+                    {currentLeg.line}
+                  </span>
+                  <span className="truncate">{trip.destinationLabel}</span>
+                </div>
+                <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-(--text-secondary) tabular-nums">
+                  <span className="font-semibold text-foreground">
+                    {prog.minsLeft > 0 ? `jeszcze ${prog.minsLeft} min` : "u celu"}
+                  </span>
+                  <span>({toClock(trip.journey.totalArrivalSeconds)})</span>
+                  {legs.length > 1 && (
+                    <span className="rounded bg-(--bg-elevated) px-1.5 py-px text-[10px] font-semibold">
+                      etap {currentLegIdx + 1}/{legs.length}
+                    </span>
+                  )}
+                </p>
+              </div>
+              {expanded ? (
+                <ChevronUp className="size-4 shrink-0 text-(--text-muted)" strokeWidth={2} />
+              ) : (
+                <ChevronDown className="size-4 shrink-0 text-(--text-muted)" strokeWidth={2} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic("light");
+                stopActiveTrip();
+              }}
+              aria-label="Zakończ śledzenie przejazdu"
+              title="Zakończ śledzenie"
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2 text-[11px] font-semibold text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
+            >
+              <X className="size-3.5" strokeWidth={2.2} />
+              <span className="hidden sm:inline">Zakończ</span>
+            </button>
+          </div>
+
+          {/* Wiersz 2: Czytelny status GPS/etapu + przycisk „Nie zdążyłem” z pełną szerokością */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-(--text-secondary) tabular-nums">
+              {userGps && <LocateFixed className="size-3.5 shrink-0 text-(--accent)" strokeWidth={2} />}
+              <span className="truncate">{phaseText}</span>
+            </p>
+            <button
+              type="button"
+              disabled={missedAlts?.loading}
+              onClick={() => void handleMissedConnection()}
+              title="Dobierz alternatywne połączenie od Twojego aktualnego miejsca / przesiadki"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-(--warn-border) bg-(--warn-soft) px-2.5 text-[11px] font-bold text-(--warn-text) transition hover:brightness-110 disabled:opacity-50"
+            >
+              <RotateCcw className={`size-3 ${missedAlts?.loading ? "animate-spin" : ""}`} strokeWidth={2.2} />
+              <span>Nie zdążyłem</span>
+            </button>
+          </div>
+
+          {/* Segmentowany pasek postępu liczony w dokładnych epoch ms */}
+          <div className="relative flex h-2 w-full items-center overflow-hidden rounded-full bg-(--bg-elevated)">
+            {legs.map((leg, idx) => {
+              const legStartMs = computeJourneyEpochMs(trip.journey.serviceDate, leg.departureSeconds);
+              const legEndMs = computeJourneyEpochMs(trip.journey.serviceDate, leg.arrivalSeconds);
+              const segStartPct = Math.max(0, Math.min(96, ((legStartMs - prog.departureEpochMs) / totalSpanMs) * 100));
+              const segEndPct = Math.max(segStartPct + 4, Math.min(100, ((legEndMs - prog.departureEpochMs) / totalSpanMs) * 100));
+              const hex = lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
+              return (
+                <div
+                  key={`${leg.tripExternalId}-${idx}`}
+                  style={{
+                    position: "absolute",
+                    left: `${segStartPct}%`,
+                    width: `${segEndPct - segStartPct}%`,
+                    backgroundColor: hex,
+                  }}
+                  className="h-full rounded-full opacity-90"
+                  title={`${leg.line}: ${toClock(leg.departureSeconds)} → ${toClock(leg.arrivalSeconds)}`}
+                />
+              );
+            })}
+            <div
+              style={{ left: `calc(${prog.progressPct}% - 4px)` }}
+              className="absolute top-1/2 z-10 size-2.5 -translate-y-1/2 rounded-full border-2 border-white bg-foreground shadow"
+            />
+          </div>
+
+          {expanded && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-(--text-secondary)">
+              {legs.map((leg, i) => (
+                <span
+                  key={`${leg.tripExternalId}-step-${i}`}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 tabular-nums ${
+                    i === currentLegIdx
+                      ? "border-(--accent-border) bg-(--accent-soft) text-foreground"
+                      : "border-(--border-subtle) bg-(--bg-elevated)"
+                  }`}
+                >
+                  <span
+                    className={`rounded px-1 py-px text-[10px] font-bold ${lineSolidBadgeClass(
+                      leg.line,
+                      leg.mode,
+                      Boolean(leg.onDemand),
+                    )}`}
+                  >
+                    {leg.line}
+                  </span>
+                  <span className="font-semibold text-foreground">{toClock(leg.departureSeconds)}</span>
+                  <span>
+                    {leg.board.name} → {leg.alight.name}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Alternatywy po „Nie zdążyłem” */}
+          {missedAlts && (
+            <div className="space-y-1.5 rounded-xl border border-(--border-strong) bg-(--bg-elevated) p-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-foreground">
+                  Alternatywa od: <span className="text-(--accent-text)">{missedAlts.fromLabel}</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setMissedAlts(null)}
+                  aria-label="Zamknij alternatywy"
+                  className="rounded p-0.5 text-(--text-muted) hover:text-foreground"
+                >
+                  <X className="size-3.5" strokeWidth={2} />
+                </button>
+              </div>
+
+              {missedAlts.loading ? (
+                <p className="flex items-center gap-1.5 py-1 text-(--text-secondary)">
+                  <RefreshCw className="size-3.5 animate-spin" />
+                  <span>Dobieram najbliższe połączenia z Twojego miejsca…</span>
+                </p>
+              ) : missedAlts.error ? (
+                <p className="text-(--danger-text)">{missedAlts.error}</p>
+              ) : missedAlts.journeys.length === 0 ? (
+                <p className="text-(--text-secondary)">Nie znaleziono szybszego połączenia w tej chwili.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {missedAlts.journeys.map((alt, idx) => (
+                    <div
+                      key={`missed-${idx}-${alt.totalDepartureSeconds}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-foreground tabular-nums">
+                            {toClock(alt.legs[0]?.departureSeconds ?? alt.totalDepartureSeconds)} →{" "}
+                            {toClock(alt.legs[alt.legs.length - 1]?.arrivalSeconds ?? alt.totalArrivalSeconds)}
+                          </span>
+                          <span className="text-[11px] text-(--text-secondary) tabular-nums">
+                            ({alt.totalDurationMinutes} min)
+                          </span>
+                          {alt.legs.map((l, li) => (
+                            <span
+                              key={`${l.tripExternalId}-${li}`}
+                              className={`rounded px-1.5 py-px text-[10px] font-bold ${lineSolidBadgeClass(
+                                l.line,
+                                l.mode,
+                                Boolean(l.onDemand),
+                              )}`}
+                            >
+                              {l.line}
+                            </span>
+                          ))}
+                        </div>
+                        {alt.legs[0] && (
+                          <p className="mt-0.5 truncate text-[11px] text-(--text-secondary)">
+                            Wsiądź na: <strong className="text-foreground">{alt.legs[0].board.name}</strong>
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = startActiveTrip({
+                            originLabel: alt.legs[0]?.board.name ?? missedAlts.fromLabel,
+                            destinationLabel: trip.destinationLabel,
+                            originPoint: alt.legs[0]
+                              ? { label: alt.legs[0].board.name, stopName: alt.legs[0].board.name }
+                              : trip.originPoint,
+                            destinationPoint: trip.destinationPoint,
+                            mode: trip.mode,
+                            journey: alt,
+                          });
+                          if (res.ok) {
+                            triggerHaptic("success");
+                            setMissedAlts(null);
+                          }
+                        }}
+                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-(--accent) px-2.5 text-[11px] font-bold text-white hover:bg-(--accent-hover)"
+                      >
+                        <Navigation className="size-3" strokeWidth={2.2} />
+                        <span>Jedź tą trasą</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Alerty WYŁĄCZNIE awaryjne */}
+          {visibleIncidents.map((inc) => (
+            <div
+              key={inc.key}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2 text-xs text-(--danger-text)"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                {inc.kind === "transfer-risk" ? (
+                  <ShieldAlert className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
+                ) : (
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
+                )}
+                <div className="min-w-0">
+                  <p className="font-bold">{inc.title}</p>
+                  <p className="text-[11px] opacity-90">{inc.detail}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {inc.transferLegIndex !== undefined && (
+                  <button
+                    type="button"
+                    disabled={missedAlts?.loading}
+                    onClick={() => void handleMissedConnection(inc.transferLegIndex)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-current/30 bg-(--bg-card) px-2.5 py-1 text-[11px] font-bold text-foreground"
+                  >
+                    <RefreshCw className={`size-3 ${missedAlts?.loading ? "animate-spin" : ""}`} strokeWidth={2} />
+                    <span>Alternatywa</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDismissedKeys((prev) => new Set(prev).add(inc.key))}
+                  aria-label="Ukryj ostrzeżenie"
+                  className="rounded p-1 hover:bg-black/10"
+                >
+                  <X className="size-3.5" strokeWidth={2} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Zbliżająca się zaplanowana podróż (<= 20 min) */}
+      {imminentPlanned && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--accent-border) bg-(--accent-soft) px-3 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2">
+            <CalendarClock className="size-4 shrink-0 text-(--accent-text)" strokeWidth={2} />
+            <div className="min-w-0">
+              <p className="truncate font-bold text-foreground">
+                Zbliża się zaplanowana podróż ({toClock(imminentPlanned.journey.totalDepartureSeconds)})
+              </p>
+              <p className="truncate text-[11px] text-(--text-secondary)">
+                {imminentPlanned.journey.legs.map((l) => l.line).join(" → ")} · {imminentPlanned.originLabel} →{" "}
+                {imminentPlanned.destinationLabel}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const res = startActiveTrip({
+                  originLabel: imminentPlanned.originLabel,
+                  destinationLabel: imminentPlanned.destinationLabel,
+                  originPoint: imminentPlanned.originPoint,
+                  destinationPoint: imminentPlanned.destinationPoint,
+                  mode: imminentPlanned.mode,
+                  plannedTripId: imminentPlanned.id,
+                  journey: imminentPlanned.journey,
+                });
+                if (res.ok) {
+                  triggerHaptic("success");
+                  removePlannedTrip(imminentPlanned.id);
+                }
+              }}
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-(--accent) px-2.5 text-[11px] font-bold text-white hover:bg-(--accent-hover)"
+            >
+              <Navigation className="size-3" strokeWidth={2.2} />
+              <span>Jedź teraz</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedKeys((prev) => new Set(prev).add(`imminent:${imminentPlanned.id}`))}
+              aria-label="Ukryj przypomnienie"
+              className="rounded p-1 text-(--text-secondary) hover:text-foreground"
             >
               <X className="size-3.5" strokeWidth={2} />
             </button>
           </div>
-        ))}
+        </div>
+      )}
+
+      {/* Awaryjne ostrzeżenia dla zaplanowanych podróży */}
+      {visiblePlannedWarnings.map((warn) => (
+        <div
+          key={warn.key}
+          className="flex items-center justify-between gap-2 rounded-xl border border-(--warn-border) bg-(--warn-soft) px-3 py-2 text-xs text-(--warn-text)"
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
+            <div className="min-w-0">
+              <p className="font-bold">{warn.title}</p>
+              <p className="text-[11px] opacity-90">{warn.detail}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDismissedKeys((prev) => new Set(prev).add(warn.key))}
+            aria-label="Zamknij alert"
+            className="rounded p-1 hover:bg-black/10"
+          >
+            <X className="size-3.5" strokeWidth={2} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+
+  if (variant === "embedded") {
+    return (
+      <div className="rounded-2xl border border-(--accent-border) bg-(--bg-card) p-3.5 shadow-sm">
+        <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-(--accent-text)">
+          <span className="size-2 rounded-full bg-(--accent) animate-pulse" />
+          <span>Aktywna podróż na żywo</span>
+        </p>
+        {innerContent}
       </div>
+    );
+  }
+
+  return (
+    <div className="border-b border-(--border-subtle) bg-(--bg-card)">
+      <div className="mx-auto max-w-7xl px-3.5 py-2.5 sm:px-6 lg:px-8">{innerContent}</div>
     </div>
   );
 }

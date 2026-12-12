@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
-import { getRailFeedIdCached } from "@/lib/rail/shapes";
+import { getRailFeedIdCached, type RailShapeLatLng } from "@/lib/rail/shapes";
 import { resolveStopRealtime } from "@/lib/zditm/realtime";
 import { getActiveServiceIds } from "@/lib/zditm/schedule";
 import { formatGtfsTime, shiftDateKey, warsawClock, warsawMidnightUnix, type Weekday } from "@/lib/zditm/service-date";
@@ -16,10 +16,12 @@ const globalForRailLive = globalThis as unknown as { __pasazerRailCorridors?: Co
 type ActiveTrainRow = {
   tripId: string;
   tripExternalId: string;
+  shapeExternalId: string | null;
   line: string;
   headsign: string | null;
   sequence: number;
   stopName: string;
+  stopExternalId: string;
   lat: number;
   lon: number;
   arrivalSeconds: number | null;
@@ -30,6 +32,8 @@ type EstimatedTrain = {
   tripId: string;
   line: string;
   headsign: string | null;
+  carrier: string;
+  isReplacementBus: boolean;
   lat: number;
   lon: number;
   bearing: number | null;
@@ -38,6 +42,7 @@ type EstimatedTrain = {
   nextArrivalTime: string;
   delayMinutes: number | null;
   status: "running" | "boarding";
+  snappedToTrack: boolean;
 };
 
 type NextTrainInfo = {
@@ -46,6 +51,121 @@ type NextTrainInfo = {
   station: string;
   departureTime: string;
 };
+
+function sqDist(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const dLat = lat2 - lat1;
+  const dLon = (lon2 - lon1) * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
+  return dLat * dLat + dLon * dLon;
+}
+
+function calcBearing(lat1: number, lon1: number, lat2: number, lon2: number): number | null {
+  const dLat = lat2 - lat1;
+  const dLon = (lon2 - lon1) * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
+  if (Math.hypot(dLat, dLon) < 0.00005) return null;
+  return Math.round(((Math.atan2(dLon, dLat) * 180) / Math.PI + 360) % 360);
+}
+
+/**
+ * Interpoluje pozycję pociągu DOKŁADNIE wzdłuż rzeczywistej krzywej torów kolejowych (`RouteShape`),
+ * dzięki czemu pociąg nigdy nie ląduje „w polu” ani na ogródkach działkowych między stacjami.
+ */
+function interpolateAlongTrack(
+  shape: RailShapeLatLng[] | undefined,
+  aLat: number,
+  aLon: number,
+  bLat: number,
+  bLon: number,
+  t: number,
+): { lat: number; lon: number; bearing: number | null; snapped: boolean } {
+  const clamped = Math.max(0, Math.min(1, t));
+  if (!shape || shape.length < 2) {
+    return {
+      lat: aLat + (bLat - aLat) * clamped,
+      lon: aLon + (bLon - aLon) * clamped,
+      bearing: calcBearing(aLat, aLon, bLat, bLon),
+      snapped: false,
+    };
+  }
+
+  let idxA = 0;
+  let bestA = Number.POSITIVE_INFINITY;
+  let idxB = 0;
+  let bestB = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < shape.length; i += 1) {
+    const [pLat, pLon] = shape[i];
+    const dA = sqDist(pLat, pLon, aLat, aLon);
+    if (dA < bestA) {
+      bestA = dA;
+      idxA = i;
+    }
+    const dB = sqDist(pLat, pLon, bLat, bLon);
+    if (dB < bestB) {
+      bestB = dB;
+      idxB = i;
+    }
+  }
+
+  // Jeśli stacje są dalej niż ~2,5 km od kształtu, nie wymuszaj błędnego rzutowania
+  if (bestA > 0.0008 || bestB > 0.0008 || idxA === idxB) {
+    return {
+      lat: aLat + (bLat - aLat) * clamped,
+      lon: aLon + (bLon - aLon) * clamped,
+      bearing: calcBearing(aLat, aLon, bLat, bLon),
+      snapped: false,
+    };
+  }
+
+  const segment: RailShapeLatLng[] =
+    idxA < idxB ? shape.slice(idxA, idxB + 1) : shape.slice(idxB, idxA + 1).reverse();
+
+  const cum: number[] = [0];
+  for (let i = 1; i < segment.length; i += 1) {
+    const step = Math.sqrt(sqDist(segment[i - 1][0], segment[i - 1][1], segment[i][0], segment[i][1]));
+    cum.push(cum[i - 1] + step);
+  }
+  const totalLen = cum[cum.length - 1];
+  if (totalLen <= 0) {
+    return {
+      lat: segment[0][0],
+      lon: segment[0][1],
+      bearing: calcBearing(aLat, aLon, bLat, bLon),
+      snapped: true,
+    };
+  }
+
+  const targetDist = clamped * totalLen;
+  for (let i = 1; i < segment.length; i += 1) {
+    if (cum[i] >= targetDist || i === segment.length - 1) {
+      const segSpan = Math.max(1e-9, cum[i] - cum[i - 1]);
+      const localT = Math.max(0, Math.min(1, (targetDist - cum[i - 1]) / segSpan));
+      const [p1Lat, p1Lon] = segment[i - 1];
+      const [p2Lat, p2Lon] = segment[i];
+      return {
+        lat: p1Lat + (p2Lat - p1Lat) * localT,
+        lon: p1Lon + (p2Lon - p1Lon) * localT,
+        bearing: calcBearing(p1Lat, p1Lon, p2Lat, p2Lon),
+        snapped: true,
+      };
+    }
+  }
+
+  const last = segment[segment.length - 1];
+  return { lat: last[0], lon: last[1], bearing: calcBearing(aLat, aLon, bLat, bLon), snapped: true };
+}
+
+function classifyCarrier(line: string): { carrier: string; isReplacementBus: boolean } {
+  if (/^ZKA\b/i.test(line)) {
+    return { carrier: "ZKA (autobus zastępczy)", isReplacementBus: true };
+  }
+  if (/^(IC|TLK|EIC|EIP|EC|EN)\b/i.test(line)) {
+    return { carrier: "PKP Intercity", isReplacementBus: false };
+  }
+  if (/^S\d/i.test(line)) {
+    return { carrier: "SKM Szczecin / Polregio", isReplacementBus: false };
+  }
+  return { carrier: "Polregio", isReplacementBus: false };
+}
 
 async function getRepresentativeCorridors(feedId: string): Promise<[number, number][][]> {
   const cached = globalForRailLive.__pasazerRailCorridors;
@@ -113,10 +233,12 @@ async function collectActiveTrainsForDay(params: {
     SELECT
       t."id" AS "tripId",
       t."externalId" AS "tripExternalId",
+      t."shapeExternalId",
       r."shortName" AS "line",
       t."headsign",
       st."sequence",
       s."name" AS "stopName",
+      s."externalId" AS "stopExternalId",
       CAST(s."latitude" AS DOUBLE PRECISION) AS "lat",
       CAST(s."longitude" AS DOUBLE PRECISION) AS "lon",
       st."arrivalSeconds",
@@ -130,6 +252,7 @@ async function collectActiveTrainsForDay(params: {
   `;
 
   const byTrip = new Map<string, ActiveTrainRow[]>();
+  const shapeIds = new Set<string>();
   for (const row of rows) {
     let arr = byTrip.get(row.tripId);
     if (!arr) {
@@ -137,6 +260,26 @@ async function collectActiveTrainsForDay(params: {
       byTrip.set(row.tripId, arr);
     }
     arr.push(row);
+    if (row.shapeExternalId) shapeIds.add(row.shapeExternalId);
+  }
+
+  // Jedno zbiorcze zapytanie po realne kształty torów (`RouteShape`) dla aktywnych kursów!
+  const shapeByExtId = new Map<string, RailShapeLatLng[]>();
+  if (shapeIds.size > 0) {
+    const shapes = await db.routeShape.findMany({
+      where: { feedId, shapeExternalId: { in: [...shapeIds] } },
+      select: { shapeExternalId: true, pointsJson: true },
+    });
+    for (const sh of shapes) {
+      try {
+        const pts = JSON.parse(sh.pointsJson) as RailShapeLatLng[];
+        if (Array.isArray(pts) && pts.length >= 2) {
+          shapeByExtId.set(sh.shapeExternalId, pts);
+        }
+      } catch {
+        // Ignoruj uszkodzony kształt
+      }
+    }
   }
 
   const out: EstimatedTrain[] = [];
@@ -167,14 +310,17 @@ async function collectActiveTrainsForDay(params: {
     const first = timed[0];
     const last = timed[timed.length - 1];
 
-    // Pokazuj pociąg od 15 min przed odjazdem z pierwszej stacji aż do 2 min po przyjeździe na końcową
-    if (evalSec < first.effDep - 15 * 60 || evalSec > last.effArr + 2 * 60) continue;
+    // Pokazuj pociąg od 12 min przed odjazdem z pierwszej stacji aż do 2 min po przyjeździe na końcową
+    if (evalSec < first.effDep - 12 * 60 || evalSec > last.effArr + 2 * 60) continue;
 
+    const trackShape = sample.shapeExternalId ? shapeByExtId.get(sample.shapeExternalId) : undefined;
     let prev = first;
     let next = timed[1];
     let status: "running" | "boarding" = "running";
     let lat = first.lat;
     let lon = first.lon;
+    let bearing: number | null = calcBearing(first.lat, first.lon, timed[1].lat, timed[1].lon);
+    let snapped = Boolean(trackShape);
 
     if (evalSec <= first.effDep) {
       status = "boarding";
@@ -191,8 +337,11 @@ async function collectActiveTrainsForDay(params: {
           next = b;
           const span = Math.max(1, b.effArr - a.effDep);
           const t = Math.max(0, Math.min(1, (evalSec - a.effDep) / span));
-          lat = a.lat + (b.lat - a.lat) * t;
-          lon = a.lon + (b.lon - a.lon) * t;
+          const pos = interpolateAlongTrack(trackShape, a.lat, a.lon, b.lat, b.lon, t);
+          lat = pos.lat;
+          lon = pos.lon;
+          bearing = pos.bearing;
+          snapped = pos.snapped;
           break;
         }
         if (evalSec > b.effArr && evalSec <= b.effDep) {
@@ -200,30 +349,33 @@ async function collectActiveTrainsForDay(params: {
           next = timed[Math.min(i + 2, timed.length - 1)];
           lat = b.lat;
           lon = b.lon;
+          bearing = calcBearing(b.lat, b.lon, next.lat, next.lon);
           status = "boarding";
+          snapped = true;
           break;
         }
       }
     }
 
-    const dLat = next.lat - prev.lat;
-    const dLon = (next.lon - prev.lon) * Math.cos(((prev.lat + next.lat) / 2) * (Math.PI / 180));
-    const bearing = Math.hypot(dLat, dLon) > 0.0002 ? ((Math.atan2(dLon, dLat) * 180) / Math.PI + 360) % 360 : null;
     const activeDelay = next.delaySec ?? prev.delaySec;
+    const { carrier, isReplacementBus } = classifyCarrier(sample.line);
 
     seenTripIds.add(sample.tripExternalId);
     out.push({
       tripId: sample.tripExternalId,
       line: sample.line,
       headsign: sample.headsign,
+      carrier,
+      isReplacementBus,
       lat: Number(lat.toFixed(5)),
       lon: Number(lon.toFixed(5)),
-      bearing: bearing === null ? null : Math.round(bearing),
+      bearing,
       previousStop: prev.stopName,
       nextStop: next.stopName,
       nextArrivalTime: formatGtfsTime(next.effArr),
       delayMinutes: activeDelay === null ? null : Math.round(activeDelay / 60),
       status,
+      snappedToTrack: snapped,
     });
   }
 
@@ -232,8 +384,8 @@ async function collectActiveTrainsForDay(params: {
 
 /**
  * Zwraca aktywne pociągi w woj. zachodniopomorskim (Polregio · SKM · PKP Intercity)
- * wraz z pociągami nocnymi przechodzącymi przez północ (doba wczorajsza >= 24:00)
- * oraz informacją o najbliższym odjeździe, gdy w środku nocy panuje przerwa w ruchu.
+ * z pozycjami wyznaczanymi dokładnie wzdłuż rzeczywistych torów (`RouteShape`) na podstawie
+ * rozkładu PKP PLK GTFS + żywych opóźnień GTFS-RT (`updates.pb`), z pełnym wsparciem kursów nocnych.
  */
 export async function GET() {
   try {
@@ -252,7 +404,6 @@ export async function GET() {
     const seenTripIds = new Set<string>();
     const trains: EstimatedTrain[] = [];
 
-    // 1. W nocy (00:00–04:30) uwzględnij nocne kursy rozpoczęte wczoraj (GTFS 24:00–28:30!)
     if (nowSec < 4.5 * 3600) {
       const yesterday = shiftDateKey(clock.dateKey, -1);
       const overnight = await collectActiveTrainsForDay({
@@ -267,7 +418,6 @@ export async function GET() {
       trains.push(...overnight);
     }
 
-    // 2. Kursy z bieżącej doby
     const todayTrains = await collectActiveTrainsForDay({
       feedId,
       serviceDate: clock.date,
@@ -279,7 +429,6 @@ export async function GET() {
     });
     trains.push(...todayTrains);
 
-    // 3. Jeśli aktualnie w regionie trwa przerwa nocna (0 aktywnych pociągów), podaj uczciwie najbliższy nadchodzący pociąg
     let nextTrain: NextTrainInfo | null = null;
     if (trains.length === 0) {
       const activeServices = await getActiveServiceIds(feedId, clock.date, clock.weekday);

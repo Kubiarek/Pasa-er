@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 
+import { ActiveTripBanner } from "@/components/active-trip-banner";
 import { triggerHaptic } from "@/lib/native-bridge";
 import { readPlannedTrips, subscribePlannedTrips } from "@/lib/trip-tracker";
 
@@ -324,6 +325,9 @@ export function SiteHeader() {
           </div>
         </div>
       </header>
+
+      {/* Pasek aktywnego przejazdu ZAWSZE czysto POD nagłówkiem (i ukryty w /zaplanowane, gdzie pokazujemy go w miejscu na liście!) */}
+      <ActiveTripBanner variant="banner" />
 
       {/* Modal szybkiego wyszukiwania linii i tablic przystankowych */}
       {searchOpen && (

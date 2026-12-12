@@ -14,7 +14,25 @@ export type RecentPlaceItem = {
   kind: "stop" | "place" | "location";
 };
 
-export type PinnedPlaceIcon = "home" | "school" | "work" | "gym" | "pin" | "heart";
+export type PinnedPlaceIcon =
+  | "home"
+  | "school"
+  | "work"
+  | "gym"
+  | "pin"
+  | "heart"
+  | "shop"
+  | "coffee"
+  | "medical"
+  | "music"
+  | "park"
+  | "train"
+  | "sport"
+  | "book"
+  | "food"
+  | "friends"
+  | "city"
+  | "star";
 
 export type SavedRouteColor = "emerald" | "blue" | "amber" | "rose" | "violet" | "cyan";
 
@@ -66,6 +84,28 @@ export const SAVED_ROUTE_COLORS: Record<
   },
 };
 
+/** Ścisła walidacja koloru HEX (#RRGGBB) — blokuje wszelkie próby wstrzyknięcia CSS/XSS. */
+export function sanitizeHexColor(hex?: string | null): string | undefined {
+  if (!hex || typeof hex !== "string") return undefined;
+  const trimmed = hex.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toUpperCase();
+  return undefined;
+}
+
+/** Wyznacza spójne style inline dla dowolnego koloru (preset lub własny HEX z color pickera). */
+export function resolveRouteVisualColor(color?: SavedRouteColor, customColorHex?: string): {
+  hex: string;
+  softBg: string;
+  borderColor: string;
+} {
+  const safeHex = sanitizeHexColor(customColorHex) ?? SAVED_ROUTE_COLORS[color ?? "emerald"]?.dot ?? "#10B981";
+  return {
+    hex: safeHex,
+    softBg: `${safeHex}22`,
+    borderColor: `${safeHex}5C`,
+  };
+}
+
 export type PinnedPlaceItem = {
   id: string;
   name: string;
@@ -78,42 +118,45 @@ export type SavedRouteItem = {
   name?: string;
   icon?: PinnedPlaceIcon;
   color?: SavedRouteColor;
+  customColorHex?: string;
   origin: RecentPlaceItem;
   destination: RecentPlaceItem;
-  createdAt: number;
-};
-
-export type ScheduledTripAlarm = {
-  id: string;
-  name: string;
-  origin: RecentPlaceItem;
-  destination: RecentPlaceItem;
-  time: string;
-  timeType: "depart" | "arrive";
-  /** 1=Pn .. 7=Nd; puste gdy jednorazowy z `oneOffDate` */
-  weekdays: number[];
-  oneOffDate?: string | null;
-  mode: "optimal" | "rush" | "relaxed";
-  includeTrains?: boolean;
-  enabled: boolean;
   createdAt: number;
 };
 
 const STORAGE_KEY = "pasazer-favorite-stops";
 const PINNED_PLACES_KEY = "pasazer-pinned-places";
 const SAVED_ROUTES_KEY = "pasazer-saved-routes";
-const TRIP_ALARMS_KEY = "pasazer-trip-alarms";
 const RECENT_PLACES_KEY = "pasazer-recent-places";
 const HISTORY_KEY = "pasazer-journey-history";
 const EVENT_NAME = "pasazer:favorites-changed";
 const PINNED_EVENT_NAME = "pasazer:pinned-places-changed";
 const SAVED_ROUTES_EVENT_NAME = "pasazer:saved-routes-changed";
-const TRIP_ALARMS_EVENT_NAME = "pasazer:trip-alarms-changed";
 const MAX_FAVORITES = 8;
 const MAX_PINNED_PLACES = 10;
 const MAX_SAVED_ROUTES = 12;
-const MAX_TRIP_ALARMS = 10;
 const MAX_RECENT_PLACES = 5;
+
+const VALID_ICONS = new Set<PinnedPlaceIcon>([
+  "home",
+  "school",
+  "work",
+  "gym",
+  "pin",
+  "heart",
+  "shop",
+  "coffee",
+  "medical",
+  "music",
+  "park",
+  "train",
+  "sport",
+  "book",
+  "food",
+  "friends",
+  "city",
+  "star",
+]);
 
 function safeSetItem(key: string, value: string) {
   if (typeof window === "undefined") return;
@@ -169,8 +212,6 @@ export function subscribeFavoriteStops(listener: () => void): () => void {
     window.removeEventListener("storage", listener);
   };
 }
-
-const VALID_ICONS = new Set<PinnedPlaceIcon>(["home", "school", "work", "gym", "pin", "heart"]);
 
 export function readPinnedPlaces(): PinnedPlaceItem[] {
   if (typeof window === "undefined") return [];
@@ -292,6 +333,11 @@ export function readSavedRoutes(): SavedRouteItem[] {
               typeof item.destination.label === "string",
           ),
       )
+      .map((item) => ({
+        ...item,
+        icon: item.icon && VALID_ICONS.has(item.icon) ? item.icon : "pin",
+        customColorHex: sanitizeHexColor(item.customColorHex),
+      }))
       .slice(0, MAX_SAVED_ROUTES);
   } catch {
     return [];
@@ -303,47 +349,46 @@ export function isRouteSaved(origin: RecentPlaceItem, destination: RecentPlaceIt
   return readSavedRoutes().some((r) => routePairKey(r.origin, r.destination) === key);
 }
 
-export function toggleSavedRoute(origin: RecentPlaceItem, destination: RecentPlaceItem): {
-  saved: boolean;
-  items: SavedRouteItem[];
-} {
-  if (origin.kind === "location" || destination.kind === "location") {
-    return { saved: false, items: readSavedRoutes() };
-  }
-  const current = readSavedRoutes();
-  const key = routePairKey(origin, destination);
-  const exists = current.some((r) => routePairKey(r.origin, r.destination) === key);
-  const next = exists
-    ? current.filter((r) => routePairKey(r.origin, r.destination) !== key)
-    : [
-        {
-          id: `route-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          origin,
-          destination,
-          createdAt: Date.now(),
-        },
-        ...current,
-      ].slice(0, MAX_SAVED_ROUTES);
-  safeSetItem(SAVED_ROUTES_KEY, JSON.stringify(next));
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(SAVED_ROUTES_EVENT_NAME));
-  return { saved: !exists, items: next };
-}
-
 export function saveCustomRoute(input: {
   id?: string;
   name: string;
   icon: PinnedPlaceIcon;
   color: SavedRouteColor;
+  customColorHex?: string;
   origin: RecentPlaceItem;
   destination: RecentPlaceItem;
 }): SavedRouteItem[] {
   const cleanName = input.name.trim().slice(0, 32) || `${input.origin.label} → ${input.destination.label}`;
   const current = readSavedRoutes();
+  const safeHex = sanitizeHexColor(input.customColorHex);
+  const safeIcon: PinnedPlaceIcon = VALID_ICONS.has(input.icon) ? input.icon : "pin";
+
+  if (input.id && current.some((r) => r.id === input.id)) {
+    // Edycja istniejącej trasy na miejscu (zachowuje kolejność na liście!)
+    const next = current.map((r) =>
+      r.id === input.id
+        ? {
+            ...r,
+            name: cleanName,
+            icon: safeIcon,
+            color: input.color,
+            customColorHex: safeHex,
+            origin: input.origin,
+            destination: input.destination,
+          }
+        : r,
+    );
+    safeSetItem(SAVED_ROUTES_KEY, JSON.stringify(next));
+    if (typeof window !== "undefined") window.dispatchEvent(new Event(SAVED_ROUTES_EVENT_NAME));
+    return next;
+  }
+
   const item: SavedRouteItem = {
     id: input.id ?? `route-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     name: cleanName,
-    icon: input.icon,
+    icon: safeIcon,
     color: input.color,
+    customColorHex: safeHex,
     origin: input.origin,
     destination: input.destination,
     createdAt: Date.now(),
@@ -371,66 +416,6 @@ export function subscribeSavedRoutes(listener: () => void): () => void {
   window.addEventListener("storage", listener);
   return () => {
     window.removeEventListener(SAVED_ROUTES_EVENT_NAME, listener);
-    window.removeEventListener("storage", listener);
-  };
-}
-
-export function readTripAlarms(): ScheduledTripAlarm[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = JSON.parse(localStorage.getItem(TRIP_ALARMS_KEY) ?? "[]");
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .filter(
-        (item): item is ScheduledTripAlarm =>
-          Boolean(
-            item &&
-              typeof item.id === "string" &&
-              typeof item.name === "string" &&
-              typeof item.time === "string" &&
-              item.origin?.label &&
-              item.destination?.label,
-          ),
-      )
-      .slice(0, MAX_TRIP_ALARMS);
-  } catch {
-    return [];
-  }
-}
-
-export function saveTripAlarm(input: Omit<ScheduledTripAlarm, "id" | "createdAt"> & { id?: string }): ScheduledTripAlarm[] {
-  const current = readTripAlarms();
-  const item: ScheduledTripAlarm = {
-    ...input,
-    id: input.id ?? `alarm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    name: input.name.trim().slice(0, 40) || `${input.origin.label} → ${input.destination.label}`,
-    createdAt: Date.now(),
-  };
-  const next = [item, ...current.filter((a) => a.id !== item.id)].slice(0, MAX_TRIP_ALARMS);
-  safeSetItem(TRIP_ALARMS_KEY, JSON.stringify(next));
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(TRIP_ALARMS_EVENT_NAME));
-  return next;
-}
-
-export function toggleTripAlarm(id: string): ScheduledTripAlarm[] {
-  const next = readTripAlarms().map((a) => (a.id === id ? { ...a, enabled: !a.enabled } : a));
-  safeSetItem(TRIP_ALARMS_KEY, JSON.stringify(next));
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(TRIP_ALARMS_EVENT_NAME));
-  return next;
-}
-
-export function removeTripAlarm(id: string): ScheduledTripAlarm[] {
-  const next = readTripAlarms().filter((a) => a.id !== id);
-  safeSetItem(TRIP_ALARMS_KEY, JSON.stringify(next));
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(TRIP_ALARMS_EVENT_NAME));
-  return next;
-}
-
-export function subscribeTripAlarms(listener: () => void): () => void {
-  window.addEventListener(TRIP_ALARMS_EVENT_NAME, listener);
-  window.addEventListener("storage", listener);
-  return () => {
-    window.removeEventListener(TRIP_ALARMS_EVENT_NAME, listener);
     window.removeEventListener("storage", listener);
   };
 }

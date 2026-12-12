@@ -9,23 +9,31 @@ import {
   Check,
   Clock,
   Compass,
+  Lock,
   Navigation,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 
+import { ActiveTripBanner } from "@/components/active-trip-banner";
 import { JourneyDetailsModal } from "@/components/journey-details-modal";
 import { lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
 import {
+  ACTIVE_TRIP_LEAD_MINUTES,
+  canStartActiveTripNow,
   DEFAULT_NOTIFICATION_PREFS,
+  journeyIdentityKey,
+  readActiveTrip,
   readNotificationPrefs,
   readPlannedTrips,
   removePlannedTrip,
   saveNotificationPrefs,
   startActiveTrip,
+  subscribeActiveTrip,
   subscribeNotificationPrefs,
   subscribePlannedTrips,
+  type ActiveTrackedTrip,
   type NotificationPreferences,
   type PlannedTrip,
 } from "@/lib/trip-tracker";
@@ -44,7 +52,7 @@ function formatRelativeUntil(epochMs: number, nowMs: number): { label: string; i
     return { label: "Odjazd teraz", isSoon: true, isPast: false };
   }
   if (diffMin < 60) {
-    return { label: `za ${diffMin} min`, isSoon: diffMin <= 20, isPast: false };
+    return { label: `za ${diffMin} min`, isSoon: diffMin <= ACTIVE_TRIP_LEAD_MINUTES, isPast: false };
   }
   const h = Math.floor(diffMin / 60);
   const m = diffMin % 60;
@@ -75,15 +83,19 @@ function formatDateBadge(dateKey: string | undefined): string {
 export function PlannedTripsHub() {
   const [tab, setTab] = useState<"trips" | "settings">("trips");
   const [trips, setTrips] = useState<PlannedTrip[]>([]);
+  const [activeTrip, setActiveTrip] = useState<ActiveTrackedTrip | null>(null);
   const [prefs, setPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFS);
   const [nowMs, setNowMs] = useState<number>(0);
   const [detailTrip, setDetailTrip] = useState<PlannedTrip | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
   const [permState, setPermState] = useState<"granted" | "denied" | "default" | "unsupported">("default");
   const [testSent, setTestSent] = useState(false);
 
   useEffect(() => {
     const sync = () => {
       setTrips(readPlannedTrips());
+      setActiveTrip(readActiveTrip());
       setPrefs(readNotificationPrefs());
       setNowMs(Date.now());
       if (typeof window !== "undefined") {
@@ -94,11 +106,13 @@ export function PlannedTripsHub() {
     const t = window.setTimeout(sync, 0);
     const u1 = subscribePlannedTrips(() => setTrips(readPlannedTrips()));
     const u2 = subscribeNotificationPrefs(() => setPrefs(readNotificationPrefs()));
+    const u3 = subscribeActiveTrip(() => setActiveTrip(readActiveTrip()));
     const clock = window.setInterval(() => setNowMs(Date.now()), 20_000);
     return () => {
       window.clearTimeout(t);
       u1();
       u2();
+      u3();
       window.clearInterval(clock);
     };
   }, []);
@@ -129,13 +143,22 @@ export function PlannedTripsHub() {
     }
   };
 
+  // Odfiltruj z listy nadchodzących podróż, która jest już wyświetlana jako aktywna w miejscu (zero dublowania!)
+  const activeKey = activeTrip ? journeyIdentityKey(activeTrip.journey) : null;
+  const upcomingTrips = trips.filter(
+    (item) =>
+      (!activeTrip || item.id !== activeTrip.plannedTripId) &&
+      (!activeKey || journeyIdentityKey(item.journey) !== activeKey),
+  );
+  const totalBadgeCount = upcomingTrips.length + (activeTrip ? 1 : 0);
+
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-foreground">Zaplanowane</h1>
           <p className="text-xs text-(--text-secondary)">
-            Twoje przyszłe przejazdy z przypomnieniem przed wyjazdem i monitoringiem zmian na trasie
+            Aktywny przejazd na żywo, przyszłe podróże z przypomnieniem i ustawienia powiadomień
           </p>
         </div>
 
@@ -151,7 +174,7 @@ export function PlannedTripsHub() {
             }`}
           >
             <CalendarClock className="size-3.5" strokeWidth={2} />
-            <span>Przejazdy ({trips.length})</span>
+            <span>Przejazdy ({totalBadgeCount})</span>
           </button>
           <button
             type="button"
@@ -171,7 +194,19 @@ export function PlannedTripsHub() {
 
       {tab === "trips" && (
         <div className="space-y-3">
-          {trips.length === 0 ? (
+          {/* Aktywna podróż wyświetlana W MIEJSCU w /zaplanowane (bez dublowania paska u góry!) */}
+          <ActiveTripBanner variant="embedded" />
+
+          {startError && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-(--warn-border) bg-(--warn-soft) px-3.5 py-2.5 text-xs font-semibold text-(--warn-text)">
+              <span>{startError}</span>
+              <button type="button" onClick={() => setStartError(null)} className="underline">
+                OK
+              </button>
+            </div>
+          )}
+
+          {upcomingTrips.length === 0 && !activeTrip ? (
             <div className="rounded-2xl border border-dashed border-(--border-strong) bg-(--bg-card) p-6 text-center">
               <div className="mx-auto mb-2.5 flex size-10 items-center justify-center rounded-xl bg-(--accent-soft) text-(--accent-text)">
                 <CalendarClock className="size-5" strokeWidth={2} />
@@ -191,16 +226,19 @@ export function PlannedTripsHub() {
                 <span>Wyszukaj przyszłe połączenie</span>
               </Link>
             </div>
-          ) : (
+          ) : upcomingTrips.length > 0 ? (
             <div className="space-y-2.5">
-              {trips.map((item) => {
+              {upcomingTrips.map((item) => {
                 const rel = nowMs > 0 ? formatRelativeUntil(item.departureEpochMs, nowMs) : null;
+                const canStart = nowMs > 0 ? canStartActiveTripNow(item.journey, nowMs) : { allowed: false as const, reason: "too-early" as const, minutesUntil: 999 };
+                const isConfirmingDelete = confirmDeleteId === item.id;
+
                 return (
                   <article
                     key={item.id}
                     className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3.5 transition hover:border-(--border-strong)"
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2.5">
                       <button
                         type="button"
                         onClick={() => setDetailTrip(item)}
@@ -258,30 +296,46 @@ export function PlannedTripsHub() {
                       </button>
 
                       <div className="flex shrink-0 items-center gap-1.5">
+                        {canStart.allowed ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = startActiveTrip({
+                                originLabel: item.originLabel,
+                                destinationLabel: item.destinationLabel,
+                                originPoint: item.originPoint,
+                                destinationPoint: item.destinationPoint,
+                                mode: item.mode,
+                                plannedTripId: item.id,
+                                journey: item.journey,
+                              });
+                              if (res.ok) {
+                                setStartError(null);
+                                triggerHaptic("success");
+                              } else {
+                                setStartError(res.message);
+                                triggerHaptic("warning");
+                              }
+                            }}
+                            className="inline-flex h-8 items-center gap-1 rounded-xl bg-(--accent) px-3 text-xs font-bold text-white transition hover:bg-(--accent-hover)"
+                          >
+                            <Navigation className="size-3.5" strokeWidth={2} />
+                            <span>Jedź</span>
+                          </button>
+                        ) : (
+                          <span
+                            title={`Przycisk „Jedź” odblokuje się automatycznie ${ACTIVE_TRIP_LEAD_MINUTES} min przed odjazdem`}
+                            className="inline-flex h-8 items-center gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-2.5 text-[11px] font-semibold text-(--text-muted)"
+                          >
+                            <Lock className="size-3" strokeWidth={2} />
+                            <span>{canStart.reason === "expired" ? "Zakończona" : "Zaplanowano"}</span>
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
-                            triggerHaptic("success");
-                            startActiveTrip({
-                              originLabel: item.originLabel,
-                              destinationLabel: item.destinationLabel,
-                              originPoint: item.originPoint,
-                              destinationPoint: item.destinationPoint,
-                              mode: item.mode,
-                              plannedTripId: item.id,
-                              journey: item.journey,
-                            });
-                          }}
-                          className="inline-flex h-8 items-center gap-1 rounded-xl bg-(--accent) px-3 text-xs font-bold text-white transition hover:bg-(--accent-hover)"
-                        >
-                          <Navigation className="size-3.5" strokeWidth={2} />
-                          <span>Jedź</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            triggerHaptic("light");
-                            removePlannedTrip(item.id);
+                            triggerHaptic("selection");
+                            setConfirmDeleteId(isConfirmingDelete ? null : item.id);
                           }}
                           aria-label="Usuń zaplanowany przejazd"
                           className="inline-flex size-8 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-elevated) text-(--text-muted) hover:text-(--danger-text)"
@@ -290,17 +344,45 @@ export function PlannedTripsHub() {
                         </button>
                       </div>
                     </div>
+
+                    {/* Potwierdzenie usunięcia zaplanowanej podróży */}
+                    {isConfirmingDelete && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2 text-xs">
+                        <span className="font-semibold text-(--danger-text)">
+                          Czy na pewno usunąć tę zaplanowaną podróż?
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-1 text-[11px] font-semibold text-foreground"
+                          >
+                            Anuluj
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic("warning");
+                              removePlannedTrip(item.id);
+                              setConfirmDeleteId(null);
+                            }}
+                            className="rounded-lg bg-[#DC2626] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#B91C1C]"
+                          >
+                            Tak, usuń
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </article>
                 );
               })}
             </div>
-          )}
+          ) : null}
         </div>
       )}
 
       {tab === "settings" && (
         <div className="space-y-3">
-          {/* Zgoda na powiadomienia systemowe */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-4">
             <div className="flex items-start gap-2.5">
               <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl bg-(--accent-soft) text-(--accent-text)">
@@ -311,15 +393,15 @@ export function PlannedTripsHub() {
                 )}
               </span>
               <div>
-                <p className="text-sm font-bold text-foreground">Powiadomienia systemowe</p>
+                <p className="text-sm font-bold text-foreground">Powiadomienia systemowe i pasek aktywnej jazdy</p>
                 <p className="text-xs text-(--text-secondary)">
                   {permState === "granted"
-                    ? "Aktywne — wyślemy przypomnienie przed wyjazdem i alerty awaryjne."
+                    ? "Aktywne — przypomnimy przed wyjazdem i przypniemy jedno ciche powiadomienie z postępem w trakcie jazdy."
                     : permState === "denied"
                       ? "Zablokowane w ustawieniach przeglądarki. Odblokuj je w ustawieniach witryny."
                       : permState === "unsupported"
-                        ? "Na iOS dodaj aplikację do ekranu głównego (Udostępnij → Do ekranu początkowego), aby odbierać powiadomienia."
-                        : "Zezwól na powiadomienia, aby otrzymywać przypomnienia i ostrzeżenia o odwołanych kursach."}
+                        ? "Na iPhone dodaj aplikację do ekranu głównego (Udostępnij → Do ekranu początkowego), aby odbierać powiadomienia."
+                        : "Zezwól na powiadomienia, aby otrzymywać przypomnienia oraz aktywny pasek postępu podczas jazdy."}
                 </p>
               </div>
             </div>
@@ -335,7 +417,6 @@ export function PlannedTripsHub() {
             )}
           </div>
 
-          {/* Czas przypomnienia przed wyjazdem */}
           <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-4">
             <div className="flex items-center gap-2">
               <Clock className="size-4 text-(--accent)" strokeWidth={2} />
@@ -362,7 +443,6 @@ export function PlannedTripsHub() {
             </div>
           </div>
 
-          {/* Personalizacja typów alertów */}
           <div className="divide-y divide-(--border-subtle) overflow-hidden rounded-2xl border border-(--border-subtle) bg-(--bg-card)">
             {(
               [
@@ -383,13 +463,13 @@ export function PlannedTripsHub() {
                 },
                 {
                   key: "liveProgressUpdates",
-                  title: "Postęp podczas trybu „Jedź”",
-                  desc: "Ciche podpowiedzi o zbliżającej się przesiadce bez spamu reklamowego.",
+                  title: "Przypięte powiadomienie w trakcie „Jedź”",
+                  desc: "Jedno ciche, aktywne powiadomienie z aktualną linią, czasem i przyciskiem „Nie zdążyłem” (automatycznie znika po przyjeździe).",
                 },
                 {
                   key: "useGpsTracking",
                   title: "Lokalizacja GPS w trakcie podróży",
-                  desc: "Wykrywa, kiedy zbliżasz się do przystanku/pojazdu i automatycznie dobiera alternatywę w „Nie zdążyłem” z Twojej pozycji.",
+                  desc: "Pokazuje odległość do przystanku i automatycznie dobiera alternatywę w „Nie zdążyłem” z Twojej pozycji.",
                 },
               ] as const
             ).map((row) => {

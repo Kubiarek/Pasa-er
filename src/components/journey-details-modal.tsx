@@ -295,7 +295,7 @@ export function JourneyDetailsModal({
                       setIsTrackingThis(false);
                       triggerHaptic("light");
                     } else {
-                      startActiveTrip({
+                      const res = startActiveTrip({
                         originLabel,
                         destinationLabel,
                         originPoint:
@@ -311,8 +311,12 @@ export function JourneyDetailsModal({
                         mode,
                         journey,
                       });
-                      setIsTrackingThis(true);
-                      triggerHaptic("success");
+                      if (res.ok) {
+                        setIsTrackingThis(true);
+                        triggerHaptic("success");
+                      } else {
+                        triggerHaptic("warning");
+                      }
                     }
                   }}
                   title={

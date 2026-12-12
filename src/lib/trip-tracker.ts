@@ -1,4 +1,5 @@
 import type { DetailJourney } from "@/components/journey-details-modal";
+import { closeLiveTripNotification } from "@/lib/live-activity-bridge";
 
 export type TrackerEndpointPoint = {
   label: string;
@@ -18,6 +19,8 @@ export type ActiveTrackedTrip = {
   destinationPoint?: TrackerEndpointPoint;
   mode: "optimal" | "rush" | "relaxed";
   plannedTripId?: string;
+  departureEpochMs: number;
+  arrivalEpochMs: number;
   journey: DetailJourney;
 };
 
@@ -54,6 +57,9 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
   useGpsTracking: true,
 };
 
+export const ACTIVE_TRIP_LEAD_MINUTES = 45;
+export const MAX_PLANNED_TRIPS = 15;
+
 const ACTIVE_TRIP_KEY = "pasazer-active-tracked-trip";
 const ACTIVE_TRIP_EVENT = "pasazer:active-trip-changed";
 
@@ -63,9 +69,14 @@ const PLANNED_TRIPS_EVENT = "pasazer:planned-trips-changed";
 const NOTIF_PREFS_KEY = "pasazer-notification-prefs";
 const NOTIF_PREFS_EVENT = "pasazer:notification-prefs-changed";
 
-const MAX_PLANNED_TRIPS = 15;
+function normStr(v: string): string {
+  return v.trim().toLocaleLowerCase("pl-PL");
+}
 
-/** Przelicza datę rozkładu YYYY-MM-DD + sekundy GTFS (także >= 86400) na dokładny timestamp Unix w strefie Europe/Warsaw. */
+/**
+ * Przelicza datę rozkładu YYYY-MM-DD + sekundy GTFS (w tym >= 86400 po północy!)
+ * na dokładny timestamp Unix (ms) w strefie Europe/Warsaw (z pełną obsługą CET +1 / CEST +2).
+ */
 export function computeJourneyEpochMs(dateKey: string | undefined, secondsFromMidnight: number): number {
   const safeDate =
     dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
@@ -78,7 +89,6 @@ export function computeJourneyEpochMs(dateKey: string | undefined, secondsFromMi
         }).format(new Date());
 
   const [y, m, d] = safeDate.split("-").map(Number);
-  // Wyznacz dokładny offset Europe/Warsaw dla tej konkretnej daty (CET +1 / CEST +2)
   const utcMidday = Date.UTC(y, m - 1, d, 12, 0, 0);
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/Warsaw",
@@ -93,15 +103,28 @@ export function computeJourneyEpochMs(dateKey: string | undefined, secondsFromMi
 }
 
 /**
- * Zwraca `true`, jeśli połączenie startuje „teraz / w najbliższej chwili” (<= 45 min od teraz
- * lub jest właśnie w trakcie jazdy) -> wtedy pokazujemy przycisk „Jedź”.
- * Dla przyszłych godzin (> 45 min od teraz albo innego dnia) zwraca `false` -> pokazujemy „Zaplanuj”.
+ * Sprawdza ściśle kalendarzowo (w UTC epoch ms), czy daną trasę można uruchomić w trybie „Jedź” TERAZ.
+ * Blokuje uruchamianie przejazdów na jutro / pojutrze (np. > 45 min do odjazdu) oraz przejazdów zakończonych.
  */
-export function isJourneyImmediate(journey: DetailJourney, nowMs: number = Date.now()): boolean {
+export function canStartActiveTripNow(
+  journey: DetailJourney,
+  nowMs: number = Date.now(),
+): { allowed: true } | { allowed: false; reason: "too-early" | "expired"; minutesUntil: number } {
   const depMs = computeJourneyEpochMs(journey.serviceDate, journey.totalDepartureSeconds);
   const arrMs = computeJourneyEpochMs(journey.serviceDate, journey.totalArrivalSeconds);
-  // Jeśli odjazd jest za <= 45 min i jeszcze nie minął przyjazd (+15 min bufora) -> „Jedź”
-  return depMs - nowMs <= 45 * 60_000 && arrMs + 15 * 60_000 >= nowMs;
+  const minutesUntil = Math.round((depMs - nowMs) / 60_000);
+
+  if (arrMs + 15 * 60_000 < nowMs) {
+    return { allowed: false, reason: "expired", minutesUntil };
+  }
+  if (depMs - nowMs > ACTIVE_TRIP_LEAD_MINUTES * 60_000) {
+    return { allowed: false, reason: "too-early", minutesUntil };
+  }
+  return { allowed: true };
+}
+
+export function isJourneyImmediate(journey: DetailJourney, nowMs: number = Date.now()): boolean {
+  return canStartActiveTripNow(journey, nowMs).allowed;
 }
 
 export function journeyIdentityKey(journey: DetailJourney): string {
@@ -110,27 +133,152 @@ export function journeyIdentityKey(journey: DetailJourney): string {
   return `${journey.serviceDate ?? "today"}:${Math.round(journey.totalDepartureSeconds)}:${firstTrip}:${lastTrip}`;
 }
 
+export type TripLiveProgress = {
+  progressPct: number;
+  currentLegIdx: number;
+  minsLeft: number;
+  minsToBoard: number;
+  isBeforeBoarding: boolean;
+  isFinished: boolean;
+  departureEpochMs: number;
+  arrivalEpochMs: number;
+};
+
+/**
+ * Czysta funkcja licząca postęp i czasy przejazdu WYŁĄCZNIE w Unix epoch ms —
+ * w 100% odporna na przejścia przez północ (23:50 -> 00:25), zmianę miesiąca i strefy czasu.
+ */
+export function computeTripLiveProgress(
+  trip: Pick<ActiveTrackedTrip, "journey" | "departureEpochMs" | "arrivalEpochMs">,
+  nowMs: number,
+  liveDelayByTripId: Record<string, number | null> = {},
+): TripLiveProgress {
+  const { journey } = trip;
+  const baseDate = journey.serviceDate;
+  const depMs =
+    Number.isFinite(trip.departureEpochMs) && trip.departureEpochMs > 0
+      ? trip.departureEpochMs
+      : computeJourneyEpochMs(baseDate, journey.totalDepartureSeconds);
+  const arrMs =
+    Number.isFinite(trip.arrivalEpochMs) && trip.arrivalEpochMs > 0
+      ? trip.arrivalEpochMs
+      : computeJourneyEpochMs(baseDate, journey.totalArrivalSeconds);
+
+  const totalSpanMs = Math.max(60_000, arrMs - depMs);
+  const progressPct = Math.max(0, Math.min(100, ((nowMs - depMs) / totalSpanMs) * 100));
+
+  const legs = journey.legs;
+  let currentLegIdx = legs.length - 1;
+  for (let i = 0; i < legs.length; i += 1) {
+    const leg = legs[i];
+    const delaySec = liveDelayByTripId[leg.tripExternalId] ?? 0;
+    const legArrMs = computeJourneyEpochMs(baseDate, leg.scheduledArrivalSeconds + delaySec);
+    if (nowMs <= legArrMs) {
+      currentLegIdx = i;
+      break;
+    }
+  }
+  if (currentLegIdx < 0) currentLegIdx = 0;
+
+  const currentLeg = legs[currentLegIdx] ?? legs[0];
+  const currentDelaySec = currentLeg ? (liveDelayByTripId[currentLeg.tripExternalId] ?? null) : null;
+  const effBoardMs = currentLeg
+    ? computeJourneyEpochMs(baseDate, currentLeg.scheduledDepartureSeconds + (currentDelaySec ?? 0))
+    : depMs;
+
+  const isBeforeBoarding = nowMs < effBoardMs;
+  const isFinished = nowMs > arrMs + 60_000;
+  const minsLeft = Math.max(0, Math.round((arrMs - nowMs) / 60_000));
+  const minsToBoard = Math.max(0, Math.round((effBoardMs - nowMs) / 60_000));
+
+  return {
+    progressPct,
+    currentLegIdx,
+    minsLeft,
+    minsToBoard,
+    isBeforeBoarding,
+    isFinished,
+    departureEpochMs: depMs,
+    arrivalEpochMs: arrMs,
+  };
+}
+
 export function readActiveTrip(): ActiveTrackedTrip | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = JSON.parse(localStorage.getItem(ACTIVE_TRIP_KEY) ?? "null") as ActiveTrackedTrip | null;
+    const raw = JSON.parse(localStorage.getItem(ACTIVE_TRIP_KEY) ?? "null") as Partial<ActiveTrackedTrip> | null;
     if (!raw || !raw.journey || !Array.isArray(raw.journey.legs) || raw.journey.legs.length === 0) return null;
-    if (Date.now() - raw.startedAt > 6 * 3_600_000) {
+
+    const depMs =
+      typeof raw.departureEpochMs === "number" && Number.isFinite(raw.departureEpochMs)
+        ? raw.departureEpochMs
+        : computeJourneyEpochMs(raw.journey.serviceDate, raw.journey.totalDepartureSeconds);
+    const arrMs =
+      typeof raw.arrivalEpochMs === "number" && Number.isFinite(raw.arrivalEpochMs)
+        ? raw.arrivalEpochMs
+        : computeJourneyEpochMs(raw.journey.serviceDate, raw.journey.totalArrivalSeconds);
+
+    const now = Date.now();
+    // Automatycznie oczyść nieaktualną albo błędnie zapisaną przyszłą podróż (> 2 godz. po przyjeździe lub > 60 min przed startem)
+    if (now > arrMs + 2 * 3_600_000 || depMs - now > 60 * 60_000) {
       localStorage.removeItem(ACTIVE_TRIP_KEY);
+      void closeLiveTripNotification(raw.id);
       return null;
     }
-    return raw;
+
+    return {
+      id: typeof raw.id === "string" ? raw.id : `track-${Date.now()}`,
+      startedAt: typeof raw.startedAt === "number" ? raw.startedAt : now,
+      originLabel: typeof raw.originLabel === "string" ? raw.originLabel : raw.journey.legs[0].board.name,
+      destinationLabel:
+        typeof raw.destinationLabel === "string"
+          ? raw.destinationLabel
+          : raw.journey.legs[raw.journey.legs.length - 1].alight.name,
+      originPoint: raw.originPoint,
+      destinationPoint: raw.destinationPoint,
+      mode: raw.mode === "rush" || raw.mode === "relaxed" ? raw.mode : "optimal",
+      plannedTripId: raw.plannedTripId,
+      departureEpochMs: depMs,
+      arrivalEpochMs: arrMs,
+      journey: raw.journey,
+    };
   } catch {
     return null;
   }
 }
 
-export function startActiveTrip(input: Omit<ActiveTrackedTrip, "id" | "startedAt">): ActiveTrackedTrip {
+export function startActiveTrip(
+  input: Omit<ActiveTrackedTrip, "id" | "startedAt" | "departureEpochMs" | "arrivalEpochMs">,
+  nowMs: number = Date.now(),
+): { ok: true; trip: ActiveTrackedTrip } | { ok: false; reason: "too-early" | "expired"; message: string } {
+  const check = canStartActiveTripNow(input.journey, nowMs);
+  if (!check.allowed) {
+    return {
+      ok: false,
+      reason: check.reason,
+      message:
+        check.reason === "too-early"
+          ? `Tryb „Jedź” odblokuje się ${ACTIVE_TRIP_LEAD_MINUTES} min przed odjazdem.`
+          : "Ten przejazd już się zakończył.",
+    };
+  }
+
+  const prev = readActiveTrip();
+  if (prev) {
+    void closeLiveTripNotification(prev.id);
+  }
+
+  const departureEpochMs = computeJourneyEpochMs(input.journey.serviceDate, input.journey.totalDepartureSeconds);
+  const arrivalEpochMs = computeJourneyEpochMs(input.journey.serviceDate, input.journey.totalArrivalSeconds);
+
   const trip: ActiveTrackedTrip = {
     ...input,
-    id: `track-${Date.now()}`,
-    startedAt: Date.now(),
+    id: `track-${nowMs}`,
+    startedAt: nowMs,
+    departureEpochMs,
+    arrivalEpochMs,
   };
+
   if (typeof window !== "undefined") {
     try {
       localStorage.setItem(ACTIVE_TRIP_KEY, JSON.stringify(trip));
@@ -139,16 +287,18 @@ export function startActiveTrip(input: Omit<ActiveTrackedTrip, "id" | "startedAt
     }
     window.dispatchEvent(new Event(ACTIVE_TRIP_EVENT));
   }
-  return trip;
+  return { ok: true, trip };
 }
 
 export function stopActiveTrip() {
   if (typeof window === "undefined") return;
+  const prev = readActiveTrip();
   try {
     localStorage.removeItem(ACTIVE_TRIP_KEY);
   } catch {
     // Ignoruj
   }
+  void closeLiveTripNotification(prev?.id);
   window.dispatchEvent(new Event(ACTIVE_TRIP_EVENT));
 }
 
@@ -161,13 +311,13 @@ export function subscribeActiveTrip(listener: () => void): () => void {
   };
 }
 
-export function readPlannedTrips(): PlannedTrip[] {
+export function readPlannedTrips(nowMs: number = Date.now()): PlannedTrip[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = JSON.parse(localStorage.getItem(PLANNED_TRIPS_KEY) ?? "[]");
     if (!Array.isArray(raw)) return [];
-    const cutoff = Date.now() - 2 * 3_600_000; // Usuń stare podróże > 2 godz. po przyjeździe
-    const valid = raw
+    const cutoff = nowMs - 2 * 3_600_000;
+    return raw
       .filter(
         (item): item is PlannedTrip =>
           Boolean(
@@ -175,6 +325,8 @@ export function readPlannedTrips(): PlannedTrip[] {
               typeof item.id === "string" &&
               typeof item.departureEpochMs === "number" &&
               typeof item.arrivalEpochMs === "number" &&
+              Number.isFinite(item.departureEpochMs) &&
+              Number.isFinite(item.arrivalEpochMs) &&
               item.arrivalEpochMs > cutoff &&
               item.journey &&
               Array.isArray(item.journey.legs) &&
@@ -183,7 +335,6 @@ export function readPlannedTrips(): PlannedTrip[] {
       )
       .sort((a, b) => a.departureEpochMs - b.departureEpochMs)
       .slice(0, MAX_PLANNED_TRIPS);
-    return valid;
   } catch {
     return [];
   }
@@ -191,26 +342,52 @@ export function readPlannedTrips(): PlannedTrip[] {
 
 export function isJourneyPlanned(journey: DetailJourney): boolean {
   const key = journeyIdentityKey(journey);
-  return readPlannedTrips().some((p) => journeyIdentityKey(p.journey) === key);
+  const depMs = computeJourneyEpochMs(journey.serviceDate, journey.totalDepartureSeconds);
+  return readPlannedTrips().some(
+    (p) => journeyIdentityKey(p.journey) === key || Math.abs(p.departureEpochMs - depMs) < 60_000 && p.journey.legs[0]?.line === journey.legs[0]?.line,
+  );
 }
 
 export function savePlannedTrip(
   input: Omit<PlannedTrip, "id" | "createdAt" | "departureEpochMs" | "arrivalEpochMs">,
-): PlannedTrip[] {
+  nowMs: number = Date.now(),
+): { ok: boolean; reason?: "duplicate" | "expired" | "limit"; trips: PlannedTrip[] } {
   const departureEpochMs = computeJourneyEpochMs(input.journey.serviceDate, input.journey.totalDepartureSeconds);
   const arrivalEpochMs = computeJourneyEpochMs(input.journey.serviceDate, input.journey.totalArrivalSeconds);
+  const current = readPlannedTrips(nowMs);
+
+  if (arrivalEpochMs <= nowMs) {
+    return { ok: false, reason: "expired", trips: current };
+  }
+
   const key = journeyIdentityKey(input.journey);
-  const current = readPlannedTrips().filter((p) => journeyIdentityKey(p.journey) !== key);
+  const origNorm = normStr(input.originLabel);
+  const destNorm = normStr(input.destinationLabel);
+
+  // Deduplikacja twarda: identyczny kurs LUB identyczna relacja w tym samym oknie 2 min -> nigdy 20 dubli!
+  const isDuplicate = current.some(
+    (p) =>
+      journeyIdentityKey(p.journey) === key ||
+      (normStr(p.originLabel) === origNorm &&
+        normStr(p.destinationLabel) === destNorm &&
+        Math.abs(p.departureEpochMs - departureEpochMs) < 120_000),
+  );
+  if (isDuplicate) {
+    return { ok: false, reason: "duplicate", trips: current };
+  }
+
+  if (current.length >= MAX_PLANNED_TRIPS) {
+    return { ok: false, reason: "limit", trips: current };
+  }
+
   const item: PlannedTrip = {
     ...input,
-    id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    createdAt: Date.now(),
+    id: `plan-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: nowMs,
     departureEpochMs,
     arrivalEpochMs,
   };
-  const next = [...current, item]
-    .sort((a, b) => a.departureEpochMs - b.departureEpochMs)
-    .slice(0, MAX_PLANNED_TRIPS);
+  const next = [...current, item].sort((a, b) => a.departureEpochMs - b.departureEpochMs);
   if (typeof window !== "undefined") {
     try {
       localStorage.setItem(PLANNED_TRIPS_KEY, JSON.stringify(next));
@@ -219,13 +396,22 @@ export function savePlannedTrip(
     }
     window.dispatchEvent(new Event(PLANNED_TRIPS_EVENT));
   }
-  return next;
+  return { ok: true, trips: next };
 }
 
+/**
+ * Usuwa zaplanowaną podróż i synchronizuje stan z aktywną podróżą:
+ * jeśli usunięta podróż była jednocześnie aktywna w trybie „Jedź”, natychmiast ją zatrzymuje!
+ */
 export function removePlannedTrip(idOrJourneyKey: string): PlannedTrip[] {
-  const next = readPlannedTrips().filter(
+  const current = readPlannedTrips();
+  const removed = current.filter(
+    (p) => p.id === idOrJourneyKey || journeyIdentityKey(p.journey) === idOrJourneyKey,
+  );
+  const next = current.filter(
     (p) => p.id !== idOrJourneyKey && journeyIdentityKey(p.journey) !== idOrJourneyKey,
   );
+
   if (typeof window !== "undefined") {
     try {
       localStorage.setItem(PLANNED_TRIPS_KEY, JSON.stringify(next));
@@ -233,6 +419,18 @@ export function removePlannedTrip(idOrJourneyKey: string): PlannedTrip[] {
       // Ignoruj
     }
     window.dispatchEvent(new Event(PLANNED_TRIPS_EVENT));
+
+    // Pełna synchronizacja: jeśli usunięta zaplanowana podróż była aktywna, wyłącz również aktywny pasek „Jedź”
+    const active = readActiveTrip();
+    if (active) {
+      const activeKey = journeyIdentityKey(active.journey);
+      const matchesRemoved = removed.some(
+        (r) => r.id === active.plannedTripId || journeyIdentityKey(r.journey) === activeKey,
+      );
+      if (matchesRemoved || active.plannedTripId === idOrJourneyKey || activeKey === idOrJourneyKey) {
+        stopActiveTrip();
+      }
+    }
   }
   return next;
 }

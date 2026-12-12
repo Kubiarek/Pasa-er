@@ -1,4 +1,4 @@
-const CACHE_NAME = "pasazer-shell-v4";
+const CACHE_NAME = "pasazer-shell-v5";
 const SHELL_URLS = ["/icons/icon-192.png", "/icons/icon-512.png"];
 
 const OFFLINE_HTML = `<!DOCTYPE html>
@@ -42,6 +42,40 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// Obsługa kliknięcia w aktywne powiadomienie przejazdu (styl Bolt: „Nie zdążyłem” / „Zakończ” / otwórz aplikację)
+self.addEventListener("notificationclick", (event) => {
+  const action = event.action;
+  event.notification.close();
+
+  if (action === "stop") {
+    event.waitUntil(
+      self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+        for (const client of clients) {
+          client.postMessage({ type: "PASAZER_STOP_ACTIVE_TRIP" });
+        }
+      }),
+    );
+    return;
+  }
+
+  const targetUrl = action === "missed" ? "/zaplanowane?missed=1" : (event.notification.data?.url || "/zaplanowane");
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ("focus" in client) {
+          if (action === "missed") {
+            client.postMessage({ type: "PASAZER_TRIGGER_MISSED" });
+          }
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    }),
+  );
+});
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
@@ -52,7 +86,6 @@ self.addEventListener("fetch", (event) => {
   // Nigdy nie cache'ujemy /api/* w SW — dane na żywo ZDiTM zawsze lecą prosto z serwera.
   if (url.pathname.startsWith("/api/")) return;
 
-  // Nawigacje HTML: NetworkFirst z bezpiecznym fallbackiem offline (nigdy nie zwraca undefined!).
   if (request.mode === "navigate") {
     event.respondWith(
       fetch(request)
@@ -77,7 +110,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Statyczne ikony PWA: StaleWhileRevalidate (nie przechwytujemy `/_next/static/`, bo Next.js sam cache'uje je hashami).
   if (url.pathname.startsWith("/icons/")) {
     event.respondWith(
       caches.match(request).then((cached) => {

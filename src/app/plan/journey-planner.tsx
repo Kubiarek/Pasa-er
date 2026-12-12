@@ -44,6 +44,7 @@ import {
   PinnedPlacesBar,
   SaveCustomRouteModal,
 } from "@/components/pinned-places-bar";
+import { PlaceIconGlyph } from "@/components/route-style-pickers";
 import { updatePlannerTrail } from "@/components/smart-back";
 import { TicketAssistantModal } from "@/components/ticket-assistant-modal";
 import { type VehicleInfoBadgeData } from "@/components/vehicle-amenities";
@@ -51,9 +52,11 @@ import {
   clearRecentPlaces,
   isRouteSaved,
   readFavoriteStops,
+  readPinnedPlaces,
   readRecentPlaces,
   recordRecentPlace,
   subscribeFavoriteStops,
+  subscribePinnedPlaces,
   subscribeSavedRoutes,
   type FavoriteStopItem,
   type PinnedPlaceItem,
@@ -304,6 +307,7 @@ function PlaceField({
   onChange,
   onPinPlace,
   onOpenMapPicker,
+  pinnedPlaces,
   favoriteStops,
   recentPlaces,
   onClearRecent,
@@ -315,6 +319,7 @@ function PlaceField({
   onChange: (place: Place | null) => void;
   onPinPlace: (place: Place) => void;
   onOpenMapPicker?: () => void;
+  pinnedPlaces: PinnedPlaceItem[];
   favoriteStops: FavoriteStopItem[];
   recentPlaces: RecentPlaceItem[];
   onClearRecent: () => void;
@@ -728,8 +733,32 @@ function PlaceField({
 
       {statusMessage && !open && <p className="mt-1 text-[11px] text-(--danger-text)">{statusMessage}</p>}
 
-      {!value && open && (combinedItems.length > 0 || trimmed.length >= 2 || statusMessage) && (
+      {!value && open && (combinedItems.length > 0 || (isQuickMode && pinnedPlaces.length > 0) || trimmed.length >= 2 || statusMessage) && (
         <div className="absolute right-0 left-0 top-full z-30 mt-1.5 overflow-hidden rounded-xl border border-(--border-strong) bg-(--bg-card) shadow-2xl">
+          {/* Spójne „Moje miejsca” (Dom, Szkoła, Siłka) jako kompaktowy rząd pigułek bez natłoku */}
+          {isQuickMode && pinnedPlaces.length > 0 && (
+            <div className="border-b border-(--border-subtle) bg-(--bg-elevated)/60 px-2.5 py-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {pinnedPlaces.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      onChange(p.place);
+                      setQuery("");
+                      setOpen(false);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2 py-1 text-[11px] font-semibold text-foreground transition hover:border-(--accent-border) hover:text-(--accent-text)"
+                  >
+                    <PlaceIconGlyph icon={p.icon} className="size-3 text-(--accent-text)" />
+                    <span>{p.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {isQuickMode && combinedItems.length > 0 && (
             <div className="flex items-center justify-between border-b border-(--border-subtle) bg-(--bg-elevated) px-3 py-1.5 text-[11px] font-semibold text-(--text-secondary)">
               <span>Ostatnie i przypięte</span>
@@ -850,6 +879,7 @@ export function JourneyPlanner() {
   const [error, setError] = useState("");
   const [planning, setPlanning] = useState(false);
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [pinnedPlaces, setPinnedPlaces] = useState<PinnedPlaceItem[]>([]);
   const [favoriteStops, setFavoriteStops] = useState<FavoriteStopItem[]>([]);
   const [recentPlaces, setRecentPlaces] = useState<RecentPlaceItem[]>([]);
   const [selectedModal, setSelectedModal] = useState<{ journey: Journey; tab: "stops" | "map" } | null>(null);
@@ -1106,6 +1136,7 @@ export function JourneyPlanner() {
       setTomorrowKey(toDate(1));
       setDayAfterKey(toDate(2));
       setNowSec(currentWarsawSeconds());
+      setPinnedPlaces(readPinnedPlaces());
       setFavoriteStops(readFavoriteStops());
       setRecentPlaces(readRecentPlaces());
 
@@ -1200,11 +1231,13 @@ export function JourneyPlanner() {
         return nextToday;
       });
     }, 15_000);
-    const unsub = subscribeFavoriteStops(() => setFavoriteStops(readFavoriteStops()));
+    const unsubFav = subscribeFavoriteStops(() => setFavoriteStops(readFavoriteStops()));
+    const unsubPin = subscribePinnedPlaces(() => setPinnedPlaces(readPinnedPlaces()));
     return () => {
       window.clearTimeout(timer);
       window.clearInterval(clockInterval);
-      unsub();
+      unsubFav();
+      unsubPin();
     };
   }, []);
 
@@ -1238,10 +1271,8 @@ export function JourneyPlanner() {
     setActivePinnedId(null);
     if (place) {
       setRecentPlaces(recordRecentPlace(place));
-      if (destination) {
-        void plan({ originOverride: place, destinationOverride: destination });
-      } else {
-        // Automatycznie przenieś fokus na pole „Dokąd?” (zero zbędnych kliknięć, płynność jak w Jakdojade!)
+      if (!destination) {
+        // Automatycznie przenieś fokus na pole „Dokąd?” (bez przedwczesnego uruchamiania wyszukiwania!)
         requestAnimationFrame(() => {
           document.getElementById("planner-destination")?.focus();
         });
@@ -1254,9 +1285,7 @@ export function JourneyPlanner() {
     setActivePinnedId(null);
     if (place) {
       setRecentPlaces(recordRecentPlace(place));
-      if (origin) {
-        void plan({ originOverride: origin, destinationOverride: place });
-      } else {
+      if (!origin) {
         requestAnimationFrame(() => {
           document.getElementById("planner-origin")?.focus();
         });
@@ -1671,6 +1700,7 @@ export function JourneyPlanner() {
             value={origin}
             onChange={handleSelectOrigin}
             onPinPlace={(p) => setPinningPlace(p)}
+            pinnedPlaces={pinnedPlaces}
             favoriteStops={favoriteStops}
             recentPlaces={recentPlaces}
             onClearRecent={handleClearRecent}
@@ -1694,6 +1724,7 @@ export function JourneyPlanner() {
             onChange={handleSelectDestination}
             onPinPlace={(p) => setPinningPlace(p)}
             onOpenMapPicker={() => setDestMapPickerOpen(true)}
+            pinnedPlaces={pinnedPlaces}
             favoriteStops={favoriteStops}
             recentPlaces={recentPlaces}
             onClearRecent={handleClearRecent}
