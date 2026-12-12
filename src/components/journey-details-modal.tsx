@@ -24,7 +24,7 @@ import {
 
 import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
-import { formatStopPlatformLabel } from "@/lib/rail/config";
+import { classifyRailTrain, formatStopPlatformLabel, parseRailHeadsign } from "@/lib/rail/config";
 import {
   canStartActiveTripNow,
   isJourneyPlanned,
@@ -654,23 +654,52 @@ export function JourneyDetailsModal({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           {leg.mode === "TRAIN" ? (
-                            <span
-                              className={`rounded-lg px-2.5 py-0.5 text-sm font-bold tabular-nums ${lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))}`}
-                            >
-                              {leg.line}
-                            </span>
+                            (() => {
+                              const parsedTrain = parseRailHeadsign(leg.direction);
+                              const trainMeta = classifyRailTrain(leg.line, leg.direction);
+                              return (
+                                <>
+                                  <span
+                                    style={{ backgroundColor: trainMeta.colorHex }}
+                                    className="rounded-lg px-2.5 py-0.5 text-sm font-bold text-white tabular-nums"
+                                  >
+                                    {leg.line}
+                                  </span>
+                                  {parsedTrain.trainCode && (
+                                    <span className="rounded-md border border-(--border-strong) bg-(--bg-card) px-1.5 py-0.5 font-mono text-[11px] font-bold text-foreground tabular-nums">
+                                      {parsedTrain.trainCode}
+                                    </span>
+                                  )}
+                                  <span className="text-sm font-bold text-foreground">
+                                    {parsedTrain.destination ?? "kierunek w aktualizacji"}
+                                  </span>
+                                  {parsedTrain.trainName && (
+                                    <span className="text-xs font-medium text-(--text-secondary)">
+                                      „{parsedTrain.trainName}”
+                                    </span>
+                                  )}
+                                  {trainMeta.isCrossBorderDe && (
+                                    <span className="rounded-md border border-[#E11D48]/40 bg-[#E11D48]/14 px-1.5 py-0.5 text-[10px] font-bold text-[#FB7185] light:text-[#BE123C]">
+                                      PL ↔ DE
+                                    </span>
+                                  )}
+                                </>
+                              );
+                            })()
                           ) : (
-                            <Link
-                              href={`/linia/${encodeURIComponent(leg.line)}`}
-                              onClick={onClose}
-                              className={`rounded-lg px-2.5 py-0.5 text-sm font-bold tabular-nums transition ${lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))}`}
-                            >
-                              {leg.line}
-                            </Link>
+                            <>
+                              <Link
+                                href={`/linia/${encodeURIComponent(leg.line)}`}
+                                onClick={onClose}
+                                className={`rounded-lg px-2.5 py-0.5 text-sm font-bold tabular-nums transition ${lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))}`}
+                              >
+                                {leg.line}
+                              </Link>
+                              <span className="text-sm font-bold text-foreground">
+                                {leg.direction ?? "kierunek w aktualizacji"}
+                              </span>
+                            </>
                           )}
-                          <span className="text-sm font-bold text-foreground">
-                            {leg.direction ?? "kierunek w aktualizacji"}
-                          </span>
                         </div>
                         <span className="text-xs font-medium text-(--text-secondary) tabular-nums">
                           {leg.stopsCount}{" "}

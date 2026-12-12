@@ -496,10 +496,12 @@ export function PinnedPlacesBar({
   onLaunchToPinned,
   onLaunchSavedRoute,
   activePinnedId,
+  disabled = false,
 }: {
   onLaunchToPinned: (item: PinnedPlaceItem) => void;
   onLaunchSavedRoute?: (route: SavedRouteItem) => void;
   activePinnedId?: string | null;
+  disabled?: boolean;
 }) {
   const [items, setItems] = useState<PinnedPlaceItem[]>([]);
   const [savedRoutes, setSavedRoutes] = useState<SavedRouteItem[]>([]);
@@ -531,13 +533,15 @@ export function PinnedPlacesBar({
             <button
               key={route.id}
               type="button"
+              disabled={disabled}
               onClick={() => {
+                if (disabled) return;
                 triggerHaptic("light");
                 onLaunchSavedRoute?.(route);
               }}
               title={`${route.origin.label} → ${route.destination.label}`}
               style={{ backgroundColor: vis.softBg, borderColor: vis.borderColor }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-95"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-55"
             >
               <span style={{ color: vis.hex }}>
                 <PlaceIconGlyph icon={route.icon ?? "pin"} className="size-3.5 shrink-0" />
@@ -554,12 +558,14 @@ export function PinnedPlacesBar({
             <button
               key={item.id}
               type="button"
+              disabled={disabled}
               onClick={() => {
+                if (disabled) return;
                 triggerHaptic("light");
                 onLaunchToPinned(item);
               }}
               title={`Jedź z GPS do: ${item.place.label}`}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-95 ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-55 ${
                 isActive
                   ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
                   : "border-(--border-subtle) bg-(--bg-card) text-foreground hover:border-(--border-strong)"
@@ -573,8 +579,9 @@ export function PinnedPlacesBar({
 
         <button
           type="button"
+          disabled={disabled}
           onClick={() => setAddModalOpen(true)}
-          className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-dashed border-(--border-strong) bg-(--bg-card) px-2.5 py-1.5 text-xs font-semibold text-(--text-secondary) transition hover:border-(--accent-border) hover:text-(--accent-text)"
+          className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-dashed border-(--border-strong) bg-(--bg-card) px-2.5 py-1.5 text-xs font-semibold text-(--text-secondary) transition hover:border-(--accent-border) hover:text-(--accent-text) disabled:cursor-not-allowed disabled:opacity-55"
         >
           <Plus className="size-3.5" strokeWidth={2.2} />
           <span>{items.length === 0 && savedRoutes.length === 0 ? "Dodaj skrót (Dom, Szkoła…)" : "Dodaj"}</span>

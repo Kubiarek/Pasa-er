@@ -15,6 +15,7 @@ type DateTimePickerProps = {
   todayKey: string;
   tomorrowKey: string;
   dayAfterKey: string;
+  disabled?: boolean;
   onChange: (next: { date: string; time: string; timeType: TimeType; isLiveNow: boolean }) => void;
 };
 
@@ -204,6 +205,7 @@ export function DateTimePicker({
   todayKey,
   tomorrowKey,
   dayAfterKey,
+  disabled = false,
   onChange,
 }: DateTimePickerProps) {
   const [open, setOpen] = useState(false);
@@ -211,9 +213,10 @@ export function DateTimePicker({
   const [viewYear, setViewYear] = useState(2026);
   const [viewMonth, setViewMonth] = useState(0);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const isOpen = open && !disabled;
 
   useEffect(() => {
-    if (!open) return;
+    if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);
     };
@@ -228,7 +231,7 @@ export function DateTimePicker({
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("mousedown", onPointerDown);
     };
-  }, [open]);
+  }, [isOpen]);
 
   const { hour: selectedHour, minute: selectedMinute } = parseTimeParts(time || "08:00");
   const isSelectedToday = Boolean(todayKey && date === todayKey);
@@ -305,13 +308,15 @@ export function DateTimePicker({
     <div ref={wrapperRef} className="relative min-w-0 flex-1">
       <button
         type="button"
-        aria-expanded={open}
+        disabled={disabled}
+        aria-expanded={isOpen}
         onClick={() => {
+          if (disabled) return;
           setCalendarOpen(false);
           setOpen((prev) => !prev);
         }}
-        className={`flex h-10 w-full items-center justify-between gap-2 rounded-xl border px-3 text-xs font-semibold transition ${
-          open || !isLiveNow || timeType === "arrive"
+        className={`flex h-10 w-full items-center justify-between gap-2 rounded-xl border px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
+          isOpen || !isLiveNow || timeType === "arrive"
             ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
             : "border-(--border-subtle) bg-(--bg-elevated) text-foreground hover:border-(--border-strong)"
         }`}
@@ -320,10 +325,10 @@ export function DateTimePicker({
           <Clock className="size-3.5 shrink-0" strokeWidth={2} />
           <span className="truncate">{triggerSummary}</span>
         </span>
-        <ChevronDown className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`} strokeWidth={2} />
+        <ChevronDown className={`size-3.5 shrink-0 transition-transform ${isOpen ? "rotate-180" : ""}`} strokeWidth={2} />
       </button>
 
-      {open && (
+      {isOpen && (
         <>
           <div
             className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"

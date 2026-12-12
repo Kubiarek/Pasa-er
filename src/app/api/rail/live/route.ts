@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { classifyRailTrain, parseRailHeadsign, type RailCategory } from "@/lib/rail/config";
 import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
 import { getRailFeedIdCached, type RailShapeLatLng } from "@/lib/rail/shapes";
 import { resolveStopRealtime } from "@/lib/zditm/realtime";
@@ -10,14 +11,20 @@ import { formatGtfsTime, shiftDateKey, warsawClock, warsawMidnightUnix, type Wee
 
 export const dynamic = "force-dynamic";
 
-type CorridorCache = { savedAt: number; corridors: [number, number][][] };
-const globalForRailLive = globalThis as unknown as { __pasazerRailCorridors?: CorridorCache };
+type RailCorridor = {
+  points: [number, number][];
+  isCrossBorderDe: boolean;
+};
+
+type CorridorCache = { savedAt: number; corridors: RailCorridor[] };
+const globalForRailLive = globalThis as unknown as { __pasazerRailCorridorsV2?: CorridorCache };
 
 type ActiveTrainRow = {
   tripId: string;
   tripExternalId: string;
   shapeExternalId: string | null;
   line: string;
+  routeLongName: string | null;
   headsign: string | null;
   sequence: number;
   stopName: string;
@@ -31,15 +38,27 @@ type ActiveTrainRow = {
 type EstimatedTrain = {
   tripId: string;
   line: string;
+  routeLongName: string | null;
   headsign: string | null;
+  destination: string;
+  trainName: string | null;
+  trainCode: string | null;
   carrier: string;
+  category: RailCategory;
+  colorHex: string;
   isReplacementBus: boolean;
+  isCrossBorderDe: boolean;
   lat: number;
   lon: number;
   bearing: number | null;
+  originStop: string;
+  finalStop: string;
   previousStop: string;
   nextStop: string;
   nextArrivalTime: string;
+  stopsTotal: number;
+  stopsRemaining: number;
+  progressPct: number;
   delayMinutes: number | null;
   status: "running" | "boarding";
   snappedToTrack: boolean;
@@ -67,7 +86,7 @@ function calcBearing(lat1: number, lon1: number, lat2: number, lon2: number): nu
 
 /**
  * Interpoluje pozycję pociągu DOKŁADNIE wzdłuż rzeczywistej krzywej torów kolejowych (`RouteShape`),
- * dzięki czemu pociąg nigdy nie ląduje „w polu” ani na ogródkach działkowych między stacjami.
+ * dzięki czemu pociąg zawsze jedzie idealnie po torach.
  */
 function interpolateAlongTrack(
   shape: RailShapeLatLng[] | undefined,
@@ -106,7 +125,6 @@ function interpolateAlongTrack(
     }
   }
 
-  // Jeśli stacje są dalej niż ~2,5 km od kształtu, nie wymuszaj błędnego rzutowania
   if (bestA > 0.0008 || bestB > 0.0008 || idxA === idxB) {
     return {
       lat: aLat + (bLat - aLat) * clamped,
@@ -154,49 +172,104 @@ function interpolateAlongTrack(
   return { lat: last[0], lon: last[1], bearing: calcBearing(aLat, aLon, bLat, bLon), snapped: true };
 }
 
-function classifyCarrier(line: string): { carrier: string; isReplacementBus: boolean } {
-  if (/^ZKA\b/i.test(line)) {
-    return { carrier: "ZKA (autobus zastępczy)", isReplacementBus: true };
-  }
-  if (/^(IC|TLK|EIC|EIP|EC|EN)\b/i.test(line)) {
-    return { carrier: "PKP Intercity", isReplacementBus: false };
-  }
-  if (/^S\d/i.test(line)) {
-    return { carrier: "SKM Szczecin / Polregio", isReplacementBus: false };
-  }
-  return { carrier: "Polregio", isReplacementBus: false };
-}
-
-async function getRepresentativeCorridors(feedId: string): Promise<[number, number][][]> {
-  const cached = globalForRailLive.__pasazerRailCorridors;
+/**
+ * Buduje kompletną sieć wszystkich korytarzy torów z bazy regionu (wszystkie 413 kształtów -> deduplikowane,
+ * dzięki czemu na mapie od razu widać CAŁĄ sieć Zachodniopomorskiego ORAZ korytarze transgraniczne do Niemiec:
+ * Pasewalk / Löcknitz / Tantow / Angermünde, a także odnogę na lotnisko w Goleniowie!).
+ */
+async function getAllRegionalCorridors(feedId: string): Promise<RailCorridor[]> {
+  const cached = globalForRailLive.__pasazerRailCorridorsV2;
   if (cached && Date.now() - cached.savedAt < 30 * 60_000) {
     return cached.corridors;
   }
+
   const shapes = await db.routeShape.findMany({
     where: { feedId },
     select: { pointsJson: true },
-    take: 60,
   });
-  const corridors: [number, number][][] = [];
-  const seenKey = new Set<string>();
+
+  const parsedAll: { pts: [number, number][]; isCrossBorderDe: boolean }[] = [];
   for (const row of shapes) {
     try {
       const pts = JSON.parse(row.pointsJson) as [number, number][];
-      if (!Array.isArray(pts) || pts.length < 4) continue;
-      const p0 = pts[0];
-      const pm = pts[Math.floor(pts.length / 2)];
-      const p1 = pts[pts.length - 1];
-      const key = `${p0[0].toFixed(1)},${p0[1].toFixed(1)}-${pm[0].toFixed(1)},${pm[1].toFixed(1)}-${p1[0].toFixed(1)},${p1[1].toFixed(1)}`;
-      if (seenKey.has(key)) continue;
-      seenKey.add(key);
-      const light = pts.filter((_, i) => i === 0 || i === pts.length - 1 || i % 2 === 0);
-      corridors.push(light);
-      if (corridors.length >= 24) break;
+      if (Array.isArray(pts) && pts.length >= 2) {
+        const isCrossBorderDe = pts.some((p) => p[1] < 14.36 && p[0] < 53.65);
+        parsedAll.push({ pts, isCrossBorderDe });
+      }
     } catch {
       // Pomijamy uszkodzony kształt
     }
   }
-  globalForRailLive.__pasazerRailCorridors = { savedAt: Date.now(), corridors };
+
+  // Fallback korytarzy dla relacji transgranicznych bez shape_id (np. ZKA Szczecin ↔ Tantow ↔ Casekow ↔ Passow / Angermünde)
+  const deStops = await db.stop.findMany({
+    where: { feedId, longitude: { lt: 14.36 }, latitude: { lt: 53.65 } },
+    select: { id: true },
+  });
+  if (deStops.length > 0) {
+    const shapelessDeTrips = await db.trip.findMany({
+      where: {
+        feedId,
+        shapeExternalId: null,
+        stopTimes: { some: { stopId: { in: deStops.map((s) => s.id) } } },
+      },
+      select: {
+        id: true,
+        stopTimes: {
+          orderBy: { sequence: "asc" },
+          select: { stop: { select: { latitude: true, longitude: true } } },
+        },
+      },
+      take: 30,
+    });
+    for (const t of shapelessDeTrips) {
+      const pts: [number, number][] = [];
+      for (const st of t.stopTimes) {
+        const lat = Number(st.stop.latitude);
+        const lon = Number(st.stop.longitude);
+        const prev = pts[pts.length - 1];
+        if (!prev || prev[0] !== lat || prev[1] !== lon) {
+          pts.push([lat, lon]);
+        }
+      }
+      if (pts.length >= 2) {
+        parsedAll.push({ pts, isCrossBorderDe: true });
+      }
+    }
+  }
+
+  // Priorytet: najpierw korytarze transgraniczne PL↔DE (żeby nigdy nie zostały ucięte przez limit),
+  // następnie od najdłuższych kształtów polskich!
+  parsedAll.sort((a, b) => {
+    if (a.isCrossBorderDe !== b.isCrossBorderDe) return a.isCrossBorderDe ? -1 : 1;
+    return b.pts.length - a.pts.length;
+  });
+
+  const corridors: RailCorridor[] = [];
+  const seenKey = new Set<string>();
+  const quant = (v: number) => Math.round(v * 14); // siatka ~7–8 km
+
+  for (const entry of parsedAll) {
+    const pts = entry.pts;
+    const p0 = pts[0];
+    const p1 = pts[Math.floor(pts.length / 3)];
+    const p2 = pts[Math.floor((pts.length * 2) / 3)];
+    const p3 = pts[pts.length - 1];
+    // Klucz niezależny od kierunku jazdy (A->B == B->A), więc nie rysujemy tej samej linii 20 razy
+    const fwd = `${quant(p0[0])},${quant(p0[1])}-${quant(p1[0])},${quant(p1[1])}-${quant(p2[0])},${quant(p2[1])}-${quant(p3[0])},${quant(p3[1])}`;
+    const rev = `${quant(p3[0])},${quant(p3[1])}-${quant(p2[0])},${quant(p2[1])}-${quant(p1[0])},${quant(p1[1])}-${quant(p0[0])},${quant(p0[1])}`;
+    const canon = fwd < rev ? fwd : rev;
+    if (seenKey.has(canon)) continue;
+    seenKey.add(canon);
+
+    const step = pts.length > 80 ? 3 : pts.length > 30 ? 2 : 1;
+    const light = pts.filter((_, i) => i === 0 || i === pts.length - 1 || i % step === 0);
+
+    corridors.push({ points: light, isCrossBorderDe: entry.isCrossBorderDe });
+    if (corridors.length >= 95) break;
+  }
+
+  globalForRailLive.__pasazerRailCorridorsV2 = { savedAt: Date.now(), corridors };
   return corridors;
 }
 
@@ -215,7 +288,6 @@ async function collectActiveTrainsForDay(params: {
 
   const midnightUnix = warsawMidnightUnix(dateKey);
   const dateCompact = dateKey.replace(/-/g, "");
-  // Szerokie okno ±120 min, żeby nigdy nie pominąć dalekobieżnych IC jadących bez postoju ponad godzinę między stacjami!
   const winMin = Math.max(0, evalSec - 120 * 60);
   const winMax = evalSec + 120 * 60;
 
@@ -226,7 +298,7 @@ async function collectActiveTrainsForDay(params: {
     WHERE t."feedId" = ${feedId}
       AND t."serviceId" IN (${Prisma.join([...activeServices])})
       AND COALESCE(st."departureSeconds", st."arrivalSeconds") BETWEEN ${winMin} AND ${winMax}
-    LIMIT 120
+    LIMIT 150
   `;
   if (candidateTrips.length === 0) return [];
 
@@ -236,6 +308,7 @@ async function collectActiveTrainsForDay(params: {
       t."externalId" AS "tripExternalId",
       t."shapeExternalId",
       r."shortName" AS "line",
+      r."longName" AS "routeLongName",
       t."headsign",
       st."sequence",
       s."name" AS "stopName",
@@ -264,7 +337,6 @@ async function collectActiveTrainsForDay(params: {
     if (row.shapeExternalId) shapeIds.add(row.shapeExternalId);
   }
 
-  // Jedno zbiorcze zapytanie po realne kształty torów (`RouteShape`) dla aktywnych kursów!
   const shapeByExtId = new Map<string, RailShapeLatLng[]>();
   if (shapeIds.size > 0) {
     const shapes = await db.routeShape.findMany({
@@ -278,7 +350,7 @@ async function collectActiveTrainsForDay(params: {
           shapeByExtId.set(sh.shapeExternalId, pts);
         }
       } catch {
-        // Ignoruj uszkodzony kształt
+        // Ignoruj
       }
     }
   }
@@ -311,12 +383,12 @@ async function collectActiveTrainsForDay(params: {
     const first = timed[0];
     const last = timed[timed.length - 1];
 
-    // Pokazuj pociąg od 12 min przed odjazdem z pierwszej stacji aż do 2 min po przyjeździe na końcową
     if (evalSec < first.effDep - 12 * 60 || evalSec > last.effArr + 2 * 60) continue;
 
     const trackShape = sample.shapeExternalId ? shapeByExtId.get(sample.shapeExternalId) : undefined;
     let prev = first;
     let next = timed[1];
+    let nextIdx = 1;
     let status: "running" | "boarding" = "running";
     let lat = first.lat;
     let lon = first.lon;
@@ -327,6 +399,7 @@ async function collectActiveTrainsForDay(params: {
       status = "boarding";
       prev = first;
       next = timed[1];
+      nextIdx = 0;
       lat = first.lat;
       lon = first.lon;
     } else {
@@ -336,6 +409,7 @@ async function collectActiveTrainsForDay(params: {
         if (evalSec >= a.effDep && evalSec <= b.effArr) {
           prev = a;
           next = b;
+          nextIdx = i + 1;
           const span = Math.max(1, b.effArr - a.effDep);
           const t = Math.max(0, Math.min(1, (evalSec - a.effDep) / span));
           const pos = interpolateAlongTrack(trackShape, a.lat, a.lon, b.lat, b.lon, t);
@@ -347,7 +421,8 @@ async function collectActiveTrainsForDay(params: {
         }
         if (evalSec > b.effArr && evalSec <= b.effDep) {
           prev = b;
-          next = timed[Math.min(i + 2, timed.length - 1)];
+          nextIdx = Math.min(i + 2, timed.length - 1);
+          next = timed[nextIdx];
           lat = b.lat;
           lon = b.lon;
           bearing = calcBearing(b.lat, b.lon, next.lat, next.lon);
@@ -359,21 +434,37 @@ async function collectActiveTrainsForDay(params: {
     }
 
     const activeDelay = next.delaySec ?? prev.delaySec;
-    const { carrier, isReplacementBus } = classifyCarrier(sample.line);
+    const parsedHead = parseRailHeadsign(sample.headsign);
+    const stopNames = timed.map((s) => s.stopName);
+    const cls = classifyRailTrain(sample.line, sample.headsign, stopNames);
+    const totalSpan = Math.max(60, last.effArr - first.effDep);
+    const progressPct = Math.round(Math.max(0, Math.min(100, ((evalSec - first.effDep) / totalSpan) * 100)));
 
     seenTripIds.add(sample.tripExternalId);
     out.push({
       tripId: sample.tripExternalId,
       line: sample.line,
+      routeLongName: sample.routeLongName,
       headsign: sample.headsign,
-      carrier,
-      isReplacementBus,
+      destination: parsedHead.destination,
+      trainName: parsedHead.trainName,
+      trainCode: parsedHead.trainCode,
+      carrier: cls.carrier,
+      category: cls.category,
+      colorHex: cls.colorHex,
+      isReplacementBus: cls.isReplacementBus,
+      isCrossBorderDe: cls.isCrossBorderDe,
       lat: Number(lat.toFixed(5)),
       lon: Number(lon.toFixed(5)),
       bearing,
+      originStop: first.stopName,
+      finalStop: last.stopName,
       previousStop: prev.stopName,
       nextStop: next.stopName,
       nextArrivalTime: formatGtfsTime(next.effArr),
+      stopsTotal: timed.length,
+      stopsRemaining: Math.max(0, timed.length - nextIdx),
+      progressPct,
       delayMinutes: activeDelay === null ? null : Math.round(activeDelay / 60),
       status,
       snappedToTrack: snapped,
@@ -384,9 +475,9 @@ async function collectActiveTrainsForDay(params: {
 }
 
 /**
- * Zwraca aktywne pociągi w woj. zachodniopomorskim (Polregio · SKM · PKP Intercity)
- * z pozycjami wyznaczanymi dokładnie wzdłuż rzeczywistych torów (`RouteShape`) na podstawie
- * rozkładu PKP PLK GTFS + żywych opóźnień GTFS-RT (`updates.pb`), z pełnym wsparciem kursów nocnych.
+ * Zwraca aktywne pociągi w woj. zachodniopomorskim i korytarzach przygranicznych PL↔DE
+ * wraz ze WSZYSTKIMI korytarzami torów regionu, oficjalnymi kodami pociągów PKP PLK
+ * oraz rozróżnieniem przewoźników (Polregio, SKM, PKP Intercity, PL↔DE, ZKA).
  */
 export async function GET() {
   try {
@@ -399,13 +490,12 @@ export async function GET() {
     const nowSec = clock.secondsSinceMidnight;
     const [rtSnapshot, corridors] = await Promise.all([
       getRailRealtimeTripUpdates().catch(() => null),
-      getRepresentativeCorridors(feedId),
+      getAllRegionalCorridors(feedId),
     ]);
 
     const seenTripIds = new Set<string>();
     const trains: EstimatedTrain[] = [];
 
-    // Do 12:00 sprawdzaj też dobę wczorajszą (nocne IC z Krakowa/Przemyśla/Zakopanego: Uznam 28:00, Podhalanin 29:43, Ustronie 33:41!)
     if (nowSec < 12 * 3600) {
       const yesterday = shiftDateKey(clock.dateKey, -1);
       const overnight = await collectActiveTrainsForDay({

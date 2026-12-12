@@ -66,6 +66,7 @@ import {
 import { currentWarsawSeconds, formatDepartureRelative, type RelativeDepartureBadge } from "@/lib/format";
 import { lineSoftBadgeClass, lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
+import { classifyRailTrain, parseRailHeadsign } from "@/lib/rail/config";
 import {
   canStartActiveTripNow,
   isJourneyPlanned,
@@ -313,6 +314,7 @@ function PlaceField({
   favoriteStops,
   recentPlaces,
   onClearRecent,
+  disabled = false,
 }: {
   id: string;
   roleKind: "origin" | "destination";
@@ -325,6 +327,7 @@ function PlaceField({
   favoriteStops: FavoriteStopItem[];
   recentPlaces: RecentPlaceItem[];
   onClearRecent: () => void;
+  disabled?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
@@ -572,6 +575,7 @@ function PlaceField({
     : [];
 
   const combinedItems = isQuickMode ? quickItems : searchItems;
+  const dropdownOpen = open && !disabled;
 
   const useLocation = () => {
     setStatusMessage("");
@@ -616,7 +620,9 @@ function PlaceField({
       {value ? (
         <div
           title={value.subtitle ? `${value.label} (${value.subtitle})` : value.label}
-          className="flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-xl border border-(--accent-border) bg-(--bg-elevated) px-3 py-1.5"
+          className={`flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-xl border border-(--accent-border) bg-(--bg-elevated) px-3 py-1.5 transition ${
+            disabled ? "opacity-60" : ""
+          }`}
         >
           <span
             className={`size-2 shrink-0 rounded-full ${
@@ -626,7 +632,9 @@ function PlaceField({
           />
           <button
             type="button"
+            disabled={disabled}
             onClick={() => {
+              if (disabled) return;
               onChange(null);
               setQuery("");
               setStopSuggestions([]);
@@ -634,7 +642,7 @@ function PlaceField({
               setOpen(true);
               window.setTimeout(() => inputRef.current?.focus(), 0);
             }}
-            className="min-w-0 flex-1 overflow-hidden text-left"
+            className="min-w-0 flex-1 overflow-hidden text-left disabled:cursor-not-allowed"
           >
             <span className="block truncate text-sm font-semibold text-foreground">{value.label}</span>
             {nearestForCurrent ? (
@@ -647,7 +655,9 @@ function PlaceField({
           </button>
           <button
             type="button"
+            disabled={disabled}
             onClick={() => {
+              if (disabled) return;
               onChange(null);
               setQuery("");
               setStopSuggestions([]);
@@ -656,13 +666,17 @@ function PlaceField({
               window.setTimeout(() => inputRef.current?.focus(), 0);
             }}
             aria-label="Wyczyść pole"
-            className="shrink-0 rounded-lg p-1 text-(--text-muted) transition hover:bg-(--bg-hover) hover:text-foreground"
+            className="shrink-0 rounded-lg p-1 text-(--text-muted) transition hover:bg-(--bg-hover) hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <X className="size-4" strokeWidth={2} />
           </button>
         </div>
       ) : (
-        <div className="flex h-11 w-full min-w-0 items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3 transition focus-within:border-(--accent)">
+        <div
+          className={`flex h-11 w-full min-w-0 items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3 transition focus-within:border-(--accent) ${
+            disabled ? "opacity-60" : ""
+          }`}
+        >
           <span
             className={`size-2 shrink-0 rounded-full ${
               roleKind === "origin" ? "bg-(--accent)" : "border-2 border-(--text-muted) bg-transparent"
@@ -673,12 +687,16 @@ function PlaceField({
             ref={inputRef}
             id={id}
             name={id}
+            disabled={disabled}
             aria-label={roleKind === "origin" ? "Skąd ruszasz" : "Dokąd jedziesz"}
-            className="min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-(--text-muted) sm:text-sm"
+            className="min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-(--text-muted) disabled:cursor-not-allowed sm:text-sm"
             value={query}
-            onFocus={() => setOpen(true)}
+            onFocus={() => {
+              if (!disabled) setOpen(true);
+            }}
             onKeyDown={handleKeyDown}
             onChange={(event) => {
+              if (disabled) return;
               const next = event.target.value;
               setQuery(next);
               setOpen(true);
@@ -692,7 +710,7 @@ function PlaceField({
             placeholder={placeholder}
             autoComplete="off"
           />
-          {query && (
+          {query && !disabled && (
             <button
               type="button"
               aria-label="Wyczyść wpis"
@@ -709,9 +727,10 @@ function PlaceField({
           {roleKind === "origin" ? (
             <button
               type="button"
+              disabled={disabled}
               title="Użyj bieżącej lokalizacji GPS"
               onClick={useLocation}
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2 text-[11px] font-semibold text-(--accent-text) transition hover:border-(--accent-border)"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2 text-[11px] font-semibold text-(--accent-text) transition hover:border-(--accent-border) disabled:cursor-not-allowed disabled:opacity-50"
             >
               <LocateFixed className="size-3.5" strokeWidth={2} />
               <span>GPS</span>
@@ -720,10 +739,11 @@ function PlaceField({
             onOpenMapPicker && (
               <button
                 type="button"
+                disabled={disabled}
                 title="Wskaż cel na mapie"
                 aria-label="Wskaż cel na mapie"
                 onClick={onOpenMapPicker}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2 text-[11px] font-semibold text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2 text-[11px] font-semibold text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <MapPin className="size-3.5" strokeWidth={2} />
                 <span className="hidden sm:inline">Mapa</span>
@@ -733,9 +753,9 @@ function PlaceField({
         </div>
       )}
 
-      {statusMessage && !open && <p className="mt-1 text-[11px] text-(--danger-text)">{statusMessage}</p>}
+      {statusMessage && !dropdownOpen && <p className="mt-1 text-[11px] text-(--danger-text)">{statusMessage}</p>}
 
-      {!value && open && (combinedItems.length > 0 || (isQuickMode && pinnedPlaces.length > 0) || trimmed.length >= 2 || statusMessage) && (
+      {!value && dropdownOpen && (combinedItems.length > 0 || (isQuickMode && pinnedPlaces.length > 0) || trimmed.length >= 2 || statusMessage) && (
         <div className="absolute right-0 left-0 top-full z-30 mt-1.5 overflow-hidden rounded-xl border border-(--border-strong) bg-(--bg-card) shadow-2xl">
           {/* Spójne „Moje miejsca” (Dom, Szkoła, Siłka) jako kompaktowy rząd pigułek bez natłoku */}
           {isQuickMode && pinnedPlaces.length > 0 && (
@@ -1045,6 +1065,7 @@ export function JourneyPlanner() {
 
       if (!silent) {
         userEditingMobileRef.current = false;
+        setFiltersOpen(false);
         setError("");
         setPlanning(true);
       }
@@ -1620,6 +1641,12 @@ export function JourneyPlanner() {
   // Gwarancja wyłączności: na mobile ZAWSZE widoczny jest ALBO zwarty pasek „Zmień”, ALBO pełny formularz (nigdy oba znikające naraz!)
   const isMobileFormCollapsed = Boolean(formCollapsedMobile && data && origin && destination);
 
+  const cancelPlanning = () => {
+    activeRequestRef.current?.abort();
+    setPlanning(false);
+    triggerHaptic("light");
+  };
+
   const openMobileFormEditor = () => {
     userEditingMobileRef.current = true;
     // Jeśli w tle leciało wyszukiwanie, natychmiast je przerywamy, żeby spóźniona odpowiedź nie zamknęła formularza!
@@ -1653,6 +1680,7 @@ export function JourneyPlanner() {
         onLaunchToPinned={handleLaunchPinnedPlace}
         onLaunchSavedRoute={handleLaunchSavedRoute}
         activePinnedId={activePinnedId}
+        disabled={planning}
       />
 
       {/* Zwarty 2-linijkowy pasek wybranej trasy na mobile po wyszukaniu */}
@@ -1679,9 +1707,10 @@ export function JourneyPlanner() {
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
+              disabled={planning}
               onClick={swapEndpoints}
               aria-label="Zamień kierunek"
-              className="flex size-9 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
+              className="flex size-9 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ArrowUpDown className="size-4" strokeWidth={2} />
             </button>
@@ -1715,14 +1744,16 @@ export function JourneyPlanner() {
             favoriteStops={favoriteStops}
             recentPlaces={recentPlaces}
             onClearRecent={handleClearRecent}
+            disabled={planning}
           />
 
           <button
             type="button"
+            disabled={planning}
             onClick={swapEndpoints}
             title="Zamień kierunek podróży"
             aria-label="Zamień początek z celem"
-            className="mx-auto -my-3 z-10 flex size-8 items-center justify-center rounded-full border border-(--border-strong) bg-(--bg-card) text-(--text-secondary) transition hover:border-(--accent-border) hover:text-(--accent-text) md:my-0 md:size-9"
+            className="mx-auto -my-3 z-10 flex size-8 items-center justify-center rounded-full border border-(--border-strong) bg-(--bg-card) text-(--text-secondary) transition hover:border-(--accent-border) hover:text-(--accent-text) disabled:cursor-not-allowed disabled:opacity-50 md:my-0 md:size-9"
           >
             <ArrowUpDown className="size-3.5" strokeWidth={2} />
           </button>
@@ -1739,6 +1770,7 @@ export function JourneyPlanner() {
             favoriteStops={favoriteStops}
             recentPlaces={recentPlaces}
             onClearRecent={handleClearRecent}
+            disabled={planning}
           />
         </div>
 
@@ -1752,16 +1784,20 @@ export function JourneyPlanner() {
             todayKey={todayKey}
             tomorrowKey={tomorrowKey}
             dayAfterKey={dayAfterKey}
+            disabled={planning}
             onChange={handleDateTimeChange}
           />
 
           <div ref={filtersRef} className="relative shrink-0">
             <button
               type="button"
-              aria-expanded={filtersOpen}
-              onClick={() => setFiltersOpen((prev) => !prev)}
-              className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
-                filtersOpen || activeFiltersCount > 0
+              disabled={planning}
+              aria-expanded={filtersOpen && !planning}
+              onClick={() => {
+                if (!planning) setFiltersOpen((prev) => !prev);
+              }}
+              className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
+                (filtersOpen && !planning) || activeFiltersCount > 0
                   ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
                   : "border-(--border-subtle) bg-(--bg-elevated) text-foreground hover:border-(--border-strong)"
               }`}
@@ -1775,7 +1811,7 @@ export function JourneyPlanner() {
               )}
             </button>
 
-            {filtersOpen && (
+            {filtersOpen && !planning && (
               <>
                 <div
                   className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"
@@ -1955,28 +1991,40 @@ export function JourneyPlanner() {
           </div>
         </div>
 
-        {/* Główny przycisk CTA */}
-        <button
-          type="button"
-          disabled={planning}
-          onClick={() => {
-            triggerHaptic("medium");
-            void plan();
-          }}
-          className="mt-2.5 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-(--accent) px-5 text-sm font-bold text-white transition hover:bg-(--accent-hover) disabled:cursor-wait disabled:opacity-70"
-        >
-          {planning ? (
-            <>
-              <Loader2 className="size-4 animate-spin" strokeWidth={2.2} />
-              <span>Szukam połączeń…</span>
-            </>
-          ) : (
-            <>
-              <span>Szukaj trasy</span>
-              <ArrowRight className="size-4" strokeWidth={2.2} />
-            </>
+        {/* Główny przycisk CTA + Anuluj podczas wyszukiwania */}
+        <div className="mt-2.5 flex items-center gap-2">
+          <button
+            type="button"
+            disabled={planning}
+            onClick={() => {
+              triggerHaptic("medium");
+              void plan();
+            }}
+            className="flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-(--accent) px-5 text-sm font-bold text-white transition hover:bg-(--accent-hover) disabled:cursor-wait disabled:opacity-75"
+          >
+            {planning ? (
+              <>
+                <Loader2 className="size-4 animate-spin" strokeWidth={2.2} />
+                <span>Szukam połączeń…</span>
+              </>
+            ) : (
+              <>
+                <span>Szukaj trasy</span>
+                <ArrowRight className="size-4" strokeWidth={2.2} />
+              </>
+            )}
+          </button>
+          {planning && (
+            <button
+              type="button"
+              onClick={cancelPlanning}
+              className="inline-flex h-11 shrink-0 items-center gap-1 rounded-xl border border-(--border-strong) bg-(--bg-elevated) px-3.5 text-xs font-bold text-(--text-secondary) transition hover:border-(--danger-border) hover:text-(--danger-text)"
+            >
+              <X className="size-3.5" strokeWidth={2.2} />
+              <span>Anuluj</span>
+            </button>
           )}
-        </button>
+        </div>
       </div>
 
       {/* Ostatnie trasy — kompaktowe pigułki (widoczne na desktopie lub gdy brak wyników) */}
@@ -1986,8 +2034,10 @@ export function JourneyPlanner() {
           {history.map((item, index) => (
             <button
               type="button"
+              disabled={planning}
               key={`${item.origin.label}-${item.destination.label}-${index}`}
               onClick={() => {
+                if (planning) return;
                 setOrigin(item.origin);
                 setDestination(item.destination);
                 const nowDate = toDate(0);
@@ -2413,22 +2463,36 @@ export function JourneyPlanner() {
                               </span>
                             )}
 
-                            <span
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${lineSolidBadgeClass(
-                                leg.line,
-                                leg.mode,
-                                Boolean(leg.onDemand),
-                              )}`}
-                            >
-                              {leg.onDemand && <PhoneCall className="size-3" strokeWidth={2.2} />}
-                              {leg.line}
-                            </span>
-
-                            {journey.legs.length === 1 && leg.direction && (
-                              <span className="truncate text-xs font-medium text-(--text-secondary)">
-                                {leg.direction}
-                              </span>
-                            )}
+                            {(() => {
+                              const isTrainLeg = leg.mode === "TRAIN";
+                              const parsedTrain = isTrainLeg ? parseRailHeadsign(leg.direction) : null;
+                              const trainMeta = isTrainLeg ? classifyRailTrain(leg.line, leg.direction) : null;
+                              return (
+                                <>
+                                  <span
+                                    style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
+                                    className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-bold tabular-nums ${
+                                      trainMeta
+                                        ? "text-white"
+                                        : lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))
+                                    }`}
+                                  >
+                                    {leg.onDemand && <PhoneCall className="size-3" strokeWidth={2.2} />}
+                                    {leg.line}
+                                  </span>
+                                  {parsedTrain?.trainCode && (
+                                    <span className="shrink-0 rounded border border-(--border-strong) bg-(--bg-elevated) px-1 py-px font-mono text-[10px] font-bold text-foreground tabular-nums">
+                                      {parsedTrain.trainCode}
+                                    </span>
+                                  )}
+                                  {journey.legs.length === 1 && (parsedTrain?.destination || leg.direction) && (
+                                    <span className="truncate text-xs font-medium text-(--text-secondary)">
+                                      {parsedTrain?.destination ?? leg.direction}
+                                    </span>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </span>
                         ))}
 

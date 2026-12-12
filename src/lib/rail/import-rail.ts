@@ -265,7 +265,7 @@ async function runRailSync(options: { force?: boolean }): Promise<RailSyncResult
     });
   }
 
-  // 3. Wczytaj kursy z dozwolonych linii
+  // 3. Wczytaj kursy z dozwolonych linii (wraz z oficjalnym kodem/numerem pociągu PKP PLK!)
   const tripLines = getText("trips.txt").split(/\r?\n/);
   const tripHdr = splitCsvLine(tripLines[0] ?? "");
   const tIdIdx = tripHdr.indexOf("trip_id");
@@ -273,7 +273,10 @@ async function runRailSync(options: { force?: boolean }): Promise<RailSyncResult
   const tSvcIdx = tripHdr.indexOf("service_id");
   const tDirIdx = tripHdr.indexOf("direction_id");
   const tShapeIdx = tripHdr.indexOf("shape_id");
+  const tShortIdx = tripHdr.indexOf("trip_short_name");
   const tHeadIdx = tripHdr.indexOf("trip_headsign");
+  const tCatIdx = tripHdr.indexOf("plk_category_code");
+  const tNumIdx = tripHdr.indexOf("plk_train_number");
   const tNameIdx = tripHdr.indexOf("plk_train_name");
 
   const candidateTrips = new Map<
@@ -302,10 +305,27 @@ async function runRailSync(options: { force?: boolean }): Promise<RailSyncResult
     const rawHeadsign = cols[tHeadIdx]?.trim() || null;
     const rawTrainName = tNameIdx >= 0 ? cols[tNameIdx]?.trim() || "" : "";
     const niceTrainName = rawTrainName ? titleCaseTrainName(rawTrainName) : "";
-    const headsign =
+
+    // Oficjalny numer/kod pociągu PKP PLK (np. "IC 81104", "R 88214", "EIC 8100")
+    const rawCat = tCatIdx >= 0 ? cols[tCatIdx]?.trim() || "" : "";
+    const rawNum = tNumIdx >= 0 ? cols[tNumIdx]?.trim() || "" : "";
+    const rawShort = tShortIdx >= 0 ? cols[tShortIdx]?.trim() || "" : "";
+    const routeShort = allowedRoutes.get(routeId)?.shortName ?? "";
+    let trainCode = "";
+    if (rawNum) {
+      const prefix = rawCat || routeShort;
+      trainCode = prefix && !rawNum.toUpperCase().startsWith(prefix.toUpperCase()) ? `${prefix} ${rawNum}` : rawNum;
+    } else if (rawShort && /\d/.test(rawShort)) {
+      trainCode = routeShort && !rawShort.toUpperCase().startsWith(routeShort.toUpperCase()) ? `${routeShort} ${rawShort}` : rawShort;
+    }
+
+    let headsign =
       rawHeadsign && niceTrainName && !rawHeadsign.toLowerCase().includes(niceTrainName.toLowerCase())
         ? `${rawHeadsign} · ${niceTrainName}`
         : rawHeadsign;
+    if (headsign && trainCode) {
+      headsign = `${headsign} [${trainCode}]`;
+    }
 
     candidateTrips.set(tripId, {
       externalId: tripId,

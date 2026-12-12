@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
+import { classifyRailTrain, parseRailHeadsign } from "@/lib/rail/config";
 import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
 import { getRailFeedIdCached, getRailTripShapePoints } from "@/lib/rail/shapes";
 import { resolveStopRealtime } from "@/lib/zditm/realtime";
@@ -8,23 +9,10 @@ import { formatGtfsTime, warsawClock, warsawMidnightUnix } from "@/lib/zditm/ser
 
 export const dynamic = "force-dynamic";
 
-function classifyCarrier(line: string): { carrier: string; isReplacementBus: boolean } {
-  if (/^ZKA\b/i.test(line)) {
-    return { carrier: "ZKA (autobus zastępczy)", isReplacementBus: true };
-  }
-  if (/^(IC|TLK|EIC|EIP|EC|EN)\b/i.test(line)) {
-    return { carrier: "PKP Intercity", isReplacementBus: false };
-  }
-  if (/^S\d/i.test(line)) {
-    return { carrier: "SKM Szczecin / Polregio", isReplacementBus: false };
-  }
-  return { carrier: "Polregio", isReplacementBus: false };
-}
-
 /**
- * Zwraca pełne szczegóły klikniętego pociągu na mapie kolei:
- * dokładny przebieg torów (`RouteShape`), kompletną listę stacji z czasami rozkładowymi
- * i opóźnieniami PKP PLK GTFS-RT, przewoźnika oraz flagę `isReplacementBus` (ZKA).
+ * Zwraca bogate szczegóły klikniętego pociągu na mapie kolei:
+ * oficjalny kod pociągu (np. IC 81104 / R 88214), nazwę pociągu, przewoźnika, kategorię i kolor,
+ * dokładny przebieg torów (`RouteShape`), relację w regionie oraz pełną listę stacji z opóźnieniami PKP PLK.
  */
 export async function GET(_request: NextRequest, context: { params: Promise<{ tripId: string }> }) {
   const { tripId } = await context.params;
@@ -52,6 +40,7 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ tr
                 name: true,
                 latitude: true,
                 longitude: true,
+                parentExternalId: true,
               },
             },
           },
@@ -76,9 +65,8 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ tr
     const rtUpdate =
       rtSnapshot?.updates.get(`${cleanTripId}:${dateCompact}`) ?? rtSnapshot?.updates.get(cleanTripId);
 
-    // Wykryj czy to kurs nocny (>= 24:00) z doby wczorajszej oglądany po północy
     const firstBaseSec = trip.stopTimes[0].departureSeconds ?? trip.stopTimes[0].arrivalSeconds ?? 0;
-    const evalSec = nowSec < 4.5 * 3600 && firstBaseSec >= 18 * 3600 ? nowSec + 86_400 : nowSec;
+    const evalSec = nowSec < 12 * 3600 && firstBaseSec >= 18 * 3600 ? nowSec + 86_400 : nowSec;
 
     const stops = trip.stopTimes.map((st) => {
       const baseDep = st.departureSeconds ?? st.arrivalSeconds ?? 0;
@@ -92,7 +80,7 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ tr
         name: st.stop.name,
         lat: Number(st.stop.latitude),
         lon: Number(st.stop.longitude),
-        platformCode: null as string | null,
+        platformCode: st.stop.parentExternalId,
         scheduledTime: formatGtfsTime(baseDep),
         actualTime: formatGtfsTime(effDep),
         delayMinutes: rt.delaySeconds === null ? null : Math.round(rt.delaySeconds / 60),
@@ -104,7 +92,17 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ tr
     });
 
     const nextIdx = stops.findIndex((s) => !s.passed);
-    const { carrier, isReplacementBus } = classifyCarrier(trip.route.shortName);
+    const parsedHead = parseRailHeadsign(trip.headsign);
+    const cls = classifyRailTrain(
+      trip.route.shortName,
+      trip.headsign,
+      stops.map((s) => s.name),
+    );
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    const durationMinutes = Math.max(1, Math.round((last.effArr - first.effDep) / 60));
+    const currentDelay =
+      (nextIdx >= 0 ? stops[nextIdx]?.delayMinutes : stops[stops.length - 1]?.delayMinutes) ?? null;
 
     return NextResponse.json(
       {
@@ -112,8 +110,22 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ tr
         line: trip.route.shortName,
         routeLongName: trip.route.longName,
         headsign: trip.headsign,
-        carrier,
-        isReplacementBus,
+        destination: parsedHead.destination,
+        trainName: parsedHead.trainName,
+        trainCode: parsedHead.trainCode,
+        carrier: cls.carrier,
+        category: cls.category,
+        colorHex: cls.colorHex,
+        isReplacementBus: cls.isReplacementBus,
+        isCrossBorderDe: cls.isCrossBorderDe,
+        originStation: first.name,
+        finalStation: last.name,
+        departureTime: first.actualTime,
+        arrivalTime: last.actualTime,
+        durationMinutes,
+        stopsTotal: stops.length,
+        stopsRemaining: nextIdx >= 0 ? stops.length - nextIdx : 0,
+        delayMinutes: currentDelay,
         realtimeAvailable: rtSnapshot !== null,
         track: shapePoints ?? stops.map((s) => [s.lat, s.lon] as [number, number]),
         nextStopIndex: nextIdx,

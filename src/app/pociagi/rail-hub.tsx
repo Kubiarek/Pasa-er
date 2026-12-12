@@ -17,9 +17,8 @@ import {
 import { DateTimePicker, type TimeType } from "@/components/date-time-picker";
 import { JourneyDetailsModal, type DetailJourney } from "@/components/journey-details-modal";
 import { currentWarsawSeconds, formatCountdownSeconds } from "@/lib/format";
-import { lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
-import { formatStopPlatformLabel } from "@/lib/rail/config";
+import { classifyRailTrain, formatStopPlatformLabel, parseRailHeadsign } from "@/lib/rail/config";
 import { RailMap, type RailStationSummary } from "./rail-map";
 
 type RailTab = "search" | "stations" | "map";
@@ -94,17 +93,20 @@ function StationPickerInput({
   label,
   value,
   stations,
+  disabled = false,
   onSelect,
 }: {
   label: string;
   value: string;
   stations: RailStationSummary[];
+  disabled?: boolean;
   onSelect: (stationName: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
 
-  const displayValue = open ? query : value;
+  const isOpen = open && !disabled;
+  const displayValue = isOpen ? query : value;
 
   const filtered = useMemo(() => {
     const q = displayValue.trim().toLocaleLowerCase("pl-PL");
@@ -114,25 +116,32 @@ function StationPickerInput({
 
   return (
     <div className="relative">
-      <div className="flex items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3 py-2 focus-within:border-[#EA580C]">
+      <div
+        className={`flex items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3 py-2 focus-within:border-[#EA580C] ${
+          disabled ? "opacity-60" : ""
+        }`}
+      >
         <TrainFront className="size-4 shrink-0 text-[#EA580C]" strokeWidth={2} />
         <input
           type="text"
+          disabled={disabled}
           value={displayValue}
           placeholder={label}
           onFocus={() => {
+            if (disabled) return;
             setQuery(value);
             setOpen(true);
           }}
           onBlur={() => window.setTimeout(() => setOpen(false), 160)}
           onChange={(e) => {
+            if (disabled) return;
             setQuery(e.target.value);
             setOpen(true);
           }}
-          className="min-w-0 flex-1 bg-transparent text-sm font-medium text-foreground outline-none placeholder:text-(--text-muted)"
+          className="min-w-0 flex-1 bg-transparent text-sm font-medium text-foreground outline-none placeholder:text-(--text-muted) disabled:cursor-not-allowed"
         />
       </div>
-      {open && filtered.length > 0 && (
+      {isOpen && filtered.length > 0 && (
         <ul className="absolute inset-x-0 top-full z-30 mt-1 max-h-56 divide-y divide-(--border-subtle) overflow-y-auto rounded-xl border border-(--border-strong) bg-(--bg-card) shadow-xl">
           {filtered.map((s) => (
             <li key={s.name}>
@@ -176,6 +185,7 @@ export function RailHub() {
   const [searchError, setSearchError] = useState("");
   const [hasSearched, setHasSearched] = useState(false);
   const [selectedJourney, setSelectedJourney] = useState<DetailJourney | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
 
   // Tablica Dworców
   const [selectedStation, setSelectedStation] = useState<RailStationSummary | null>(null);
@@ -233,6 +243,9 @@ export function RailHub() {
       const orig = (overrideFrom ?? fromStation).trim();
       const dest = (overrideTo ?? toStation).trim();
       if (!orig || !dest) return;
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
       setSearching(true);
       setSearchError("");
       setHasSearched(true);
@@ -240,6 +253,7 @@ export function RailHub() {
         const res = await fetch("/api/plan/route", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             origin: { label: orig, stopName: orig, isRail: true },
             destination: { label: dest, stopName: dest, isRail: true },
@@ -252,6 +266,7 @@ export function RailHub() {
           }),
         });
         const payload = (await res.json()) as { journeys?: DetailJourney[]; error?: string };
+        if (controller.signal.aborted) return;
         if (!res.ok) {
           setSearchError(payload.error ?? "Nie udało się wyszukać pociągów.");
           setJourneys([]);
@@ -260,14 +275,22 @@ export function RailHub() {
         // Pokaż przede wszystkim połączenia kolejowe
         const list = (payload.journeys ?? []).filter((j) => j.legs.some((l) => l.mode === "TRAIN"));
         setJourneys(list);
-      } catch {
-        setSearchError("Brak połączenia z serwerem rozkładu kolei.");
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") {
+          setSearchError("Brak połączenia z serwerem rozkładu kolei.");
+        }
       } finally {
-        setSearching(false);
+        if (!controller.signal.aborted) setSearching(false);
       }
     },
     [date, fromStation, isLiveNow, time, timeType, toStation],
   );
+
+  const cancelSearchRail = () => {
+    searchAbortRef.current?.abort();
+    setSearching(false);
+    triggerHaptic("light");
+  };
 
   // Załaduj tablicę wybranego dworca
   useEffect(() => {
@@ -422,13 +445,15 @@ export function RailHub() {
               <button
                 key={c.label}
                 type="button"
+                disabled={searching}
                 onClick={() => {
+                  if (searching) return;
                   triggerHaptic("light");
                   setFromStation(c.from);
                   setToStation(c.to);
                   void searchRail(c.from, c.to);
                 }}
-                className="shrink-0 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-3 py-1.5 text-xs font-semibold text-(--text-secondary) transition hover:border-[#EA580C]/50 hover:text-foreground"
+                className="shrink-0 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-3 py-1.5 text-xs font-semibold text-(--text-secondary) transition hover:border-[#EA580C]/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {c.label}
               </button>
@@ -441,17 +466,20 @@ export function RailHub() {
                 label="Stacja początkowa (np. Szczecin Główny)"
                 value={fromStation}
                 stations={stations}
+                disabled={searching}
                 onSelect={setFromStation}
               />
               <button
                 type="button"
+                disabled={searching}
                 onClick={() => {
+                  if (searching) return;
                   const a = fromStation;
                   setFromStation(toStation);
                   setToStation(a);
                 }}
                 aria-label="Zamień stacje"
-                className="mx-auto -my-2 z-10 flex size-8 items-center justify-center rounded-full border border-(--border-strong) bg-(--bg-card) text-(--text-secondary) hover:text-foreground md:my-0"
+                className="mx-auto -my-2 z-10 flex size-8 items-center justify-center rounded-full border border-(--border-strong) bg-(--bg-card) text-(--text-secondary) hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 md:my-0"
               >
                 <ArrowUpDown className="size-3.5" strokeWidth={2} />
               </button>
@@ -459,6 +487,7 @@ export function RailHub() {
                 label="Stacja docelowa (np. Stargard, Goleniów)"
                 value={toStation}
                 stations={stations}
+                disabled={searching}
                 onSelect={setToStation}
               />
             </div>
@@ -472,6 +501,7 @@ export function RailHub() {
                 todayKey={todayKey}
                 tomorrowKey={tomorrowKey}
                 dayAfterKey={dayAfterKey}
+                disabled={searching}
                 onChange={(next) => {
                   setDate(next.date);
                   setTime(next.time);
@@ -483,11 +513,21 @@ export function RailHub() {
                 type="button"
                 disabled={searching}
                 onClick={() => void searchRail()}
-                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#EA580C] px-4 text-xs font-bold text-white transition hover:bg-[#C2410C] disabled:opacity-60"
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#EA580C] px-4 text-xs font-bold text-white transition hover:bg-[#C2410C] disabled:cursor-wait disabled:opacity-70"
               >
                 {searching ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
-                <span>Szukaj pociągu</span>
+                <span>{searching ? "Szukam…" : "Szukaj pociągu"}</span>
               </button>
+              {searching && (
+                <button
+                  type="button"
+                  onClick={cancelSearchRail}
+                  className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-(--border-strong) bg-(--bg-elevated) px-3 text-xs font-bold text-(--text-secondary) transition hover:border-(--danger-border) hover:text-(--danger-text)"
+                >
+                  <X className="size-3.5" strokeWidth={2.2} />
+                  <span className="hidden sm:inline">Anuluj</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -554,20 +594,33 @@ export function RailHub() {
                       </div>
                     </div>
 
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                      {j.legs.map((leg, i) => (
-                        <span key={`${leg.tripExternalId}-${i}`} className="inline-flex items-center gap-1.5">
-                          {i > 0 && <span className="text-(--text-muted)">›</span>}
-                          <span
-                            className={`rounded-md px-2 py-0.5 text-xs font-bold ${lineSolidBadgeClass(leg.line, leg.mode)}`}
-                          >
-                            {leg.line}
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                      {j.legs.map((leg, i) => {
+                        const parsed = parseRailHeadsign(leg.direction);
+                        const meta = classifyRailTrain(leg.line, leg.direction);
+                        return (
+                          <span key={`${leg.tripExternalId}-${i}`} className="inline-flex min-w-0 items-center gap-1.5">
+                            {i > 0 && <span className="text-(--text-muted)">›</span>}
+                            <span
+                              style={{ backgroundColor: meta.colorHex }}
+                              className="shrink-0 rounded-md px-2 py-0.5 text-xs font-bold text-white"
+                            >
+                              {leg.line}
+                            </span>
+                            {parsed.trainCode && (
+                              <span className="shrink-0 rounded border border-(--border-strong) bg-(--bg-elevated) px-1.5 py-px font-mono text-[10px] font-bold text-foreground tabular-nums">
+                                {parsed.trainCode}
+                              </span>
+                            )}
+                            {j.legs.length === 1 && parsed.destination && (
+                              <span className="truncate font-medium text-(--text-secondary)">
+                                {parsed.destination}
+                                {parsed.trainName ? ` · „${parsed.trainName}”` : ""}
+                              </span>
+                            )}
                           </span>
-                          {j.legs.length === 1 && leg.direction && (
-                            <span className="font-medium text-(--text-secondary)">{leg.direction}</span>
-                          )}
-                        </span>
-                      ))}
+                        );
+                      })}
                       {plat && (
                         <span className="ml-auto rounded-md border border-(--border-subtle) bg-(--bg-elevated) px-2 py-0.5 font-mono text-[11px] text-(--text-secondary)">
                           {plat}
@@ -747,7 +800,7 @@ export function RailHub() {
                     type="text"
                     value={directionFilter}
                     onChange={(e) => setDirectionFilter(e.target.value)}
-                    placeholder="Filtruj kierunek (np. Poznań, Stargard)…"
+                    placeholder="Filtruj kierunek lub kod pociągu (np. Poznań, 81104)…"
                     className="h-8 min-w-44 flex-1 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 text-xs text-foreground outline-none focus:border-[#EA580C]"
                   />
                   {uniquePlatforms.length > 1 && (
@@ -796,10 +849,12 @@ export function RailHub() {
                   filteredBoardDepartures.map((dep, idx) => {
                     const plat = formatStopPlatformLabel(dep.platformId, dep.platformCode);
                     const countdown = !dep.cancelled ? formatCountdownSeconds(dep.effectiveSeconds, nowSec, true) : null;
+                    const parsed = parseRailHeadsign(dep.headsign);
+                    const meta = classifyRailTrain(dep.line, dep.headsign);
                     return (
                       <div
                         key={`${dep.tripId}-${dep.scheduledTime}-${idx}`}
-                        className="grid grid-cols-[64px_auto_1fr_auto] items-center gap-3 px-4 py-3 text-xs"
+                        className="grid grid-cols-[60px_auto_1fr_auto] items-center gap-2.5 px-3.5 py-2.5 text-xs sm:grid-cols-[64px_auto_1fr_auto] sm:gap-3 sm:px-4 sm:py-3"
                       >
                         <div className="tabular-nums">
                           <span
@@ -817,20 +872,30 @@ export function RailHub() {
                         </div>
 
                         <span
-                          className={`flex h-8 min-w-11 items-center justify-center rounded-lg px-2 text-xs font-bold ${lineSolidBadgeClass(
-                            dep.line,
-                            "TRAIN",
-                          )}`}
+                          style={{ backgroundColor: meta.colorHex }}
+                          className="flex h-8 min-w-11 items-center justify-center rounded-lg px-2 text-xs font-bold text-white"
                         >
                           {dep.line}
                         </span>
 
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold text-foreground">
-                            {dep.headsign ?? "Pociąg pasażerski"}
-                          </p>
-                          <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-(--text-secondary)">
-                            <Clock className="size-3" />
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="truncate text-sm font-semibold text-foreground">
+                              {parsed.destination ?? "Pociąg pasażerski"}
+                            </p>
+                            {parsed.trainCode && (
+                              <span className="shrink-0 rounded border border-(--border-strong) bg-(--bg-elevated) px-1.5 py-px font-mono text-[10px] font-bold text-foreground tabular-nums">
+                                {parsed.trainCode}
+                              </span>
+                            )}
+                            {meta.isCrossBorderDe && (
+                              <span className="shrink-0 rounded bg-[#E11D48]/14 px-1.5 py-px text-[9px] font-bold text-[#FB7185] light:text-[#BE123C]">
+                                PL ↔ DE
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-(--text-secondary)">
+                            <Clock className="size-3 shrink-0" />
                             <span>
                               {dep.cancelled
                                 ? "odwołany"
@@ -840,6 +905,9 @@ export function RailHub() {
                                     ? `+${dep.delayMinutes} min opóźnienia`
                                     : "na czas"}
                             </span>
+                            {parsed.trainName && (
+                              <span className="truncate text-(--text-muted)">· „{parsed.trainName}”</span>
+                            )}
                           </p>
                         </div>
 

@@ -6,6 +6,7 @@ import type { LayerGroup, Map as LeafletMap } from "leaflet";
 
 import { escapeHtml, formatTransitMode } from "@/lib/format";
 import { addDirectionArrows, routeColorForMode, type LatLngTuple } from "@/lib/map-arrows";
+import { classifyRailTrain, parseRailHeadsign } from "@/lib/rail/config";
 import type { DetailJourney } from "./journey-details-modal";
 
 type GeometryResponse = {
@@ -228,10 +229,14 @@ export function JourneyRouteMap({
         if (res?.source === "gtfs-shape") anyGtfsShape = true;
         pts.forEach((p) => allPoints.push(p));
 
-        const color = routeColorForMode(leg.mode, Boolean(leg.onDemand));
-        const safeLine = escapeHtml(leg.line);
+        const isTrain = leg.mode === "TRAIN";
+        const parsedTrain = isTrain ? parseRailHeadsign(leg.direction) : null;
+        const color = isTrain
+          ? classifyRailTrain(leg.line, leg.direction).colorHex
+          : routeColorForMode(leg.mode, Boolean(leg.onDemand));
+        const safeLine = escapeHtml(parsedTrain?.trainCode ?? leg.line);
         const safeMode = escapeHtml(formatTransitMode(leg.mode));
-        const safeDir = escapeHtml(leg.direction ?? "");
+        const safeDir = escapeHtml(parsedTrain?.destination ?? leg.direction ?? "");
 
         if (pts.length >= 2) {
           L.polyline(pts, {

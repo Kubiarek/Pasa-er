@@ -2,12 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
-import { Bus, ChevronRight, Info, Loader2, RefreshCw, TrainFront, X } from "lucide-react";
+import { Bus, ChevronRight, Clock, Globe, Info, Loader2, RefreshCw, TrainFront, X } from "lucide-react";
 
 import { escapeHtml } from "@/lib/format";
-import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
-import { formatStopPlatformLabel } from "@/lib/rail/config";
+import { formatStopPlatformLabel, type RailCategory } from "@/lib/rail/config";
 
 export type RailStationSummary = {
   name: string;
@@ -17,18 +16,35 @@ export type RailStationSummary = {
   platformsCount: number;
 };
 
+type RailCorridor = {
+  points: [number, number][];
+  isCrossBorderDe: boolean;
+};
+
 type EstimatedTrain = {
   tripId: string;
   line: string;
+  routeLongName: string | null;
   headsign: string | null;
+  destination: string;
+  trainName: string | null;
+  trainCode: string | null;
   carrier: string;
+  category: RailCategory;
+  colorHex: string;
   isReplacementBus: boolean;
+  isCrossBorderDe: boolean;
   lat: number;
   lon: number;
   bearing: number | null;
+  originStop: string;
+  finalStop: string;
   previousStop: string;
   nextStop: string;
   nextArrivalTime: string;
+  stopsTotal: number;
+  stopsRemaining: number;
+  progressPct: number;
   delayMinutes: number | null;
   status: "running" | "boarding";
   snappedToTrack?: boolean;
@@ -36,7 +52,7 @@ type EstimatedTrain = {
 
 type RailLiveResponse = {
   trains: EstimatedTrain[];
-  corridors: [number, number][][];
+  corridors: RailCorridor[];
   nextTrain?: {
     line: string;
     headsign: string | null;
@@ -53,8 +69,22 @@ type RailTripDetail = {
   line: string;
   routeLongName: string | null;
   headsign: string | null;
+  destination: string;
+  trainName: string | null;
+  trainCode: string | null;
   carrier: string;
+  category: RailCategory;
+  colorHex: string;
   isReplacementBus: boolean;
+  isCrossBorderDe: boolean;
+  originStation: string;
+  finalStation: string;
+  departureTime: string;
+  arrivalTime: string;
+  durationMinutes: number;
+  stopsTotal: number;
+  stopsRemaining: number;
+  delayMinutes: number | null;
   realtimeAvailable: boolean;
   track: [number, number][];
   nextStopIndex: number;
@@ -74,6 +104,8 @@ type RailTripDetail = {
   }[];
 };
 
+type OperatorFilter = "all" | "pr" | "ic" | "de";
+
 export function RailMap({
   stations,
   onSelectStation,
@@ -90,13 +122,16 @@ export function RailMap({
     stations: LayerGroup;
     trains: LayerGroup;
   } | null>(null);
+  const onSelectStationRef = useRef(onSelectStation);
+  useEffect(() => {
+    onSelectStationRef.current = onSelectStation;
+  }, [onSelectStation]);
 
   const [ready, setReady] = useState(false);
-  const [operatorFilter, setOperatorFilter] = useState<"all" | "pr" | "ic">("all");
+  const [operatorFilter, setOperatorFilter] = useState<OperatorFilter>("all");
   const [liveData, setLiveData] = useState<RailLiveResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Kliknięty pociąg -> rysowanie pełnej trasy torów + panel szczegółów i przystanków (jak autobusy na /na-zywo!)
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<RailTripDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -108,7 +143,7 @@ export function RailMap({
       if (!active || !containerRef.current || mapRef.current) return;
 
       const map = L.map(containerRef.current, {
-        center: [53.44, 14.9],
+        center: [53.46, 14.88],
         zoom: 9,
         minZoom: 7,
         maxZoom: 16,
@@ -180,6 +215,19 @@ export function RailMap({
     };
   }, []);
 
+  // ESC zamyka panel szczegółów pociągu
+  useEffect(() => {
+    if (!selectedTrainId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedTrainId(null);
+        setSelectedDetail(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedTrainId]);
+
   // Załaduj pełną trasę i stacje klikniętego pociągu
   useEffect(() => {
     if (!selectedTrainId) return;
@@ -204,24 +252,30 @@ export function RailMap({
     };
   }, [selectedTrainId]);
 
-  // Rysuj korytarze torów i stacje regionu
+  const corridorsCount = liveData?.corridors?.length ?? 0;
+
+  // Rysuj WSZYSTKIE korytarze torów regionu (w tym korytarze przygraniczne PL <-> DE!) oraz stacje
   useEffect(() => {
     if (!ready || !layersRef.current) return;
     const { L, corridors, stations: stationsLayer } = layersRef.current;
     corridors.clearLayers();
     stationsLayer.clearLayers();
 
-    for (const poly of liveData?.corridors ?? []) {
-      L.polyline(poly, {
-        color: "#EA580C",
-        weight: 2.5,
-        opacity: selectedDetail ? 0.22 : 0.5,
+    for (const cor of liveData?.corridors ?? []) {
+      const pts = Array.isArray(cor) ? (cor as unknown as [number, number][]) : cor.points;
+      const isDe = !Array.isArray(cor) && cor.isCrossBorderDe;
+      if (!pts || pts.length < 2) continue;
+      L.polyline(pts, {
+        color: isDe ? "#E11D48" : "#EA580C",
+        weight: isDe ? 2.6 : 2.4,
+        opacity: selectedDetail ? 0.2 : isDe ? 0.6 : 0.48,
+        dashArray: isDe ? "6 4" : undefined,
       }).addTo(corridors);
     }
 
     for (const st of stations) {
       const isMajor =
-        /^(Szczecin Główny|Szczecin Dąbie|Stargard|Goleniów|Nowogard|Gryfino|Świnoujście|Kołobrzeg|Koszalin|Choszczno)$/i.test(
+        /^(Szczecin Główny|Szczecin Dąbie|Stargard|Goleniów|Nowogard|Gryfino|Świnoujście|Kołobrzeg|Koszalin|Choszczno|Pasewalk Ost|Tantow)$/i.test(
           st.name,
         );
       L.circleMarker([st.lat, st.lon], {
@@ -235,10 +289,11 @@ export function RailMap({
           direction: "top",
           offset: [0, -6],
         })
-        .on("click", () => onSelectStation(st))
+        .on("click", () => onSelectStationRef.current(st))
         .addTo(stationsLayer);
     }
-  }, [liveData?.corridors, onSelectStation, ready, selectedDetail, stations]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [corridorsCount, ready, selectedDetail, stations]);
 
   // Podświetl pełną zakrzywioną trasę i stacje wybranego pociągu
   useEffect(() => {
@@ -247,7 +302,7 @@ export function RailMap({
     selectedRoute.clearLayers();
     if (!selectedDetail) return;
 
-    const color = lineColorHex(selectedDetail.line, "TRAIN", false);
+    const color = selectedDetail.colorHex || "#EA580C";
     if (selectedDetail.track.length >= 2) {
       L.polyline(selectedDetail.track, {
         color: "#FFFFFF",
@@ -281,22 +336,22 @@ export function RailMap({
   const filteredTrains = useMemo(
     () =>
       (liveData?.trains ?? []).filter((t) => {
-        const isIc = /^(IC|TLK|EIC|EIP|EC)\b/i.test(t.line);
-        if (operatorFilter === "ic") return isIc;
-        if (operatorFilter === "pr") return !isIc;
+        if (operatorFilter === "ic") return t.category === "ic";
+        if (operatorFilter === "pr") return t.category === "regio" || t.category === "skm" || t.category === "zka";
+        if (operatorFilter === "de") return t.isCrossBorderDe;
         return true;
       }),
     [liveData?.trains, operatorFilter],
   );
 
-  // Rysuj aktywne pociągi (klikalne -> otwierają trasę i szczegóły!)
+  // Rysuj aktywne pociągi z wyraźnymi kolorami kategorii + kodem pociągu
   useEffect(() => {
     if (!ready || !layersRef.current) return;
     const { L, trains } = layersRef.current;
     trains.clearLayers();
 
     for (const train of filteredTrains) {
-      const color = train.isReplacementBus ? "#6366F1" : lineColorHex(train.line, "TRAIN", false);
+      const color = train.colorHex || "#EA580C";
       const isSelected = train.tripId === selectedTrainId;
       const delayBadge =
         train.delayMinutes === null
@@ -306,23 +361,24 @@ export function RailMap({
             : train.delayMinutes < 0
               ? `${train.delayMinutes} min`
               : "na czas";
-      const safeLine = escapeHtml(train.line);
-      const safeHeadsign = escapeHtml(train.headsign ?? train.nextStop);
+      const badgeLabel = train.trainCode ? escapeHtml(train.trainCode) : escapeHtml(train.line);
+      const safeDest = escapeHtml(train.destination || train.nextStop);
+      const safeName = train.trainName ? ` · ${escapeHtml(train.trainName)}` : "";
       const safeNext = escapeHtml(train.nextStop);
 
       L.marker([train.lat, train.lon], {
         zIndexOffset: isSelected ? 1000 : 700,
         icon: L.divIcon({
           className: "",
-          html: `<div style="display:flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:8px;background:${color};color:#fff;font-weight:800;font-size:10px;border:${isSelected ? "3px solid #10B981" : "2px solid #fff"};box-shadow:0 3px 10px rgba(0,0,0,0.45);white-space:nowrap;transform:${isSelected ? "scale(1.12)" : "scale(1)"};">${safeLine}</div>`,
-          iconSize: [44, 24],
-          iconAnchor: [22, 12],
+          html: `<div style="display:flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:8px;background:${color};color:#fff;font-weight:800;font-size:10px;border:${isSelected ? "3px solid #10B981" : "2px solid #fff"};box-shadow:0 3px 10px rgba(0,0,0,0.45);white-space:nowrap;transform:${isSelected ? "scale(1.14)" : "scale(1)"};">${badgeLabel}</div>`,
+          iconSize: [52, 24],
+          iconAnchor: [26, 12],
         }),
       })
         .bindTooltip(
-          `<div style="min-width:160px;">
-            <div style="font-weight:800;font-size:12px;">${safeLine} → ${safeHeadsign}</div>
-            <div style="font-size:10px;opacity:0.75;">${escapeHtml(train.carrier)}</div>
+          `<div style="min-width:170px;">
+            <div style="font-weight:800;font-size:12px;">${badgeLabel} → ${safeDest}${safeName}</div>
+            <div style="font-size:10px;opacity:0.78;">${escapeHtml(train.carrier)}</div>
             <div style="font-size:11px;margin-top:2px;">Następna: <strong>${safeNext}</strong> (${escapeHtml(train.nextArrivalTime)})</div>
             <div style="font-size:11px;margin-top:2px;color:${(train.delayMinutes ?? 0) >= 5 ? "#dc2626" : "#059669"};font-weight:700;">${escapeHtml(delayBadge)} · kliknij szczegóły</div>
           </div>`,
@@ -343,15 +399,191 @@ export function RailMap({
 
   const selectedTrainMeta = filteredTrains.find((t) => t.tripId === selectedTrainId) ?? null;
 
+  const detailContent = selectedTrainId ? (
+    <>
+      <div className="flex items-start justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-elevated) px-3.5 py-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              style={{ backgroundColor: selectedDetail?.colorHex ?? selectedTrainMeta?.colorHex ?? "#EA580C" }}
+              className="rounded-md px-2 py-0.5 text-xs font-bold text-white"
+            >
+              {selectedDetail?.line ?? selectedTrainMeta?.line ?? "…"}
+            </span>
+            {(selectedDetail?.trainCode ?? selectedTrainMeta?.trainCode) && (
+              <span className="rounded-md border border-(--border-strong) bg-(--bg-card) px-1.5 py-0.5 font-mono text-[11px] font-bold text-foreground">
+                {selectedDetail?.trainCode ?? selectedTrainMeta?.trainCode}
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1 rounded-md border border-(--border-subtle) bg-(--bg-card) px-1.5 py-0.5 text-[10px] font-semibold text-(--text-secondary)">
+              {selectedDetail?.isReplacementBus || selectedTrainMeta?.isReplacementBus ? (
+                <Bus className="size-3 text-[#818CF8]" />
+              ) : selectedDetail?.isCrossBorderDe || selectedTrainMeta?.isCrossBorderDe ? (
+                <Globe className="size-3 text-[#FB7185]" />
+              ) : (
+                <TrainFront className="size-3 text-[#FB923C]" />
+              )}
+              <span>{selectedDetail?.carrier ?? selectedTrainMeta?.carrier ?? "Kolej"}</span>
+            </span>
+          </div>
+
+          <h3 className="mt-1.5 truncate text-sm font-bold text-foreground">
+            {selectedDetail?.destination ?? selectedTrainMeta?.destination ?? "Pociąg pasażerski"}
+            {(selectedDetail?.trainName ?? selectedTrainMeta?.trainName) && (
+              <span className="ml-1.5 font-medium text-(--text-secondary)">
+                · {selectedDetail?.trainName ?? selectedTrainMeta?.trainName}
+              </span>
+            )}
+          </h3>
+
+          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-(--text-secondary) tabular-nums">
+            {selectedDetail ? (
+              <>
+                <span>
+                  {selectedDetail.originStation} ({selectedDetail.departureTime}) → {selectedDetail.finalStation} (
+                  {selectedDetail.arrivalTime})
+                </span>
+                <span>· {selectedDetail.stopsTotal} stacji w regionie</span>
+              </>
+            ) : selectedTrainMeta ? (
+              <span>
+                Odcinek: <strong className="text-foreground">{selectedTrainMeta.previousStop}</strong> →{" "}
+                <strong className="text-foreground">{selectedTrainMeta.nextStop}</strong>
+              </span>
+            ) : null}
+          </div>
+
+          {(() => {
+            const delay = selectedDetail?.delayMinutes ?? selectedTrainMeta?.delayMinutes ?? null;
+            return (
+              <div className="mt-1.5 flex items-center gap-2 text-[11px]">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-bold tabular-nums ${
+                    delay === null
+                      ? "bg-(--bg-card) text-(--text-secondary)"
+                      : delay >= 5
+                        ? "bg-(--danger-soft) text-(--danger-text)"
+                        : delay > 0
+                          ? "bg-(--warn-soft) text-(--warn-text)"
+                          : "bg-(--accent-soft) text-(--accent-text)"
+                  }`}
+                >
+                  <Clock className="size-3" />
+                  <span>
+                    {delay === null
+                      ? "Wg rozkładu PKP PLK"
+                      : delay > 0
+                        ? `Opóźnienie +${delay} min (PLK)`
+                        : delay < 0
+                          ? `${delay} min przed czasem`
+                          : "Na czas (PKP PLK)"}
+                  </span>
+                </span>
+                {selectedDetail && selectedDetail.stopsRemaining > 0 && (
+                  <span className="text-(--text-muted) tabular-nums">
+                    Pozostało {selectedDetail.stopsRemaining} stacji
+                  </span>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+        <button
+          type="button"
+          onClick={handleCloseDetail}
+          aria-label="Zamknij szczegóły pociągu"
+          className="rounded-lg p-1.5 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-foreground"
+        >
+          <X className="size-4" strokeWidth={2} />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        {loadingDetail && !selectedDetail ? (
+          <p className="flex items-center gap-2 py-6 text-xs text-(--text-secondary)">
+            <Loader2 className="size-4 animate-spin" />
+            <span>Ładuję trasę i stacje pociągu…</span>
+          </p>
+        ) : !selectedDetail ? (
+          <p className="py-4 text-xs text-(--text-secondary)">Nie udało się wczytać rozkładu tego kursu.</p>
+        ) : (
+          <ol className="space-y-1">
+            {selectedDetail.stops.map((st) => {
+              const matchedSummary = stations.find((s) => s.name.toLowerCase() === st.name.toLowerCase());
+              const plat = formatStopPlatformLabel(st.stopId, st.platformCode);
+              return (
+                <li key={`${st.sequence}-${st.stopId}`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (matchedSummary) {
+                        triggerHaptic("selection");
+                        handleCloseDetail();
+                        onSelectStation(matchedSummary);
+                      }
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                      st.isNext
+                        ? "border border-(--accent-border) bg-(--accent-soft)"
+                        : st.passed
+                          ? "opacity-55 hover:bg-(--bg-elevated)"
+                          : "hover:bg-(--bg-elevated)"
+                    }`}
+                  >
+                    <span
+                      style={
+                        !st.cancelled && !st.isNext && !st.passed
+                          ? { backgroundColor: selectedDetail.colorHex }
+                          : undefined
+                      }
+                      className={`size-2.5 shrink-0 rounded-full ${
+                        st.cancelled
+                          ? "bg-[#EF4444]"
+                          : st.isNext
+                            ? "bg-(--accent)"
+                            : st.passed
+                              ? "bg-(--text-muted)"
+                              : ""
+                      }`}
+                    />
+                    <span className="w-11 shrink-0 font-bold text-foreground tabular-nums">{st.actualTime}</span>
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`truncate font-semibold ${
+                          st.cancelled ? "text-(--danger-text) line-through" : "text-foreground"
+                        }`}
+                      >
+                        {st.name}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-(--text-secondary)">
+                        {plat && <span className="font-mono">{plat}</span>}
+                        {st.delayMinutes !== null && st.delayMinutes > 0 && (
+                          <span className="font-bold text-(--danger-text)">+{st.delayMinutes} min</span>
+                        )}
+                        {st.isNext && <span className="font-bold text-(--accent-text)">Następna stacja</span>}
+                      </div>
+                    </div>
+                    {matchedSummary && <ChevronRight className="size-3.5 shrink-0 text-(--text-muted)" />}
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
+    </>
+  ) : null;
+
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-1 text-xs font-semibold">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-1 text-xs font-semibold">
           {(
             [
               { id: "all", label: `Wszystkie (${liveData?.trains.length ?? 0})` },
               { id: "pr", label: "Polregio / SKM" },
-              { id: "ic", label: "PKP Intercity" },
+              { id: "ic", label: "PKP IC" },
+              { id: "de", label: "PL ↔ DE" },
             ] as const
           ).map((f) => (
             <button
@@ -360,7 +592,11 @@ export function RailMap({
               onClick={() => setOperatorFilter(f.id)}
               className={`rounded-lg px-2.5 py-1 transition ${
                 operatorFilter === f.id
-                  ? "bg-[#EA580C] text-white"
+                  ? f.id === "ic"
+                    ? "bg-[#2563EB] text-white"
+                    : f.id === "de"
+                      ? "bg-[#E11D48] text-white"
+                      : "bg-[#EA580C] text-white"
                   : "text-(--text-secondary) hover:text-foreground"
               }`}
             >
@@ -380,7 +616,31 @@ export function RailMap({
         </button>
       </div>
 
-      <div className={selectedTrainId ? "grid gap-3 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start" : ""}>
+      {/* Czytelna legenda kolorów na mapie kolei */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] text-(--text-secondary)">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-2.5 rounded-sm bg-[#EA580C]" />
+          <span>Polregio</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-2.5 rounded-sm bg-[#059669]" />
+          <span>SKM Szczecin</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-2.5 rounded-sm bg-[#2563EB]" />
+          <span>PKP Intercity</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-2.5 rounded-sm bg-[#E11D48]" />
+          <span>PL ↔ DE (Niemcy)</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-2.5 rounded-sm bg-[#6366F1]" />
+          <span>ZKA (autobus zastępczy)</span>
+        </span>
+      </div>
+
+      <div className={selectedTrainId ? "grid gap-3 lg:grid-cols-[minmax(0,1fr)_370px] lg:items-start" : ""}>
         <div className="relative overflow-hidden rounded-2xl border border-(--border-subtle) bg-(--bg-card)">
           <div
             ref={containerRef}
@@ -407,129 +667,39 @@ export function RailMap({
           </div>
         </div>
 
-        {/* Panel szczegółów klikniętego pociągu (analogiczny do panelu pojazdu na /na-zywo!) */}
+        {/* DESKTOP (lg+): boczny panel szczegółów klikniętego pociągu */}
         {selectedTrainId && (
-          <aside className="flex max-h-[62dvh] flex-col overflow-hidden rounded-2xl border border-(--border-strong) bg-(--bg-card)">
-            <div className="flex items-start justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-elevated) px-3.5 py-3">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span
-                    className={`rounded-md px-2 py-0.5 text-xs font-bold ${lineSolidBadgeClass(
-                      selectedDetail?.line ?? selectedTrainMeta?.line ?? "REG",
-                      "TRAIN",
-                    )}`}
-                  >
-                    {selectedDetail?.line ?? selectedTrainMeta?.line ?? "…"}
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-md border border-(--border-subtle) bg-(--bg-card) px-1.5 py-0.5 text-[10px] font-semibold text-(--text-secondary)">
-                    {selectedDetail?.isReplacementBus || selectedTrainMeta?.isReplacementBus ? (
-                      <Bus className="size-3 text-[#818CF8]" />
-                    ) : (
-                      <TrainFront className="size-3 text-[#FB923C]" />
-                    )}
-                    <span>{selectedDetail?.carrier ?? selectedTrainMeta?.carrier ?? "Kolej"}</span>
-                  </span>
-                </div>
-                <h3 className="mt-1 truncate text-sm font-bold text-foreground">
-                  {selectedDetail?.headsign ?? selectedTrainMeta?.headsign ?? "Pociąg pasażerski"}
-                </h3>
-                {selectedTrainMeta && (
-                  <p className="mt-0.5 text-[11px] text-(--text-secondary) tabular-nums">
-                    {selectedTrainMeta.status === "boarding" ? "Na stacji:" : "Odcinek:"}{" "}
-                    <strong className="text-foreground">{selectedTrainMeta.previousStop}</strong> →{" "}
-                    <strong className="text-foreground">{selectedTrainMeta.nextStop}</strong>
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={handleCloseDetail}
-                aria-label="Zamknij szczegóły pociągu"
-                className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-foreground"
-              >
-                <X className="size-4" strokeWidth={2} />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-3">
-              {loadingDetail && !selectedDetail ? (
-                <p className="flex items-center gap-2 py-6 text-xs text-(--text-secondary)">
-                  <Loader2 className="size-4 animate-spin" />
-                  <span>Ładuję trasę i stacje pociągu…</span>
-                </p>
-              ) : !selectedDetail ? (
-                <p className="py-4 text-xs text-(--text-secondary)">Nie udało się wczytać rozkładu tego kursu.</p>
-              ) : (
-                <ol className="space-y-1">
-                  {selectedDetail.stops.map((st) => {
-                    const matchedSummary = stations.find((s) => s.name.toLowerCase() === st.name.toLowerCase());
-                    const plat = formatStopPlatformLabel(st.stopId, st.platformCode);
-                    return (
-                      <li key={`${st.sequence}-${st.stopId}`}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (matchedSummary) {
-                              triggerHaptic("selection");
-                              onSelectStation(matchedSummary);
-                            }
-                          }}
-                          className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition ${
-                            st.isNext
-                              ? "border border-(--accent-border) bg-(--accent-soft)"
-                              : st.passed
-                                ? "opacity-55 hover:bg-(--bg-elevated)"
-                                : "hover:bg-(--bg-elevated)"
-                          }`}
-                        >
-                          <span
-                            className={`size-2.5 shrink-0 rounded-full ${
-                              st.cancelled
-                                ? "bg-[#EF4444]"
-                                : st.isNext
-                                  ? "bg-(--accent)"
-                                  : st.passed
-                                    ? "bg-(--text-muted)"
-                                    : "bg-[#EA580C]"
-                            }`}
-                          />
-                          <span className="w-11 shrink-0 font-bold text-foreground tabular-nums">
-                            {st.actualTime}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <p
-                              className={`truncate font-semibold ${
-                                st.cancelled ? "text-(--danger-text) line-through" : "text-foreground"
-                              }`}
-                            >
-                              {st.name}
-                            </p>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-(--text-secondary)">
-                              {plat && <span className="font-mono">{plat}</span>}
-                              {st.delayMinutes !== null && st.delayMinutes > 0 && (
-                                <span className="font-bold text-(--danger-text)">+{st.delayMinutes} min</span>
-                              )}
-                              {st.isNext && <span className="font-bold text-(--accent-text)">Następna stacja</span>}
-                            </div>
-                          </div>
-                          {matchedSummary && <ChevronRight className="size-3.5 shrink-0 text-(--text-muted)" />}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ol>
-              )}
-            </div>
+          <aside className="hidden max-h-[62dvh] flex-col overflow-hidden rounded-2xl border border-(--border-strong) bg-(--bg-card) lg:flex">
+            {detailContent}
           </aside>
         )}
       </div>
 
+      {/* MOBILE (< lg): natywny wysuwany Bottom Sheet nad mapą — od razu widoczny BEZ żadnego scrollowania! */}
+      {selectedTrainId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Szczegóły pociągu"
+          className="fixed inset-0 z-50 flex items-end bg-black/45 backdrop-blur-[1px] lg:hidden"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) handleCloseDetail();
+          }}
+        >
+          <div className="flex max-h-[70dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-(--border-strong) bg-(--bg-card) shadow-2xl">
+            <div className="flex justify-center pt-2 pb-1">
+              <span className="h-1 w-10 rounded-full bg-(--border-strong)" />
+            </div>
+            {detailContent}
+          </div>
+        </div>
+      )}
+
       <p className="flex items-start gap-1.5 px-1 text-[11px] text-(--text-muted)">
         <Info className="mt-0.5 size-3.5 shrink-0" strokeWidth={2} />
         <span>
-          PKP PLK nie udostępnia publicznego GPS pociągów — pozycje wyznaczane są dokładnie po przebiegu torów na bazie
-          rozkładu i rzeczywistych opóźnień GTFS-RT (odświeżane co 30 s). Kliknij pociąg, aby zobaczyć pełną trasę i
-          stacje, lub kliknij dworzec, aby otworzyć tablicę odjazdów.
+          Sieć obejmuje woj. zachodniopomorskie i korytarze przygraniczne do Niemiec (Pasewalk / Angermünde). Pozycje
+          wyznaczane są dokładnie po przebiegu torów z rozkładu PKP PLK i opóźnień GTFS-RT (odświeżane co 30 s).
         </span>
       </p>
     </div>
