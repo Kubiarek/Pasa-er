@@ -5,8 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CalendarClock,
-  ChevronDown,
-  ChevronUp,
+  ChevronRight,
   LocateFixed,
   Navigation,
   RefreshCw,
@@ -15,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 
-import type { DetailJourney } from "@/components/journey-details-modal";
+import { JourneyDetailsModal, type DetailJourney } from "@/components/journey-details-modal";
 import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
 import { closeLiveTripNotification, syncLiveTripNotification } from "@/lib/live-activity-bridge";
 import { triggerHaptic } from "@/lib/native-bridge";
@@ -121,7 +120,8 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
   const [plannedTrips, setPlannedTrips] = useState<PlannedTrip[]>([]);
   const [prefs, setPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFS);
   const [nowMs, setNowMs] = useState<number>(0);
-  const [expanded, setExpanded] = useState(variant === "embedded");
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [confirmStop, setConfirmStop] = useState(false);
 
   const [userGps, setUserGps] = useState<{ lat: number; lon: number; accuracy: number } | null>(null);
   const [liveDelayByTripId, setLiveDelayByTripId] = useState<Record<string, number | null>>({});
@@ -144,6 +144,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
       setMissedAlts(null);
       setIncidents([]);
       setLiveDelayByTripId({});
+      setConfirmStop(false);
     });
     const u2 = subscribePlannedTrips(() => setPlannedTrips(readPlannedTrips()));
     const u3 = subscribeNotificationPrefs(() => setPrefs(readNotificationPrefs()));
@@ -253,7 +254,27 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
     [liveDelayByTripId, trip, userGps],
   );
 
-  // Słuchaj kliknięć w akcje przypiętego powiadomienia Service Workera („Nie zdążyłem” / „Zakończ”)
+  // Jeśli użytkownik kliknął powiadomienie z telefonu (URL ?active=1 lub ?missed=1) -> otwórz od razu trasę / alternatywę!
+  useEffect(() => {
+    if (!shouldRunWatchers || !trip || typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get("active") === "1") {
+      const t = window.setTimeout(() => setDetailOpen(true), 0);
+      sp.delete("active");
+      const clean = sp.toString();
+      window.history.replaceState(null, "", clean ? `${window.location.pathname}?${clean}` : window.location.pathname);
+      return () => window.clearTimeout(t);
+    }
+    if (sp.get("missed") === "1") {
+      const t = window.setTimeout(() => void handleMissedConnection(), 0);
+      sp.delete("missed");
+      const clean = sp.toString();
+      window.history.replaceState(null, "", clean ? `${window.location.pathname}?${clean}` : window.location.pathname);
+      return () => window.clearTimeout(t);
+    }
+  }, [handleMissedConnection, shouldRunWatchers, trip]);
+
+  // Słuchaj kliknięć w akcje przypiętego powiadomienia Service Workera („Nie zdążyłem” / „Zakończ” / otwórz trasę)
   useEffect(() => {
     if (!shouldRunWatchers || typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
     const onMessage = (event: MessageEvent) => {
@@ -262,6 +283,8 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
         stopActiveTrip();
       } else if (msgType === "PASAZER_TRIGGER_MISSED") {
         void handleMissedConnection();
+      } else if (msgType === "PASAZER_OPEN_ACTIVE_TRIP") {
+        setDetailOpen(true);
       }
     };
     navigator.serviceWorker.addEventListener("message", onMessage);
@@ -526,12 +549,16 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
     <div className="space-y-2">
       {trip && currentLeg && prog && (
         <div className="space-y-2">
-          {/* Wiersz 1: Linia + Cel + Czas pozostały + Zwiń/Zakończ — nigdy nie ścina nazwy celu! */}
+          {/* Wiersz 1: Kliknięcie otwiera PEŁNE SZCZEGÓŁY I MAPĘ trasy (zero przepisywania w planerze!) */}
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => setExpanded((p) => !p)}
-              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              onClick={() => {
+                triggerHaptic("light");
+                setDetailOpen(true);
+              }}
+              title="Otwórz pełną trasę, przystanki i mapę przesiadek"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-xl py-0.5 text-left transition hover:opacity-90"
             >
               <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-(--accent) text-white">
                 <Navigation className="size-3.5" strokeWidth={2.2} />
@@ -561,18 +588,22 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                   )}
                 </p>
               </div>
-              {expanded ? (
-                <ChevronUp className="size-4 shrink-0 text-(--text-muted)" strokeWidth={2} />
-              ) : (
-                <ChevronDown className="size-4 shrink-0 text-(--text-muted)" strokeWidth={2} />
-              )}
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-(--accent-text)">
+                <span className="hidden sm:inline">Trasa</span>
+                <ChevronRight className="size-4" strokeWidth={2.2} />
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => {
-                triggerHaptic("light");
-                stopActiveTrip();
+                if (prog.isFinished) {
+                  triggerHaptic("light");
+                  stopActiveTrip();
+                } else {
+                  triggerHaptic("selection");
+                  setConfirmStop((prev) => !prev);
+                }
               }}
               aria-label="Zakończ śledzenie przejazdu"
               title="Zakończ śledzenie"
@@ -582,6 +613,33 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               <span className="hidden sm:inline">Zakończ</span>
             </button>
           </div>
+
+          {/* Potwierdzenie przerwania aktywnej podróży (chroni przed przypadkowym zamknięciem!) */}
+          {confirmStop && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2 text-xs">
+              <span className="font-semibold text-(--danger-text)">Czy na pewno zakończyć aktywną podróż?</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmStop(false)}
+                  className="rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-1 text-[11px] font-semibold text-foreground"
+                >
+                  Jedź dalej
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("warning");
+                    setConfirmStop(false);
+                    stopActiveTrip();
+                  }}
+                  className="rounded-lg bg-[#DC2626] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#B91C1C]"
+                >
+                  Tak, zakończ
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Wiersz 2: Czytelny status GPS/etapu + przycisk „Nie zdążyłem” z pełną szerokością */}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -628,35 +686,6 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               className="absolute top-1/2 z-10 size-2.5 -translate-y-1/2 rounded-full border-2 border-white bg-foreground shadow"
             />
           </div>
-
-          {expanded && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-(--text-secondary)">
-              {legs.map((leg, i) => (
-                <span
-                  key={`${leg.tripExternalId}-step-${i}`}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 tabular-nums ${
-                    i === currentLegIdx
-                      ? "border-(--accent-border) bg-(--accent-soft) text-foreground"
-                      : "border-(--border-subtle) bg-(--bg-elevated)"
-                  }`}
-                >
-                  <span
-                    className={`rounded px-1 py-px text-[10px] font-bold ${lineSolidBadgeClass(
-                      leg.line,
-                      leg.mode,
-                      Boolean(leg.onDemand),
-                    )}`}
-                  >
-                    {leg.line}
-                  </span>
-                  <span className="font-semibold text-foreground">{toClock(leg.departureSeconds)}</span>
-                  <span>
-                    {leg.board.name} → {leg.alight.name}
-                  </span>
-                </span>
-              ))}
-            </div>
-          )}
 
           {/* Alternatywy po „Nie zdążyłem” */}
           {missedAlts && (
@@ -868,21 +897,50 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
     </div>
   );
 
+  const modalNode =
+    detailOpen && trip ? (
+      <JourneyDetailsModal
+        journey={trip.journey}
+        originLabel={trip.originLabel}
+        destinationLabel={trip.destinationLabel}
+        originPoint={trip.originPoint}
+        destinationPoint={trip.destinationPoint}
+        originCoord={
+          typeof trip.originPoint?.latitude === "number" && typeof trip.originPoint?.longitude === "number"
+            ? [trip.originPoint.latitude, trip.originPoint.longitude]
+            : null
+        }
+        destCoord={
+          typeof trip.destinationPoint?.latitude === "number" && typeof trip.destinationPoint?.longitude === "number"
+            ? [trip.destinationPoint.latitude, trip.destinationPoint.longitude]
+            : null
+        }
+        mode={trip.mode}
+        onClose={() => setDetailOpen(false)}
+      />
+    ) : null;
+
   if (variant === "embedded") {
     return (
-      <div className="rounded-2xl border border-(--accent-border) bg-(--bg-card) p-3.5 shadow-sm">
-        <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-(--accent-text)">
-          <span className="size-2 rounded-full bg-(--accent) animate-pulse" />
-          <span>Aktywna podróż na żywo</span>
-        </p>
-        {innerContent}
-      </div>
+      <>
+        <div className="rounded-2xl border border-(--accent-border) bg-(--bg-card) p-3.5 shadow-sm">
+          <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-(--accent-text)">
+            <span className="size-2 rounded-full bg-(--accent) animate-pulse" />
+            <span>Aktywna podróż na żywo</span>
+          </p>
+          {innerContent}
+        </div>
+        {modalNode}
+      </>
     );
   }
 
   return (
-    <div className="border-b border-(--border-subtle) bg-(--bg-card)">
-      <div className="mx-auto max-w-7xl px-3.5 py-2.5 sm:px-6 lg:px-8">{innerContent}</div>
-    </div>
+    <>
+      <div className="border-b border-(--border-subtle) bg-(--bg-card)">
+        <div className="mx-auto max-w-7xl px-3.5 py-2.5 sm:px-6 lg:px-8">{innerContent}</div>
+      </div>
+      {modalNode}
+    </>
   );
 }

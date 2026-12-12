@@ -67,12 +67,14 @@ import { currentWarsawSeconds, formatDepartureRelative, type RelativeDepartureBa
 import { lineSoftBadgeClass, lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
 import {
-  isJourneyImmediate,
+  canStartActiveTripNow,
   isJourneyPlanned,
   journeyIdentityKey,
+  readActiveTrip,
   removePlannedTrip,
   savePlannedTrip,
   startActiveTrip,
+  subscribeActiveTrip,
   subscribePlannedTrips,
 } from "@/lib/trip-tracker";
 import { searchSzczecinPois } from "@/lib/zditm/szczecin-poi";
@@ -1388,12 +1390,21 @@ export function JourneyPlanner() {
 
   const [savedRouteTick, setSavedRouteTick] = useState(0);
   const [plannedTick, setPlannedTick] = useState(0);
+  const [activeTripKey, setActiveTripKey] = useState<string | null>(null);
   useEffect(() => {
-    const u1 = subscribeSavedRoutes(() => setSavedRouteTick((t) => t + 1));
-    const u2 = subscribePlannedTrips(() => setPlannedTick((t) => t + 1));
+    const syncActive = () => {
+      const active = readActiveTrip();
+      setActiveTripKey(active ? journeyIdentityKey(active.journey) : null);
+    };
+    const t = window.setTimeout(syncActive, 0);
+    const u1 = subscribeSavedRoutes(() => setSavedRouteTick((n) => n + 1));
+    const u2 = subscribePlannedTrips(() => setPlannedTick((n) => n + 1));
+    const u3 = subscribeActiveTrip(syncActive);
     return () => {
+      window.clearTimeout(t);
       u1();
       u2();
+      u3();
     };
   }, []);
   const canSaveCurrentRoute = Boolean(
@@ -2238,6 +2249,7 @@ export function JourneyPlanner() {
                   const relBadge = formatJourneyRelative(journey, todayKey, nowSec);
                   const isDeparted = relBadge?.state === "past";
                   const isSelectedOnDesktop = index === selectedDesktopIdx;
+                  const isActiveCard = activeTripKey === journeyIdentityKey(journey);
                   const crossesMidnight = Boolean(
                     journey.departureDate && journey.arrivalDate && journey.arrivalDate !== journey.departureDate,
                   );
@@ -2323,6 +2335,12 @@ export function JourneyPlanner() {
                         </div>
 
                         <div className="flex shrink-0 items-center gap-1.5">
+                          {isActiveCard && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-(--accent) px-2 py-0.5 text-[11px] font-bold text-white">
+                              <span className="size-1.5 rounded-full bg-white animate-pulse" />
+                              <span>Jedziesz</span>
+                            </span>
+                          )}
                           {punctuality && (
                             <span
                               className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
@@ -2576,37 +2594,29 @@ export function JourneyPlanner() {
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               {(() => {
-                const immediate = isJourneyImmediate(desktopSelectedJourney);
+                const deskKey = journeyIdentityKey(desktopSelectedJourney);
+                const isActiveDesk = activeTripKey === deskKey;
+                const elig = canStartActiveTripNow(desktopSelectedJourney);
                 const planned = plannedTick >= 0 && isJourneyPlanned(desktopSelectedJourney);
-                return immediate ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      startActiveTrip({
-                        originLabel: data.origin.label,
-                        destinationLabel: data.destination.label,
-                        originPoint: data.origin,
-                        destinationPoint: data.destination,
-                        mode: data.mode,
-                        journey: desktopSelectedJourney,
-                      });
-                      triggerHaptic("success");
-                    }}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-(--accent-border) bg-(--accent-soft) px-2.5 text-xs font-bold text-(--accent-text) transition hover:bg-(--accent) hover:text-white"
-                  >
-                    <Navigation className="size-3.5" strokeWidth={2.2} />
-                    <span>Jedź</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const key = journeyIdentityKey(desktopSelectedJourney);
-                      if (planned) {
-                        removePlannedTrip(key);
-                        triggerHaptic("light");
-                      } else {
-                        savePlannedTrip({
+                if (isActiveDesk) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedModal({ journey: desktopSelectedJourney, tab: "stops" })}
+                      title="Ta trasa jest aktywnie śledzona (kliknij, aby zobaczyć szczegóły lub zakończyć)"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-(--accent) bg-(--accent) px-2.5 text-xs font-bold text-white transition hover:bg-(--accent-hover)"
+                    >
+                      <span className="size-2 rounded-full bg-white animate-pulse" />
+                      <span>Jedziesz</span>
+                    </button>
+                  );
+                }
+                if (elig.allowed) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = startActiveTrip({
                           originLabel: data.origin.label,
                           destinationLabel: data.destination.label,
                           originPoint: data.origin,
@@ -2614,23 +2624,51 @@ export function JourneyPlanner() {
                           mode: data.mode,
                           journey: desktopSelectedJourney,
                         });
-                        triggerHaptic("success");
-                      }
-                    }}
-                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition ${
-                      planned
-                        ? "border-(--accent) bg-(--accent) text-white"
-                        : "border-(--accent-border) bg-(--accent-soft) text-(--accent-text) hover:bg-(--accent) hover:text-white"
-                    }`}
-                  >
-                    {planned ? (
-                      <CalendarCheck className="size-3.5" strokeWidth={2.2} />
-                    ) : (
-                      <CalendarClock className="size-3.5" strokeWidth={2.2} />
-                    )}
-                    <span>{planned ? "Zaplanowano" : "Zaplanuj"}</span>
-                  </button>
-                );
+                        triggerHaptic(res.ok ? "success" : "warning");
+                      }}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-(--accent-border) bg-(--accent-soft) px-2.5 text-xs font-bold text-(--accent-text) transition hover:bg-(--accent) hover:text-white"
+                    >
+                      <Navigation className="size-3.5" strokeWidth={2.2} />
+                      <span>{elig.inProgress ? "Śledź" : "Jedź"}</span>
+                    </button>
+                  );
+                }
+                if (elig.reason === "too-early") {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (planned) {
+                          removePlannedTrip(deskKey);
+                          triggerHaptic("light");
+                        } else {
+                          savePlannedTrip({
+                            originLabel: data.origin.label,
+                            destinationLabel: data.destination.label,
+                            originPoint: data.origin,
+                            destinationPoint: data.destination,
+                            mode: data.mode,
+                            journey: desktopSelectedJourney,
+                          });
+                          triggerHaptic("success");
+                        }
+                      }}
+                      className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition ${
+                        planned
+                          ? "border-(--accent) bg-(--accent) text-white"
+                          : "border-(--accent-border) bg-(--accent-soft) text-(--accent-text) hover:bg-(--accent) hover:text-white"
+                      }`}
+                    >
+                      {planned ? (
+                        <CalendarCheck className="size-3.5" strokeWidth={2.2} />
+                      ) : (
+                        <CalendarClock className="size-3.5" strokeWidth={2.2} />
+                      )}
+                      <span>{planned ? "Zaplanowano" : "Zaplanuj"}</span>
+                    </button>
+                  );
+                }
+                return null;
               })()}
               <button
                 type="button"

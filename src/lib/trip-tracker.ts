@@ -104,23 +104,26 @@ export function computeJourneyEpochMs(dateKey: string | undefined, secondsFromMi
 
 /**
  * Sprawdza ściśle kalendarzowo (w UTC epoch ms), czy daną trasę można uruchomić w trybie „Jedź” TERAZ.
- * Blokuje uruchamianie przejazdów na jutro / pojutrze (np. > 45 min do odjazdu) oraz przejazdów zakończonych.
+ * - Zezwala dla kursów startujących za <= 45 min ORAZ dla kursów właśnie będących w trasie (np. wsiadasz na przystanku pośrednim!).
+ * - Blokuje kursy przyszłe (> 45 min / jutro / pojutrze -> wtedy „Zaplanuj”) oraz kursy zakończone (z przeszłości -> brak „Jedź”).
  */
 export function canStartActiveTripNow(
   journey: DetailJourney,
   nowMs: number = Date.now(),
-): { allowed: true } | { allowed: false; reason: "too-early" | "expired"; minutesUntil: number } {
+):
+  | { allowed: true; inProgress: boolean }
+  | { allowed: false; reason: "too-early" | "expired"; minutesUntil: number } {
   const depMs = computeJourneyEpochMs(journey.serviceDate, journey.totalDepartureSeconds);
   const arrMs = computeJourneyEpochMs(journey.serviceDate, journey.totalArrivalSeconds);
   const minutesUntil = Math.round((depMs - nowMs) / 60_000);
 
-  if (arrMs + 15 * 60_000 < nowMs) {
+  if (arrMs <= nowMs) {
     return { allowed: false, reason: "expired", minutesUntil };
   }
   if (depMs - nowMs > ACTIVE_TRIP_LEAD_MINUTES * 60_000) {
     return { allowed: false, reason: "too-early", minutesUntil };
   }
-  return { allowed: true };
+  return { allowed: true, inProgress: depMs <= nowMs };
 }
 
 export function isJourneyImmediate(journey: DetailJourney, nowMs: number = Date.now()): boolean {

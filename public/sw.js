@@ -58,13 +58,20 @@ self.addEventListener("notificationclick", (event) => {
     return;
   }
 
-  const targetUrl = action === "missed" ? "/zaplanowane?missed=1" : (event.notification.data?.url || "/zaplanowane");
+  const targetUrl =
+    action === "missed"
+      ? "/zaplanowane?missed=1"
+      : event.notification.tag === "pasazer-active-trip"
+        ? "/zaplanowane?active=1"
+        : (event.notification.data?.url || "/zaplanowane");
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ("focus" in client) {
           if (action === "missed") {
             client.postMessage({ type: "PASAZER_TRIGGER_MISSED" });
+          } else if (event.notification.tag === "pasazer-active-trip") {
+            client.postMessage({ type: "PASAZER_OPEN_ACTIVE_TRIP" });
           }
           return client.focus();
         }

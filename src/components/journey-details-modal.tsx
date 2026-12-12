@@ -26,7 +26,7 @@ import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
 import { formatStopPlatformLabel } from "@/lib/rail/config";
 import {
-  isJourneyImmediate,
+  canStartActiveTripNow,
   isJourneyPlanned,
   journeyIdentityKey,
   readActiveTrip,
@@ -163,8 +163,11 @@ export function JourneyDetailsModal({
   const [mapExpanded, setMapExpanded] = useState(initialTab === "map");
   const [ticketOpen, setTicketOpen] = useState(false);
   const [isTrackingThis, setIsTrackingThis] = useState(false);
+  const [confirmStopOpen, setConfirmStopOpen] = useState(false);
   const [isPlannedThis, setIsPlannedThis] = useState(false);
-  const [immediateMode, setImmediateMode] = useState(true);
+  const [startEligibility, setStartEligibility] = useState<
+    { allowed: true; inProgress: boolean } | { allowed: false; reason: "too-early" | "expired"; minutesUntil: number }
+  >({ allowed: true, inProgress: false });
   const [planBState, setPlanBState] = useState<
     Record<number, { loading: boolean; items: PlanBAlternative[]; error?: string }>
   >({});
@@ -175,7 +178,7 @@ export function JourneyDetailsModal({
       const key = journeyIdentityKey(journey);
       setIsTrackingThis(Boolean(active && journeyIdentityKey(active.journey) === key));
       setIsPlannedThis(isJourneyPlanned(journey));
-      setImmediateMode(isJourneyImmediate(journey));
+      setStartEligibility(canStartActiveTripNow(journey));
     };
     const t = window.setTimeout(sync, 0);
     const u1 = subscribeActiveTrip(sync);
@@ -286,54 +289,58 @@ export function JourneyDetailsModal({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              {immediateMode ? (
+              {isTrackingThis ? (
                 <button
                   type="button"
                   onClick={() => {
-                    if (isTrackingThis) {
-                      stopActiveTrip();
-                      setIsTrackingThis(false);
-                      triggerHaptic("light");
+                    triggerHaptic("selection");
+                    setConfirmStopOpen((prev) => !prev);
+                  }}
+                  title="Trasa jest aktywnie śledzona (kliknij, jeśli chcesz zakończyć jazdę)"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-(--accent) bg-(--accent) px-3 text-xs font-bold text-white shadow-xs transition hover:bg-(--accent-hover)"
+                >
+                  <span className="size-2 rounded-full bg-white animate-pulse" />
+                  <span>Jedziesz</span>
+                </button>
+              ) : startEligibility.allowed ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = startActiveTrip({
+                      originLabel,
+                      destinationLabel,
+                      originPoint:
+                        originPoint ??
+                        (originCoord
+                          ? { label: originLabel, latitude: originCoord[0], longitude: originCoord[1] }
+                          : { label: originLabel }),
+                      destinationPoint:
+                        destinationPoint ??
+                        (destCoord
+                          ? { label: destinationLabel, latitude: destCoord[0], longitude: destCoord[1] }
+                          : { label: destinationLabel }),
+                      mode,
+                      journey,
+                    });
+                    if (res.ok) {
+                      setIsTrackingThis(true);
+                      setConfirmStopOpen(false);
+                      triggerHaptic("success");
                     } else {
-                      const res = startActiveTrip({
-                        originLabel,
-                        destinationLabel,
-                        originPoint:
-                          originPoint ??
-                          (originCoord
-                            ? { label: originLabel, latitude: originCoord[0], longitude: originCoord[1] }
-                            : { label: originLabel }),
-                        destinationPoint:
-                          destinationPoint ??
-                          (destCoord
-                            ? { label: destinationLabel, latitude: destCoord[0], longitude: destCoord[1] }
-                            : { label: destinationLabel }),
-                        mode,
-                        journey,
-                      });
-                      if (res.ok) {
-                        setIsTrackingThis(true);
-                        triggerHaptic("success");
-                      } else {
-                        triggerHaptic("warning");
-                      }
+                      triggerHaptic("warning");
                     }
                   }}
                   title={
-                    isTrackingThis
-                      ? "Zatrzymaj śledzenie przejazdu"
+                    startEligibility.inProgress
+                      ? "Kurs jest już w trasie — włącz śledzenie do końca podróży"
                       : "Rozpocznij jazdę — pasek postępu, GPS, przesiadki i szybkie „Nie zdążyłem”"
                   }
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
-                    isTrackingThis
-                      ? "border-(--accent) bg-(--accent) text-white"
-                      : "border-(--accent-border) bg-(--accent-soft) text-(--accent-text) hover:bg-(--accent) hover:text-white"
-                  }`}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-(--accent-border) bg-(--accent-soft) px-3 text-xs font-bold text-(--accent-text) transition hover:bg-(--accent) hover:text-white"
                 >
                   <Navigation className="size-3.5" strokeWidth={2.2} />
-                  <span>{isTrackingThis ? "Jedziesz" : "Jedź"}</span>
+                  <span>{startEligibility.inProgress ? "Śledź" : "Jedź"}</span>
                 </button>
-              ) : (
+              ) : startEligibility.reason === "too-early" ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -381,7 +388,7 @@ export function JourneyDetailsModal({
                   )}
                   <span>{isPlannedThis ? "Zaplanowano" : "Zaplanuj"}</span>
                 </button>
-              )}
+              ) : null}
               <button
                 type="button"
                 onClick={() => {
@@ -403,6 +410,36 @@ export function JourneyDetailsModal({
               </button>
             </div>
           </div>
+
+          {/* Potwierdzenie zakończenia aktywnej jazdy (chroni przed przypadkowym odkliknięciem w trakcie podróży!) */}
+          {isTrackingThis && confirmStopOpen && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-(--danger-border) bg-(--danger-soft) px-4 py-2.5 text-xs">
+              <span className="font-semibold text-(--danger-text)">
+                Czy na pewno chcesz zakończyć śledzenie tej podróży?
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmStopOpen(false)}
+                  className="rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-1 text-[11px] font-semibold text-foreground"
+                >
+                  Jedź dalej
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopActiveTrip();
+                    setIsTrackingThis(false);
+                    setConfirmStopOpen(false);
+                    triggerHaptic("warning");
+                  }}
+                  className="rounded-lg bg-[#DC2626] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#B91C1C]"
+                >
+                  Tak, zakończ
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Główna treść: od razu mapa + przystanki naraz! Na mobile mapa u góry (z opcją pełnego ekranu), na desktopie obok siebie */}
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-[1fr_1.05fr]">
