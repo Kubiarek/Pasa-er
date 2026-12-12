@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
 import { Bus, ChevronRight, Info, Loader2, RefreshCw, TrainFront, X } from "lucide-react";
 
@@ -278,12 +278,16 @@ export function RailMap({
     }
   }, [ready, selectedDetail]);
 
-  const filteredTrains = (liveData?.trains ?? []).filter((t) => {
-    const isIc = /^(IC|TLK|EIC|EIP|EC)\b/i.test(t.line);
-    if (operatorFilter === "ic") return isIc;
-    if (operatorFilter === "pr") return !isIc;
-    return true;
-  });
+  const filteredTrains = useMemo(
+    () =>
+      (liveData?.trains ?? []).filter((t) => {
+        const isIc = /^(IC|TLK|EIC|EIP|EC)\b/i.test(t.line);
+        if (operatorFilter === "ic") return isIc;
+        if (operatorFilter === "pr") return !isIc;
+        return true;
+      }),
+    [liveData?.trains, operatorFilter],
+  );
 
   // Rysuj aktywne pociągi (klikalne -> otwierają trasę i szczegóły!)
   useEffect(() => {

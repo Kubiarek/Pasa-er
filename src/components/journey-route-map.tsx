@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
 
@@ -57,6 +57,21 @@ export function JourneyRouteMap({
   } | null>(null);
   const lastBoundsPtsRef = useRef<LatLngTuple[]>([]);
   const fittedWhileVisibleRef = useRef(false);
+  const onNavigateRef = useRef(onNavigate);
+  useEffect(() => {
+    onNavigateRef.current = onNavigate;
+  }, [onNavigate]);
+
+  // Stabilne prymitywy zamiast referencji tablic/obiektów — mapa NIGDY nie miga ani nie resetuje zoomu przy tickach zegara/GPS rodzica!
+  const originLat = originCoord?.[0] ?? null;
+  const originLon = originCoord?.[1] ?? null;
+  const destLat = destCoord?.[0] ?? null;
+  const destLon = destCoord?.[1] ?? null;
+  const stableJourneyRef = useRef(journey);
+  const journeySignature = `${journey.serviceDate ?? ""}|${journey.totalDepartureSeconds}|${journey.totalArrivalSeconds}|${journey.legs.map((l) => `${l.tripExternalId}:${l.board.externalId}-${l.alight.externalId}`).join(",")}`;
+  useEffect(() => {
+    stableJourneyRef.current = journey;
+  }, [journey]);
 
   const [ready, setReady] = useState(false);
   const [upgradingGeometry, setUpgradingGeometry] = useState(true);
@@ -65,46 +80,6 @@ export function JourneyRouteMap({
     hasGtfs: false,
     hasOsrmWalk: false,
   });
-
-  const walkSegments = useMemo<WalkMeta[]>(() => {
-    const walks: WalkMeta[] = [];
-    const firstLeg = journey.legs[0];
-    const lastLeg = journey.legs[journey.legs.length - 1];
-
-    const firstStop = firstLeg?.stops?.[0];
-    if (originCoord && firstStop && firstLeg.board.walkMeters > 15) {
-      walks.push({
-        from: originCoord,
-        to: [firstStop.lat, firstStop.lon],
-        label: `Dojście pieszo: ok. ${firstLeg.board.walkMinutes} min (${firstLeg.board.walkMeters} m) → ${firstLeg.board.name}`,
-      });
-    }
-
-    for (let i = 1; i < journey.legs.length; i += 1) {
-      const prevLeg = journey.legs[i - 1];
-      const currLeg = journey.legs[i];
-      const prevEnd = prevLeg.stops?.[prevLeg.stops.length - 1];
-      const currStart = currLeg.stops?.[0];
-      if (prevEnd && currStart && (currLeg.transferWalkMeters ?? 0) > 15) {
-        walks.push({
-          from: [prevEnd.lat, prevEnd.lon],
-          to: [currStart.lat, currStart.lon],
-          label: `Przejście na przesiadkę: ok. ${currLeg.transferWalkMinutes ?? 1} min (${currLeg.transferWalkMeters ?? 0} m) → ${currLeg.board.name}`,
-        });
-      }
-    }
-
-    const lastStop = lastLeg?.stops?.[lastLeg.stops.length - 1];
-    if (destCoord && lastStop && lastLeg.alight.walkMeters > 15) {
-      walks.push({
-        from: [lastStop.lat, lastStop.lon],
-        to: destCoord,
-        label: `Dojście do celu: ok. ${lastLeg.alight.walkMinutes} min (${lastLeg.alight.walkMeters} m)`,
-      });
-    }
-
-    return walks;
-  }, [destCoord, journey.legs, originCoord]);
 
   // 1. Jednorazowa inicjalizacja mapy + ResizeObserver (zero szarych kafelków przy zmianie zakładki lub obrotu tabletu!)
   useEffect(() => {
@@ -174,7 +149,41 @@ export function JourneyRouteMap({
   useEffect(() => {
     if (!ready || !mapRef.current || !layersRef.current) return;
     let active = true;
+    const activeJourney = stableJourneyRef.current;
     fittedWhileVisibleRef.current = false;
+
+    const walkSegments: WalkMeta[] = [];
+    const firstLegMeta = activeJourney.legs[0];
+    const lastLegMeta = activeJourney.legs[activeJourney.legs.length - 1];
+    const firstStopMeta = firstLegMeta?.stops?.[0];
+    if (originLat !== null && originLon !== null && firstStopMeta && firstLegMeta.board.walkMeters > 15) {
+      walkSegments.push({
+        from: [originLat, originLon],
+        to: [firstStopMeta.lat, firstStopMeta.lon],
+        label: `Dojście pieszo: ok. ${firstLegMeta.board.walkMinutes} min (${firstLegMeta.board.walkMeters} m) → ${firstLegMeta.board.name}`,
+      });
+    }
+    for (let i = 1; i < activeJourney.legs.length; i += 1) {
+      const prevLeg = activeJourney.legs[i - 1];
+      const currLeg = activeJourney.legs[i];
+      const prevEnd = prevLeg.stops?.[prevLeg.stops.length - 1];
+      const currStart = currLeg.stops?.[0];
+      if (prevEnd && currStart && (currLeg.transferWalkMeters ?? 0) > 15) {
+        walkSegments.push({
+          from: [prevEnd.lat, prevEnd.lon],
+          to: [currStart.lat, currStart.lon],
+          label: `Przejście na przesiadkę: ok. ${currLeg.transferWalkMinutes ?? 1} min (${currLeg.transferWalkMeters ?? 0} m) → ${currLeg.board.name}`,
+        });
+      }
+    }
+    const lastStopMeta = lastLegMeta?.stops?.[lastLegMeta.stops.length - 1];
+    if (destLat !== null && destLon !== null && lastStopMeta && lastLegMeta.alight.walkMeters > 15) {
+      walkSegments.push({
+        from: [lastStopMeta.lat, lastStopMeta.lon],
+        to: [destLat, destLon],
+        label: `Dojście do celu: ok. ${lastLegMeta.alight.walkMinutes} min (${lastLegMeta.alight.walkMeters} m)`,
+      });
+    }
 
     const drawRoute = (geom: GeometryResponse | null, shouldFitBounds: boolean) => {
       if (!mapRef.current || !layersRef.current) return;
@@ -212,7 +221,7 @@ export function JourneyRouteMap({
 
       // Odcinki komunikacji (kolor wg typu pojazdu + mini-strzałki kierunku!)
       let anyGtfsShape = false;
-      journey.legs.forEach((leg, legIndex) => {
+      activeJourney.legs.forEach((leg, legIndex) => {
         const res = geom?.legs?.[legIndex];
         const fallbackPts: LatLngTuple[] = (leg.stops ?? []).map((s) => [s.lat, s.lon]);
         const pts = res && res.points.length >= 2 ? res.points : fallbackPts;
@@ -268,7 +277,7 @@ export function JourneyRouteMap({
               { direction: "top", offset: [0, -6] },
             )
             .on("click", () => {
-              onNavigate?.();
+              onNavigateRef.current?.();
               router.push(`/przystanek/${encodeURIComponent(stop.externalId)}`);
             })
             .addTo(stops);
@@ -276,7 +285,7 @@ export function JourneyRouteMap({
 
         // Wyraźny marker PRZESIADKI (`⇄`) między odcinkami!
         if (legIndex > 0) {
-          const prevLeg = journey.legs[legIndex - 1];
+          const prevLeg = activeJourney.legs[legIndex - 1];
           const currBoard = leg.stops?.[0];
           const prevAlight = prevLeg.stops?.[prevLeg.stops.length - 1];
           const transferPt: LatLngTuple | null = currBoard
@@ -309,7 +318,7 @@ export function JourneyRouteMap({
                 { direction: "top", offset: [0, -14] },
               )
               .on("click", () => {
-                onNavigate?.();
+                onNavigateRef.current?.();
                 router.push(`/przystanek/${encodeURIComponent(leg.board.externalId)}`);
               })
               .addTo(stops);
@@ -318,8 +327,13 @@ export function JourneyRouteMap({
       });
 
       // Pinezki startu (A) i celu (B)
-      const firstStop = journey.legs[0]?.stops?.[0];
-      const startPt: LatLngTuple | null = originCoord ?? (firstStop ? [firstStop.lat, firstStop.lon] : null);
+      const firstStop = activeJourney.legs[0]?.stops?.[0];
+      const startPt: LatLngTuple | null =
+        originLat !== null && originLon !== null
+          ? [originLat, originLon]
+          : firstStop
+            ? [firstStop.lat, firstStop.lon]
+            : null;
       if (startPt) {
         allPoints.push(startPt);
         L.marker(startPt, {
@@ -335,9 +349,14 @@ export function JourneyRouteMap({
           .addTo(stops);
       }
 
-      const lastLeg = journey.legs[journey.legs.length - 1];
+      const lastLeg = activeJourney.legs[activeJourney.legs.length - 1];
       const lastStop = lastLeg?.stops?.[lastLeg.stops.length - 1];
-      const endPt: LatLngTuple | null = destCoord ?? (lastStop ? [lastStop.lat, lastStop.lon] : null);
+      const endPt: LatLngTuple | null =
+        destLat !== null && destLon !== null
+          ? [destLat, destLon]
+          : lastStop
+            ? [lastStop.lat, lastStop.lon]
+            : null;
       if (endPt) {
         allPoints.push(endPt);
         L.marker(endPt, {
@@ -378,7 +397,7 @@ export function JourneyRouteMap({
     async function upgradeGeometry() {
       setUpgradingGeometry(true);
       const body = {
-        legs: journey.legs.map((leg) => ({
+        legs: activeJourney.legs.map((leg) => ({
           line: leg.line,
           tripId: leg.tripExternalId,
           mode: leg.mode,
@@ -408,7 +427,7 @@ export function JourneyRouteMap({
     return () => {
       active = false;
     };
-  }, [destCoord, destinationLabel, journey, onNavigate, originCoord, originLabel, ready, router, walkSegments]);
+  }, [destLat, destLon, destinationLabel, journeySignature, originLat, originLon, originLabel, ready, router]);
 
   // 3. Pozycja GPS pojazdów tej konkretnej trasy na żywo (WYŁĄCZNIE dla dzisiejszej daty — nigdy na przyszłe dni!)
   const [isFutureDate, setIsFutureDate] = useState(false);
@@ -425,9 +444,10 @@ export function JourneyRouteMap({
       day: "2-digit",
     }).format(new Date());
 
-    const svcDate = journey.serviceDate;
+    const currentJourney = stableJourneyRef.current;
+    const svcDate = currentJourney.serviceDate;
     const isTodayRoute = !svcDate || svcDate === todayKey;
-    const hasZditmLegs = journey.legs.some((l) => l.mode !== "TRAIN");
+    const hasZditmLegs = currentJourney.legs.some((l) => l.mode !== "TRAIN");
 
     if (!isTodayRoute || !hasZditmLegs) {
       layersRef.current.vehicles.clearLayers();
@@ -444,7 +464,7 @@ export function JourneyRouteMap({
       };
     }
 
-    const tripIds = new Set(journey.legs.filter((l) => l.mode !== "TRAIN").map((leg) => leg.tripExternalId));
+    const tripIds = new Set(currentJourney.legs.filter((l) => l.mode !== "TRAIN").map((leg) => leg.tripExternalId));
 
     async function refreshVehicles() {
       try {
@@ -488,7 +508,7 @@ export function JourneyRouteMap({
               { direction: "top", offset: [0, -14] },
             )
             .on("click", () => {
-              onNavigate?.();
+              onNavigateRef.current?.();
               router.push(`/pojazd/${vehicle.id}`);
             })
             .addTo(vehicles);
@@ -504,13 +524,17 @@ export function JourneyRouteMap({
       active = false;
       window.clearInterval(timer);
     };
-  }, [journey.legs, journey.serviceDate, onNavigate, ready, router]);
+  }, [journeySignature, ready, router]);
 
   const hasTransfers = journey.legs.length > 1;
   const hasBus = journey.legs.some((l) => !l.onDemand && l.mode !== "TRAM" && l.mode !== "TRAIN");
   const hasTram = journey.legs.some((l) => l.mode === "TRAM");
   const hasTrain = journey.legs.some((l) => l.mode === "TRAIN");
   const hasOnDemand = journey.legs.some((l) => Boolean(l.onDemand));
+  const hasWalks =
+    Boolean(originLat !== null && journey.legs[0]?.board.walkMeters > 15) ||
+    Boolean(destLat !== null && journey.legs[journey.legs.length - 1]?.alight.walkMeters > 15) ||
+    journey.legs.slice(1).some((l) => (l.transferWalkMeters ?? 0) > 15);
 
   return (
     <div className={fillHeight ? "flex h-full min-h-0 flex-col gap-1.5 sm:gap-2.5" : "space-y-3"}>
@@ -585,7 +609,7 @@ export function JourneyRouteMap({
             Przesiadka
           </span>
         )}
-        {walkSegments.length > 0 && (
+        {hasWalks && (
           <span className="inline-flex items-center gap-1.5">
             <span className="inline-block w-4 border-t-2 border-dashed border-(--text-muted)" />
             Pieszo (chodniki)
