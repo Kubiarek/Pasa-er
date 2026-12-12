@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AlarmClock,
   AlertTriangle,
   ArrowDown,
   ArrowRight,
@@ -12,6 +11,8 @@ import {
   Bookmark,
   BookmarkCheck,
   Building2,
+  CalendarCheck,
+  CalendarClock,
   Check,
   ChevronRight,
   Clock,
@@ -40,7 +41,6 @@ import { JourneyRouteMap } from "@/components/journey-route-map";
 import { MapPointPickerModal } from "@/components/map-point-picker-modal";
 import {
   AddPinnedPlaceModal,
-  CreateTripAlarmModal,
   PinnedPlacesBar,
   SaveCustomRouteModal,
 } from "@/components/pinned-places-bar";
@@ -63,7 +63,15 @@ import {
 import { currentWarsawSeconds, formatDepartureRelative, type RelativeDepartureBadge } from "@/lib/format";
 import { lineSoftBadgeClass, lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
-import { startActiveTrip } from "@/lib/trip-tracker";
+import {
+  isJourneyImmediate,
+  isJourneyPlanned,
+  journeyIdentityKey,
+  removePlannedTrip,
+  savePlannedTrip,
+  startActiveTrip,
+  subscribePlannedTrips,
+} from "@/lib/trip-tracker";
 import { searchSzczecinPois } from "@/lib/zditm/szczecin-poi";
 
 type TravelStyle = "optimal" | "rush" | "relaxed";
@@ -848,7 +856,6 @@ export function JourneyPlanner() {
   const [selectedDesktopIdx, setSelectedDesktopIdx] = useState(0);
   const [desktopTicketOpen, setDesktopTicketOpen] = useState(false);
   const [saveRouteModalOpen, setSaveRouteModalOpen] = useState(false);
-  const [alarmModalOpen, setAlarmModalOpen] = useState(false);
   const [formCollapsedMobile, setFormCollapsedMobile] = useState(false);
   const [loadingMore, setLoadingMore] = useState<"earlier" | "later" | null>(null);
   const [noMoreEarlier, setNoMoreEarlier] = useState(false);
@@ -864,6 +871,7 @@ export function JourneyPlanner() {
   >({});
 
   const activeRequestRef = useRef<AbortController | null>(null);
+  const userEditingMobileRef = useRef(false);
   const resultsRef = useRef<HTMLDivElement>(null);
   const filtersRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HistoryItem[]>([]);
@@ -1004,6 +1012,7 @@ export function JourneyPlanner() {
       activeRequestRef.current = controller;
 
       if (!silent) {
+        userEditingMobileRef.current = false;
         setError("");
         setPlanning(true);
       }
@@ -1053,7 +1062,7 @@ export function JourneyPlanner() {
             showMore: nextShowMore,
             filters: nextFilters,
           });
-          if (autoCollapse) {
+          if (autoCollapse && !userEditingMobileRef.current) {
             setFormCollapsedMobile(true);
             if (typeof window !== "undefined" && window.innerWidth < 768) {
               requestAnimationFrame(() => {
@@ -1349,7 +1358,15 @@ export function JourneyPlanner() {
   };
 
   const [savedRouteTick, setSavedRouteTick] = useState(0);
-  useEffect(() => subscribeSavedRoutes(() => setSavedRouteTick((t) => t + 1)), []);
+  const [plannedTick, setPlannedTick] = useState(0);
+  useEffect(() => {
+    const u1 = subscribeSavedRoutes(() => setSavedRouteTick((t) => t + 1));
+    const u2 = subscribePlannedTrips(() => setPlannedTick((t) => t + 1));
+    return () => {
+      u1();
+      u2();
+    };
+  }, []);
   const canSaveCurrentRoute = Boolean(
     origin && destination && origin.kind !== "location" && destination.kind !== "location",
   );
@@ -1560,6 +1577,18 @@ export function JourneyPlanner() {
   const desktopSelectedJourney =
     data && data.journeys.length > 0 ? (data.journeys[selectedDesktopIdx] ?? data.journeys[0]) : null;
   const hasDesktopSplit = Boolean(desktopSelectedJourney);
+  // Gwarancja wyłączności: na mobile ZAWSZE widoczny jest ALBO zwarty pasek „Zmień”, ALBO pełny formularz (nigdy oba znikające naraz!)
+  const isMobileFormCollapsed = Boolean(formCollapsedMobile && data && origin && destination);
+
+  const openMobileFormEditor = () => {
+    userEditingMobileRef.current = true;
+    // Jeśli w tle leciało wyszukiwanie, natychmiast je przerywamy, żeby spóźniona odpowiedź nie zamknęła formularza!
+    if (planning) {
+      activeRequestRef.current?.abort();
+      setPlanning(false);
+    }
+    setFormCollapsedMobile(false);
+  };
 
   const originCoordTuple: [number, number] | null =
     data && typeof data.origin.latitude === "number" && typeof data.origin.longitude === "number"
@@ -1587,11 +1616,11 @@ export function JourneyPlanner() {
       />
 
       {/* Zwarty 2-linijkowy pasek wybranej trasy na mobile po wyszukaniu */}
-      {formCollapsedMobile && data && origin && destination && (
+      {isMobileFormCollapsed && origin && destination && (
         <div className="mb-3 flex items-center justify-between gap-2.5 rounded-2xl border border-(--border-strong) bg-(--bg-card) px-3.5 py-2.5 md:hidden">
           <button
             type="button"
-            onClick={() => setFormCollapsedMobile(false)}
+            onClick={openMobileFormEditor}
             className="min-w-0 flex-1 space-y-0.5 text-left"
           >
             <p className="flex items-center gap-1.5 truncate text-[13px] font-bold leading-snug text-foreground">
@@ -1618,7 +1647,7 @@ export function JourneyPlanner() {
             </button>
             <button
               type="button"
-              onClick={() => setFormCollapsedMobile(false)}
+              onClick={openMobileFormEditor}
               className="rounded-xl border border-(--accent-border) bg-(--accent-soft) px-3 py-2 text-xs font-bold text-(--accent-text)"
             >
               Zmień
@@ -1630,7 +1659,7 @@ export function JourneyPlanner() {
       {/* Główna, maksymalnie zwarta karta planera — całość + „Szukaj trasy” mieści się above-the-fold na 390×844! */}
       <div
         className={`rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3 sm:p-4 ${
-          formCollapsedMobile && data ? "hidden md:block" : "block"
+          isMobileFormCollapsed ? "hidden md:block" : "block"
         }`}
       >
         {/* Pola Skąd / Dokąd ze zintegrowanym przyciskiem zamiany */}
@@ -2046,20 +2075,6 @@ export function JourneyPlanner() {
                   <span className="hidden sm:inline">{currentRouteSaved ? "Zapisano" : "Zapisz"}</span>
                 </button>
               )}
-              {canSaveCurrentRoute && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic("selection");
-                    setAlarmModalOpen(true);
-                  }}
-                  title="Zaplanuj alarm przejazdu (powiadomienie awaryjne przy odwołaniu kursu)"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2 text-xs font-semibold text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground"
-                >
-                  <AlarmClock className="size-3.5" strokeWidth={2} />
-                  <span className="hidden sm:inline">Alarm</span>
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => void copyShareLink()}
@@ -2446,7 +2461,7 @@ export function JourneyPlanner() {
                                 {alt.lines.map((l, i) => (
                                   <span
                                     key={`${l.line}-${i}`}
-                                    className={`rounded px-1.5 py-0.25 text-[10px] font-bold ${lineSoftBadgeClass(l.line, l.mode, l.onDemand)}`}
+                                    className={`rounded px-1.5 py-px text-[10px] font-bold ${lineSoftBadgeClass(l.line, l.mode, l.onDemand)}`}
                                   >
                                     {l.line}
                                   </span>
@@ -2529,25 +2544,63 @@ export function JourneyPlanner() {
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              {data.isToday && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    startActiveTrip({
-                      originLabel: data.origin.label,
-                      destinationLabel: data.destination.label,
-                      destinationPoint: data.destination,
-                      mode: data.mode,
-                      journey: desktopSelectedJourney,
-                    });
-                    triggerHaptic("success");
-                  }}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-(--accent-border) bg-(--accent-soft) px-2.5 text-xs font-bold text-(--accent-text) transition hover:bg-(--accent) hover:text-white"
-                >
-                  <Navigation className="size-3.5" strokeWidth={2.2} />
-                  <span>Jedź</span>
-                </button>
-              )}
+              {(() => {
+                const immediate = isJourneyImmediate(desktopSelectedJourney);
+                const planned = plannedTick >= 0 && isJourneyPlanned(desktopSelectedJourney);
+                return immediate ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      startActiveTrip({
+                        originLabel: data.origin.label,
+                        destinationLabel: data.destination.label,
+                        originPoint: data.origin,
+                        destinationPoint: data.destination,
+                        mode: data.mode,
+                        journey: desktopSelectedJourney,
+                      });
+                      triggerHaptic("success");
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-(--accent-border) bg-(--accent-soft) px-2.5 text-xs font-bold text-(--accent-text) transition hover:bg-(--accent) hover:text-white"
+                  >
+                    <Navigation className="size-3.5" strokeWidth={2.2} />
+                    <span>Jedź</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const key = journeyIdentityKey(desktopSelectedJourney);
+                      if (planned) {
+                        removePlannedTrip(key);
+                        triggerHaptic("light");
+                      } else {
+                        savePlannedTrip({
+                          originLabel: data.origin.label,
+                          destinationLabel: data.destination.label,
+                          originPoint: data.origin,
+                          destinationPoint: data.destination,
+                          mode: data.mode,
+                          journey: desktopSelectedJourney,
+                        });
+                        triggerHaptic("success");
+                      }
+                    }}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition ${
+                      planned
+                        ? "border-(--accent) bg-(--accent) text-white"
+                        : "border-(--accent-border) bg-(--accent-soft) text-(--accent-text) hover:bg-(--accent) hover:text-white"
+                    }`}
+                  >
+                    {planned ? (
+                      <CalendarCheck className="size-3.5" strokeWidth={2.2} />
+                    ) : (
+                      <CalendarClock className="size-3.5" strokeWidth={2.2} />
+                    )}
+                    <span>{planned ? "Zaplanowano" : "Zaplanuj"}</span>
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() => setDesktopTicketOpen(true)}
@@ -2584,6 +2637,7 @@ export function JourneyPlanner() {
           journey={selectedModal.journey}
           originLabel={data.origin.label}
           destinationLabel={data.destination.label}
+          originPoint={data.origin}
           destinationPoint={data.destination}
           originCoord={originCoordTuple}
           destCoord={destCoordTuple}
@@ -2605,19 +2659,6 @@ export function JourneyPlanner() {
           origin={origin}
           destination={destination}
           onClose={() => setSaveRouteModalOpen(false)}
-        />
-      )}
-
-      {alarmModalOpen && origin && destination && (
-        <CreateTripAlarmModal
-          origin={origin}
-          destination={destination}
-          initialTime={time}
-          initialTimeType={timeType}
-          initialDate={date}
-          mode={travelStyle}
-          includeTrains={filters.includeTrains}
-          onClose={() => setAlarmModalOpen(false)}
         />
       )}
 

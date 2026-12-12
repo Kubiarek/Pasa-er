@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   Bell,
   Bookmark,
+  CalendarClock,
   Compass,
   ExternalLink,
   Info,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react";
 
 import { triggerHaptic } from "@/lib/native-bridge";
+import { readPlannedTrips, subscribePlannedTrips } from "@/lib/trip-tracker";
 
 type QuickResult = { type: "line" | "stop"; label: string; detail: string; href: string };
 
@@ -51,13 +53,20 @@ export function SiteHeader() {
   // Alerts bell drawer state
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [plannedCount, setPlannedCount] = useState(0);
 
   useEffect(() => {
-    const t = window.setTimeout(() => {
+    const sync = () => {
       const isLight = document.documentElement.classList.contains("light");
       setTheme(isLight ? "light" : "dark");
-    }, 0);
-    return () => window.clearTimeout(t);
+      setPlannedCount(readPlannedTrips().length);
+    };
+    const t = window.setTimeout(sync, 0);
+    const unsubPlanned = subscribePlannedTrips(() => setPlannedCount(readPlannedTrips().length));
+    return () => {
+      window.clearTimeout(t);
+      unsubPlanned();
+    };
   }, []);
 
   useEffect(() => {
@@ -156,6 +165,7 @@ export function SiteHeader() {
 
   const isPlanner = pathname === "/" || pathname === "/plan";
   const isRail = pathname.startsWith("/pociagi");
+  const isPlanned = pathname.startsWith("/zaplanowane");
   const isLive = pathname.startsWith("/na-zywo") || pathname.startsWith("/pojazd");
   const isFavorites = pathname.startsWith("/ulubione");
   const hasHighAlert = alerts.some((a) => a.severity === "high");
@@ -214,6 +224,22 @@ export function SiteHeader() {
               >
                 <TrainFront className="size-3.5" strokeWidth={1.9} />
                 <span>Pociągi</span>
+              </Link>
+              <Link
+                href="/zaplanowane"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                  isPlanned
+                    ? "bg-(--bg-elevated) text-foreground"
+                    : "text-(--text-secondary) hover:text-foreground"
+                }`}
+              >
+                <CalendarClock className="size-3.5" strokeWidth={1.9} />
+                <span>Zaplanowane</span>
+                {plannedCount > 0 && (
+                  <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-(--accent) px-1 text-[10px] font-bold text-white tabular-nums">
+                    {plannedCount}
+                  </span>
+                )}
               </Link>
               <Link
                 href="/na-zywo"

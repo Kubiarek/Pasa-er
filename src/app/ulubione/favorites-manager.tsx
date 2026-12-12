@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
-  AlarmClock,
   ArrowRight,
   Bookmark,
   MapPin,
@@ -15,51 +14,31 @@ import {
   X,
 } from "lucide-react";
 
-import {
-  AddPinnedPlaceModal,
-  CreateTripAlarmModal,
-  ICON_OPTIONS,
-  PinnedIcon,
-} from "@/components/pinned-places-bar";
+import { AddPinnedPlaceModal, ICON_OPTIONS, PinnedIcon } from "@/components/pinned-places-bar";
 import {
   readFavoriteStops,
   readPinnedPlaces,
   readSavedRoutes,
-  readTripAlarms,
   removePinnedPlace,
   removeSavedRoute,
-  removeTripAlarm,
   saveCustomRoute,
   SAVED_ROUTE_COLORS,
   subscribeFavoriteStops,
   subscribePinnedPlaces,
   subscribeSavedRoutes,
-  subscribeTripAlarms,
   toggleFavoriteStop,
-  toggleTripAlarm,
   type FavoriteStopItem,
   type PinnedPlaceIcon,
   type PinnedPlaceItem,
   type RecentPlaceItem,
   type SavedRouteColor,
   type SavedRouteItem,
-  type ScheduledTripAlarm,
 } from "@/lib/favorites";
 import { triggerHaptic } from "@/lib/native-bridge";
 import { formatStopPlatformLabel } from "@/lib/rail/config";
 import { searchSzczecinPois } from "@/lib/zditm/szczecin-poi";
 
-type SavedTab = "routes" | "alarms" | "places";
-
-const DAY_SHORT: Record<number, string> = {
-  1: "Pn",
-  2: "Wt",
-  3: "Śr",
-  4: "Cz",
-  5: "Pt",
-  6: "Sb",
-  7: "Nd",
-};
+type SavedTab = "routes" | "places";
 
 function buildPlannerUrl(origin: RecentPlaceItem, destination: RecentPlaceItem): string {
   const sp = new URLSearchParams();
@@ -232,11 +211,9 @@ export function FavoritesManager() {
   const [savedRoutes, setSavedRoutes] = useState<SavedRouteItem[]>([]);
   const [pinnedPlaces, setPinnedPlaces] = useState<PinnedPlaceItem[]>([]);
   const [favoriteStops, setFavoriteStops] = useState<FavoriteStopItem[]>([]);
-  const [alarms, setAlarms] = useState<ScheduledTripAlarm[]>([]);
 
   const [addPlaceOpen, setAddPlaceOpen] = useState(false);
   const [routeBuilderOpen, setRouteBuilderOpen] = useState(false);
-  const [alarmBuilderOpen, setAlarmBuilderOpen] = useState(false);
 
   // Stan prostego kreatora własnej trasy (nazwa + ikona + kolor + Skąd -> Dokąd)
   const [rName, setRName] = useState("");
@@ -245,29 +222,21 @@ export function FavoritesManager() {
   const [rOrigin, setROrigin] = useState<RecentPlaceItem | null>(null);
   const [rDest, setRDest] = useState<RecentPlaceItem | null>(null);
 
-  // Stan wyboru punktów do nowego alarmu
-  const [alarmOrigin, setAlarmOrigin] = useState<RecentPlaceItem | null>(null);
-  const [alarmDest, setAlarmDest] = useState<RecentPlaceItem | null>(null);
-  const [alarmModalReady, setAlarmModalReady] = useState(false);
-
   useEffect(() => {
     const sync = () => {
       setSavedRoutes(readSavedRoutes());
       setPinnedPlaces(readPinnedPlaces());
       setFavoriteStops(readFavoriteStops());
-      setAlarms(readTripAlarms());
     };
     const t = window.setTimeout(sync, 0);
     const u1 = subscribeSavedRoutes(sync);
     const u2 = subscribePinnedPlaces(sync);
     const u3 = subscribeFavoriteStops(sync);
-    const u4 = subscribeTripAlarms(sync);
     return () => {
       window.clearTimeout(t);
       u1();
       u2();
       u3();
-      u4();
     };
   }, []);
 
@@ -293,16 +262,15 @@ export function FavoritesManager() {
         <div>
           <h1 className="text-xl font-bold tracking-tight text-foreground">Zapisane</h1>
           <p className="text-xs text-(--text-secondary)">
-            Twoje skróty tras (1 klik), alarmy przejazdów i przypięte punkty
+            Twoje skróty tras (1 klik) i przypięte miejsca
           </p>
         </div>
 
-        {/* 3 czyste zakładki zamiast ściany slopu */}
-        <div className="grid w-full grid-cols-3 gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-1 text-xs font-semibold sm:w-auto">
+        {/* 2 czyste zakładki: Trasy i Miejsca */}
+        <div className="grid w-full grid-cols-2 gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-1 text-xs font-semibold sm:w-auto">
           {(
             [
               { id: "routes", label: `Trasy (${savedRoutes.length})`, icon: Bookmark },
-              { id: "alarms", label: `Alarmy (${alarms.length})`, icon: AlarmClock },
               { id: "places", label: `Miejsca (${pinnedPlaces.length + favoriteStops.length})`, icon: MapPin },
             ] as const
           ).map((item) => {
@@ -493,126 +461,7 @@ export function FavoritesManager() {
         </div>
       )}
 
-      {/* TAB 2: ALARMY PRZEJAZDÓW (JAK BUDZIKI — TYLKO POWIADOMIENIA AWARYJNE!) */}
-      {tab === "alarms" && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2 rounded-2xl border border-(--border-subtle) bg-(--bg-card) px-4 py-3 text-xs text-(--text-secondary)">
-            <span>
-              Alarmy działają jak budziki — ostrzegają <strong className="text-foreground">wyłącznie awaryjnie</strong>,
-              gdy kurs na Twojej trasie zostanie odwołany lub pojawią się utrudnienia.
-            </span>
-            <button
-              type="button"
-              onClick={() => setAlarmBuilderOpen((prev) => !prev)}
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-(--accent) px-3 text-xs font-bold text-white"
-            >
-              <Plus className="size-3.5" strokeWidth={2.2} />
-              <span>Nowy alarm</span>
-            </button>
-          </div>
-
-          {alarmBuilderOpen && (
-            <div className="space-y-3 rounded-2xl border border-(--border-strong) bg-(--bg-card) p-4">
-              <p className="text-xs font-bold text-foreground">Wybierz trasę dla nowego alarmu</p>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <QuickPlaceSelector
-                  label="Skąd"
-                  value={alarmOrigin}
-                  pinnedPlaces={pinnedPlaces}
-                  onChange={setAlarmOrigin}
-                />
-                <QuickPlaceSelector
-                  label="Dokąd"
-                  value={alarmDest}
-                  pinnedPlaces={pinnedPlaces}
-                  onChange={setAlarmDest}
-                />
-              </div>
-              <button
-                type="button"
-                disabled={!alarmOrigin || !alarmDest}
-                onClick={() => setAlarmModalReady(true)}
-                className="flex h-9 w-full items-center justify-center rounded-xl bg-(--accent) text-xs font-bold text-white disabled:opacity-45"
-              >
-                Dalej: ustaw dzień i godzinę
-              </button>
-            </div>
-          )}
-
-          {alarms.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-(--border-strong) bg-(--bg-card) p-6 text-center">
-              <p className="text-sm font-semibold text-foreground">Brak zaplanowanych alarmów</p>
-              <p className="mt-1 text-xs text-(--text-secondary)">
-                Np. „Poniedziałek · Przyjazd na 12:30” — jeśli ZDiTM odwoła kurs, od razu dostaniesz alert!
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {alarms.map((alarm) => {
-                const daysText = alarm.oneOffDate
-                  ? alarm.oneOffDate
-                  : alarm.weekdays.length === 7
-                    ? "Codziennie"
-                    : alarm.weekdays.map((d) => DAY_SHORT[d]).join(", ");
-                return (
-                  <div
-                    key={alarm.id}
-                    className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 transition ${
-                      alarm.enabled
-                        ? "border-(--border-strong) bg-(--bg-card)"
-                        : "border-(--border-subtle) bg-(--bg-card) opacity-60"
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-xl font-bold text-foreground tabular-nums">{alarm.time}</span>
-                        <span className="rounded-md bg-(--bg-elevated) px-1.5 py-0.5 text-[10px] font-semibold text-(--text-secondary)">
-                          {alarm.timeType === "arrive" ? "Przyjazd na" : "Odjazd o"}
-                        </span>
-                        <span className="truncate text-xs font-bold text-foreground">{alarm.name}</span>
-                      </div>
-                      <p className="mt-0.5 truncate text-[11px] text-(--text-secondary)">
-                        {daysText} · {alarm.origin.label} → {alarm.destination.label}
-                      </p>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={alarm.enabled}
-                        onClick={() => {
-                          triggerHaptic("selection");
-                          toggleTripAlarm(alarm.id);
-                        }}
-                        className={`flex h-6 w-11 items-center rounded-full p-0.5 transition ${
-                          alarm.enabled ? "bg-(--accent)" : "bg-(--bg-hover)"
-                        }`}
-                      >
-                        <span
-                          className={`size-5 rounded-full bg-white transition-transform ${
-                            alarm.enabled ? "translate-x-5" : "translate-x-0"
-                          }`}
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeTripAlarm(alarm.id)}
-                        aria-label="Usuń alarm"
-                        className="rounded-lg p-1.5 text-(--text-muted) hover:text-(--danger-text)"
-                      >
-                        <Trash2 className="size-4" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 3: MIEJSCA I PRZYSTANKI */}
+      {/* TAB 2: MIEJSCA I PRZYSTANKI */}
       {tab === "places" && (
         <div className="space-y-4">
           <div className="space-y-2.5">
@@ -712,22 +561,6 @@ export function FavoritesManager() {
       )}
 
       {addPlaceOpen && <AddPinnedPlaceModal onClose={() => setAddPlaceOpen(false)} />}
-
-      {alarmModalReady && alarmOrigin && alarmDest && (
-        <CreateTripAlarmModal
-          origin={alarmOrigin}
-          destination={alarmDest}
-          initialTime="08:00"
-          initialTimeType="arrive"
-          mode="optimal"
-          onClose={() => {
-            setAlarmModalReady(false);
-            setAlarmBuilderOpen(false);
-            setAlarmOrigin(null);
-            setAlarmDest(null);
-          }}
-        />
-      )}
     </section>
   );
 }

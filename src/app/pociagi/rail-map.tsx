@@ -32,6 +32,13 @@ type EstimatedTrain = {
 type RailLiveResponse = {
   trains: EstimatedTrain[];
   corridors: [number, number][][];
+  nextTrain?: {
+    line: string;
+    headsign: string | null;
+    station: string;
+    departureTime: string;
+  } | null;
+  clockTime?: string;
   realtimeAvailable?: boolean;
   fetchedAt?: string;
 };
@@ -262,10 +269,22 @@ export function RailMap({
           className="h-[62dvh] min-h-96 w-full"
           aria-label="Mapa pociągów województwa zachodniopomorskiego"
         />
-        <div className="pointer-events-none absolute top-3 left-3 z-400 flex flex-wrap gap-1.5">
+        <div className="pointer-events-none absolute top-3 left-3 right-14 z-400 flex flex-wrap gap-1.5">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-(--border-subtle) bg-(--bg-card)/92 px-2.5 py-1 text-[11px] font-semibold text-foreground shadow-sm">
-            <span className="size-2 rounded-full bg-[#EA580C]" />
-            <span>{filteredTrains.length} aktywnych pociągów w regionie</span>
+            <span
+              className={`size-2 shrink-0 rounded-full ${filteredTrains.length > 0 ? "bg-[#EA580C]" : "bg-(--text-muted)"}`}
+            />
+            {filteredTrains.length > 0 ? (
+              <span>{filteredTrains.length} aktywnych pociągów w regionie</span>
+            ) : liveData?.nextTrain ? (
+              <span>
+                Przerwa w ruchu ({liveData.clockTime ?? "teraz"}) · następny:{" "}
+                <strong>{liveData.nextTrain.line}</strong> o {liveData.nextTrain.departureTime} (
+                {liveData.nextTrain.station})
+              </span>
+            ) : (
+              <span>Brak pociągów na trasie w tej chwili</span>
+            )}
           </span>
         </div>
       </div>

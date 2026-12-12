@@ -1772,21 +1772,20 @@ export async function planRaptorJourneys(params: {
     return b.totalDep - a.totalDep;
   });
 
-  // --- WYBÓR FINALNY: ŚCIŚLE CHRONOLOGICZNA PACZKA DLA KURSORA LUB ZWIĘZŁE OPCJE STARTOWE ---
-  // W bazowym „Przyjazd na” pokazujemy domyślnie MAKS. 2 karty:
-  //   #1 = Najlepszy wyjazd (najbliżej docelowej godziny, od razu na samej górze!)
-  //   #2 = maks. 1 wcześniejszy zapas (jeśli pasażer chce większy zapas, klika „↓ Pokaż wcześniejsze”)!
+  // --- WYBÓR FINALNY: ŚCIŚLE CHRONOLOGICZNA PACZKA DLA KURSORA LUB BOGATSZA LISTA STARTOWA ---
+  // Pokazujemy od razu 6 czytelnych połączeń przy „Odjazd” (4 przy „Przyjazd na”, 10 przy „Spokojna podróż”),
+  // żeby pasażer miał pełny wybór na jednym ekranie bez zbędnego klikania „Późniejsze”.
   const targetCount = strictCursor
     ? showMore
-      ? 6
-      : 3
+      ? 8
+      : 5
     : isArriveBy
       ? showMore
         ? 8
-        : 2
+        : 4
       : showMore
         ? 10
-        : 3;
+        : 6;
   const chosenMain: CandidatePath[] = [];
   const chosenKeys = new Set<string>();
   const patternCounts = new Map<string, number>();
@@ -1850,31 +1849,21 @@ export async function planRaptorJourneys(params: {
     }
 
     if (!showMore) {
-      // Jeśli istnieje też opcja „na styk” (< 5 min zapasu), pokaż ją jako ostrzeżoną opcję „Mały zapas”
-      // obok bezpiecznego „Najlepszego wyjazdu”; w przeciwnym razie dołóż maks. 1 wcześniejszy zapas.
       if (latestTight && !chosenKeys.has(latestTight.dedupKey)) {
         chosenKeys.add(latestTight.dedupKey);
         chosenMain.push(latestTight);
-      } else {
-        const anchor = bestSafe ?? byLatestArrival[0] ?? null;
-        if (anchor && !chosenKeys.has(anchor.dedupKey)) {
-          chosenKeys.add(anchor.dedupKey);
-          chosenMain.push(anchor);
-        }
-        const earlierCandidates = byLatestArrival.filter(
-          (c) => !chosenKeys.has(c.dedupKey) && (!anchor || c.totalArr < anchor.totalArr),
-        );
-        if (earlierCandidates.length > 0) {
-          const closeWindow = earlierCandidates.filter(
-            (c) => !anchor || anchor.totalArr - c.totalArr <= 25 * 60,
-          );
-          const backupPool = closeWindow.length > 0 ? closeWindow : [earlierCandidates[0]];
-          const bestBackup = [...backupPool].sort((a, b) => b.totalArr - a.totalArr || a.score - b.score)[0];
-          if (bestBackup) {
-            chosenKeys.add(bestBackup.dedupKey);
-            chosenMain.push(bestBackup);
-          }
-        }
+      }
+      const anchor = bestSafe ?? byLatestArrival[0] ?? null;
+      if (anchor && !chosenKeys.has(anchor.dedupKey)) {
+        chosenKeys.add(anchor.dedupKey);
+        chosenMain.push(anchor);
+      }
+      // Dopełnij do `targetCount` (4) kolejnymi sensownymi wcześniejszymi połączeniami (bez powielania identycznych wzorców)
+      for (const item of byLatestArrival) {
+        if (chosenMain.length >= targetCount) break;
+        if (chosenKeys.has(item.dedupKey)) continue;
+        chosenKeys.add(item.dedupKey);
+        chosenMain.push(item);
       }
     } else {
       for (const item of byLatestArrival) {

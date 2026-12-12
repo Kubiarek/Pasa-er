@@ -5,8 +5,8 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
-  Bell,
-  BellRing,
+  CalendarCheck,
+  CalendarClock,
   ChevronRight,
   Clock,
   Compass,
@@ -23,9 +23,21 @@ import {
 } from "lucide-react";
 
 import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
-import { cancelDepartureReminder, scheduleDepartureReminder, triggerHaptic } from "@/lib/native-bridge";
+import { triggerHaptic } from "@/lib/native-bridge";
 import { formatStopPlatformLabel } from "@/lib/rail/config";
-import { readActiveTrip, startActiveTrip, stopActiveTrip } from "@/lib/trip-tracker";
+import {
+  isJourneyImmediate,
+  isJourneyPlanned,
+  journeyIdentityKey,
+  readActiveTrip,
+  removePlannedTrip,
+  savePlannedTrip,
+  startActiveTrip,
+  stopActiveTrip,
+  subscribeActiveTrip,
+  subscribePlannedTrips,
+  type TrackerEndpointPoint,
+} from "@/lib/trip-tracker";
 import { JourneyRouteMap } from "./journey-route-map";
 import { TicketAssistantModal } from "./ticket-assistant-modal";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "./vehicle-amenities";
@@ -129,6 +141,7 @@ export function JourneyDetailsModal({
   journey,
   originLabel,
   destinationLabel,
+  originPoint,
   destinationPoint,
   originCoord,
   destCoord,
@@ -139,7 +152,8 @@ export function JourneyDetailsModal({
   journey: DetailJourney;
   originLabel: string;
   destinationLabel: string;
-  destinationPoint?: { label: string; stopName?: string; stopId?: string; latitude?: number; longitude?: number };
+  originPoint?: TrackerEndpointPoint;
+  destinationPoint?: TrackerEndpointPoint;
   originCoord?: [number, number] | null;
   destCoord?: [number, number] | null;
   initialTab?: "stops" | "map";
@@ -148,32 +162,29 @@ export function JourneyDetailsModal({
 }) {
   const [mapExpanded, setMapExpanded] = useState(initialTab === "map");
   const [ticketOpen, setTicketOpen] = useState(false);
-  const [reminderStatus, setReminderStatus] = useState<"idle" | "set" | "denied">("idle");
   const [isTrackingThis, setIsTrackingThis] = useState(false);
+  const [isPlannedThis, setIsPlannedThis] = useState(false);
+  const [immediateMode, setImmediateMode] = useState(true);
   const [planBState, setPlanBState] = useState<
     Record<number, { loading: boolean; items: PlanBAlternative[]; error?: string }>
   >({});
 
-  const todayWarsawKey = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Warsaw",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-  const isTodayJourney = !journey.serviceDate || journey.serviceDate === todayWarsawKey;
-
   useEffect(() => {
-    const t = window.setTimeout(() => {
+    const sync = () => {
       const active = readActiveTrip();
-      setIsTrackingThis(
-        Boolean(
-          active &&
-            active.journey.totalDepartureSeconds === journey.totalDepartureSeconds &&
-            active.journey.legs[0]?.tripExternalId === journey.legs[0]?.tripExternalId,
-        ),
-      );
-    }, 0);
-    return () => window.clearTimeout(t);
+      const key = journeyIdentityKey(journey);
+      setIsTrackingThis(Boolean(active && journeyIdentityKey(active.journey) === key));
+      setIsPlannedThis(isJourneyPlanned(journey));
+      setImmediateMode(isJourneyImmediate(journey));
+    };
+    const t = window.setTimeout(sync, 0);
+    const u1 = subscribeActiveTrip(sync);
+    const u2 = subscribePlannedTrips(sync);
+    return () => {
+      window.clearTimeout(t);
+      u1();
+      u2();
+    };
   }, [journey]);
 
   useEffect(() => {
@@ -275,58 +286,7 @@ export function JourneyDetailsModal({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  const seed = `${journey.totalDepartureSeconds}-${journey.legs.map((l) => l.tripExternalId).join("-")}`;
-                  const reminderId =
-                    Math.abs(Array.from(seed).reduce<number>((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7)) %
-                    1_000_000;
-                  if (reminderStatus === "set") {
-                    triggerHaptic("selection");
-                    await cancelDepartureReminder(reminderId);
-                    setReminderStatus("idle");
-                    return;
-                  }
-                  const first = journey.legs[0];
-                  const now = new Date();
-                  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-                  const targetMs = midnight + journey.totalDepartureSeconds * 1000 - 3 * 60_000;
-                  const fireAtMs = targetMs > Date.now() + 10_000 ? targetMs : Date.now() + 60_000;
-                  const res = await scheduleDepartureReminder({
-                    id: reminderId,
-                    title: first ? `Za chwilę: linia ${first.line}` : "Czas ruszać!",
-                    body: `${originLabel} → ${destinationLabel} (${toClock(journey.totalDepartureSeconds)} → ${toClock(journey.totalArrivalSeconds)})`,
-                    fireAtMs,
-                  });
-                  setReminderStatus(res.scheduled ? "set" : "denied");
-                }}
-                title={
-                  reminderStatus === "set"
-                    ? "Przypomnienie ustawione (kliknij, aby anulować)"
-                    : reminderStatus === "denied"
-                      ? "Brak zgody na powiadomienia w przeglądarce"
-                      : "Przypomnij 3 min przed wyjściem / odjazdem"
-                }
-                aria-label="Przypomnij przed odjazdem"
-                className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition ${
-                  reminderStatus === "set"
-                    ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
-                    : reminderStatus === "denied"
-                      ? "border-(--warn-border) bg-(--warn-soft) text-(--warn-text)"
-                      : "border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
-                }`}
-              >
-                {reminderStatus === "set" ? (
-                  <BellRing className="size-3.5" strokeWidth={2} />
-                ) : (
-                  <Bell className="size-3.5" strokeWidth={2} />
-                )}
-                <span className="hidden sm:inline">
-                  {reminderStatus === "set" ? "Ustawiono" : reminderStatus === "denied" ? "Zablok." : "Przypomnij"}
-                </span>
-              </button>
-              {isTodayJourney && (
+              {immediateMode ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -338,7 +298,16 @@ export function JourneyDetailsModal({
                       startActiveTrip({
                         originLabel,
                         destinationLabel,
-                        destinationPoint,
+                        originPoint:
+                          originPoint ??
+                          (originCoord
+                            ? { label: originLabel, latitude: originCoord[0], longitude: originCoord[1] }
+                            : { label: originLabel }),
+                        destinationPoint:
+                          destinationPoint ??
+                          (destCoord
+                            ? { label: destinationLabel, latitude: destCoord[0], longitude: destCoord[1] }
+                            : { label: destinationLabel }),
                         mode,
                         journey,
                       });
@@ -346,15 +315,67 @@ export function JourneyDetailsModal({
                       triggerHaptic("success");
                     }
                   }}
-                  title={isTrackingThis ? "Zatrzymaj śledzenie przejazdu" : "Śledź ten przejazd (pasek postępu + alerty awaryjne)"}
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition ${
+                  title={
+                    isTrackingThis
+                      ? "Zatrzymaj śledzenie przejazdu"
+                      : "Rozpocznij jazdę — pasek postępu, GPS, przesiadki i szybkie „Nie zdążyłem”"
+                  }
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
                     isTrackingThis
                       ? "border-(--accent) bg-(--accent) text-white"
                       : "border-(--accent-border) bg-(--accent-soft) text-(--accent-text) hover:bg-(--accent) hover:text-white"
                   }`}
                 >
                   <Navigation className="size-3.5" strokeWidth={2.2} />
-                  <span>{isTrackingThis ? "Śledzisz" : "Jedź"}</span>
+                  <span>{isTrackingThis ? "Jedziesz" : "Jedź"}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const key = journeyIdentityKey(journey);
+                    if (isPlannedThis) {
+                      removePlannedTrip(key);
+                      setIsPlannedThis(false);
+                      triggerHaptic("light");
+                    } else {
+                      savePlannedTrip({
+                        originLabel,
+                        destinationLabel,
+                        originPoint:
+                          originPoint ??
+                          (originCoord
+                            ? { label: originLabel, latitude: originCoord[0], longitude: originCoord[1] }
+                            : { label: originLabel }),
+                        destinationPoint:
+                          destinationPoint ??
+                          (destCoord
+                            ? { label: destinationLabel, latitude: destCoord[0], longitude: destCoord[1] }
+                            : { label: destinationLabel }),
+                        mode,
+                        journey,
+                      });
+                      setIsPlannedThis(true);
+                      triggerHaptic("success");
+                    }
+                  }}
+                  title={
+                    isPlannedThis
+                      ? "Usuń z zakładki Zaplanowane"
+                      : "Dodaj do zakładki Zaplanowane — przypomnimy przed wyjazdem i ostrzeżemy o zmianach"
+                  }
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
+                    isPlannedThis
+                      ? "border-(--accent) bg-(--accent) text-white"
+                      : "border-(--accent-border) bg-(--accent-soft) text-(--accent-text) hover:bg-(--accent) hover:text-white"
+                  }`}
+                >
+                  {isPlannedThis ? (
+                    <CalendarCheck className="size-3.5" strokeWidth={2.2} />
+                  ) : (
+                    <CalendarClock className="size-3.5" strokeWidth={2.2} />
+                  )}
+                  <span>{isPlannedThis ? "Zaplanowano" : "Zaplanuj"}</span>
                 </button>
               )}
               <button

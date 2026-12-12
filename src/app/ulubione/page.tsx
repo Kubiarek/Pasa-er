@@ -4,8 +4,8 @@ import { SiteHeader } from "@/components/site-header";
 import { FavoritesManager } from "./favorites-manager";
 
 export const metadata: Metadata = {
-  title: "Zapisane trasy i alarmy — Pasażer Szczecin",
-  description: "Twoje szybkie trasy z własną nazwą, ikoną i kolorem, alarmy przejazdów oraz przypięte miejsca.",
+  title: "Zapisane trasy i miejsca — Pasażer Szczecin",
+  description: "Twoje szybkie trasy z własną nazwą, ikoną i kolorem oraz przypięte miejsca i przystanki.",
 };
 
 export default function FavoritesPage() {

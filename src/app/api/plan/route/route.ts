@@ -366,7 +366,7 @@ export async function POST(request: NextRequest) {
     });
 
     const isSamePlace = result.journeys.length === 0 && result.walkingOption !== null && result.walkingOption.meters < 120;
-    const desiredCount = showMore ? 6 : timeType === "arrive" ? 2 : 3;
+    const desiredCount = showMore ? 8 : timeType === "arrive" ? 4 : 6;
 
     // W godzinach nocnych (rzadkie kursy co 60 min) automatycznie rozszerz okno do 5 h,
     // żeby od razu pokazać pełne 3 kolejne połączenia zamiast tylko 1–2!

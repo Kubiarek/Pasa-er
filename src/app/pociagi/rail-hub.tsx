@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpDown,
@@ -11,6 +11,7 @@ import {
   Map as MapIcon,
   Search,
   TrainFront,
+  X,
 } from "lucide-react";
 
 import { DateTimePicker, type TimeType } from "@/components/date-time-picker";
@@ -179,6 +180,9 @@ export function RailHub() {
   // Tablica Dworców
   const [selectedStation, setSelectedStation] = useState<RailStationSummary | null>(null);
   const [stationSearch, setStationSearch] = useState("");
+  const [stationPickerOpen, setStationPickerOpen] = useState(false);
+  const stationPickerRef = useRef<HTMLDivElement>(null);
+  const stationInputRef = useRef<HTMLInputElement>(null);
   const [board, setBoard] = useState<StationBoardResponse | null>(null);
   const [loadingBoard, setLoadingBoard] = useState(false);
   const [platformFilter, setPlatformFilter] = useState<string>("all");
@@ -320,10 +324,36 @@ export function RailHub() {
     });
   }, [board?.departures, carrierFilter, directionFilter, platformFilter]);
 
+  useEffect(() => {
+    if (!stationPickerOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (stationPickerRef.current && !stationPickerRef.current.contains(e.target as Node)) {
+        setStationPickerOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setStationPickerOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [stationPickerOpen]);
+
+  const popularStations = useMemo(
+    () =>
+      QUICK_STATIONS.map((name) => stations.find((s) => s.name.toLowerCase() === name.toLowerCase())).filter(
+        (s): s is RailStationSummary => Boolean(s),
+      ),
+    [stations],
+  );
+
   const filteredStationsList = useMemo(() => {
     const q = stationSearch.trim().toLocaleLowerCase("pl-PL");
-    if (!q) return stations.slice(0, 12);
-    return stations.filter((s) => s.name.toLocaleLowerCase("pl-PL").includes(q)).slice(0, 12);
+    if (!q) return [];
+    return stations.filter((s) => s.name.toLocaleLowerCase("pl-PL").includes(q)).slice(0, 20);
   }, [stationSearch, stations]);
 
   const handleOpenStationFromMap = useCallback((station: RailStationSummary) => {
@@ -554,76 +584,127 @@ export function RailHub() {
 
       {/* TAB 2: TABLICA DWORCÓW (cały dworzec, filtr peronów/torów, przewoźnik, kierunek) */}
       {tab === "stations" && (
-        <div className="space-y-3.5">
-          {/* Szybki wybór największych dworców + wyszukiwarka dworca */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {QUICK_STATIONS.map((name) => {
-              const st = stations.find((s) => s.name.toLowerCase() === name.toLowerCase());
-              if (!st) return null;
-              const active = selectedStation?.name === st.name;
-              return (
+        <div className="space-y-3">
+          {/* Wyszukiwarka dworców — popularne stacje pokazują się dopiero po kliknięciu w lupkę / pole */}
+          <div ref={stationPickerRef} className="relative">
+            <div className="flex items-center gap-2 rounded-2xl border border-(--border-subtle) bg-(--bg-card) px-3.5 py-2.5 focus-within:border-[#EA580C]">
+              <button
+                type="button"
+                onClick={() => {
+                  setStationPickerOpen(true);
+                  stationInputRef.current?.focus();
+                }}
+                aria-label="Szukaj dworca"
+                className="text-(--text-secondary) hover:text-foreground"
+              >
+                <Search className="size-4" strokeWidth={2} />
+              </button>
+              <input
+                ref={stationInputRef}
+                type="text"
+                value={stationSearch}
+                onFocus={() => setStationPickerOpen(true)}
+                onChange={(e) => {
+                  setStationSearch(e.target.value);
+                  setStationPickerOpen(true);
+                }}
+                placeholder={
+                  stations.length > 0
+                    ? `Szukaj dworca lub przystanku (${stations.length} stacji w regionie)…`
+                    : "Szukaj dworca lub przystanku kolejowego…"
+                }
+                className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-(--text-muted)"
+              />
+              {stationSearch && (
                 <button
-                  key={st.name}
                   type="button"
                   onClick={() => {
-                    triggerHaptic("selection");
-                    setSelectedStation(st);
-                    setPlatformFilter("all");
-                    setDirectionFilter("");
+                    setStationSearch("");
+                    stationInputRef.current?.focus();
                   }}
-                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                    active
-                      ? "border-[#EA580C] bg-[#EA580C] text-white"
-                      : "border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) hover:text-foreground"
-                  }`}
+                  aria-label="Wyczyść"
+                  className="rounded-lg p-1 text-(--text-muted) hover:bg-(--bg-elevated) hover:text-foreground"
                 >
-                  {st.name}
+                  <X className="size-3.5" strokeWidth={2} />
                 </button>
-              );
-            })}
-          </div>
-
-          <div className="grid gap-3 lg:grid-cols-[260px_minmax(0,1fr)] lg:items-start">
-            {/* Boczna lista dworców */}
-            <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3">
-              <div className="flex items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-2.5 py-1.5">
-                <Search className="size-3.5 text-(--text-muted)" />
-                <input
-                  type="text"
-                  value={stationSearch}
-                  onChange={(e) => setStationSearch(e.target.value)}
-                  placeholder="Szukaj dworca…"
-                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-(--text-muted)"
-                />
-              </div>
-              <ul className="mt-2 max-h-72 divide-y divide-(--border-subtle) overflow-y-auto">
-                {filteredStationsList.map((st) => {
-                  const active = selectedStation?.name === st.name;
-                  return (
-                    <li key={st.name}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedStation(st);
-                          setPlatformFilter("all");
-                        }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-xs transition ${
-                          active
-                            ? "bg-[#EA580C]/14 font-bold text-[#FB923C] light:text-[#C2410C]"
-                            : "text-foreground hover:bg-(--bg-elevated)"
-                        }`}
-                      >
-                        <span className="truncate">{st.name}</span>
-                        <ChevronRight className="size-3.5 shrink-0 opacity-60" />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+              )}
             </div>
 
-            {/* Tablica odjazdów wybranego dworca */}
-            <div className="space-y-3">
+            {stationPickerOpen && (
+              <div className="absolute inset-x-0 top-full z-40 mt-1.5 overflow-hidden rounded-2xl border border-(--border-strong) bg-(--bg-card) shadow-2xl">
+                {stationSearch.trim().length === 0 ? (
+                  <div className="p-3">
+                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-(--text-muted)">
+                      Popularne dworce · wpisz nazwę, aby wybrać spośród wszystkich {stations.length} stacji
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {popularStations.map((st) => {
+                        const active = selectedStation?.name === st.name;
+                        return (
+                          <button
+                            key={st.name}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              triggerHaptic("selection");
+                              setSelectedStation(st);
+                              setPlatformFilter("all");
+                              setDirectionFilter("");
+                              setStationPickerOpen(false);
+                            }}
+                            className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                              active
+                                ? "border-[#EA580C] bg-[#EA580C] text-white"
+                                : "border-(--border-subtle) bg-(--bg-elevated) text-foreground hover:border-[#EA580C]/50"
+                            }`}
+                          >
+                            {st.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : filteredStationsList.length === 0 ? (
+                  <p className="px-4 py-3 text-xs text-(--text-secondary)">
+                    Nie znaleziono stacji „{stationSearch}” w bazie regionu.
+                  </p>
+                ) : (
+                  <ul className="max-h-72 divide-y divide-(--border-subtle) overflow-y-auto">
+                    {filteredStationsList.map((st) => {
+                      const active = selectedStation?.name === st.name;
+                      return (
+                        <li key={st.name}>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              triggerHaptic("selection");
+                              setSelectedStation(st);
+                              setPlatformFilter("all");
+                              setDirectionFilter("");
+                              setStationSearch("");
+                              setStationPickerOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs transition ${
+                              active
+                                ? "bg-[#EA580C]/14 font-bold text-[#FB923C] light:text-[#C2410C]"
+                                : "text-foreground hover:bg-(--bg-elevated)"
+                            }`}
+                          >
+                            <span className="truncate font-semibold">{st.name}</span>
+                            <span className="shrink-0 text-[10px] text-(--text-muted)">Stacja kolejowa</span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Tablica odjazdów wybranego dworca */}
+          <div className="space-y-3">
               <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -729,7 +810,7 @@ export function RailHub() {
                             {dep.actualTime ?? dep.scheduledTime}
                           </span>
                           {countdown && (
-                            <span className="inline-block rounded bg-(--accent-soft) px-1.5 py-0.25 text-[10px] font-bold text-(--accent-text)">
+                            <span className="inline-block rounded bg-(--accent-soft) px-1.5 py-px text-[10px] font-bold text-(--accent-text)">
                               {countdown}
                             </span>
                           )}
@@ -773,7 +854,6 @@ export function RailHub() {
                 )}
               </div>
             </div>
-          </div>
         </div>
       )}
 
