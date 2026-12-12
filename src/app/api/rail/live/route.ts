@@ -215,8 +215,9 @@ async function collectActiveTrainsForDay(params: {
 
   const midnightUnix = warsawMidnightUnix(dateKey);
   const dateCompact = dateKey.replace(/-/g, "");
-  const winMin = Math.max(0, evalSec - 50 * 60);
-  const winMax = evalSec + 50 * 60;
+  // Szerokie okno ±120 min, żeby nigdy nie pominąć dalekobieżnych IC jadących bez postoju ponad godzinę między stacjami!
+  const winMin = Math.max(0, evalSec - 120 * 60);
+  const winMax = evalSec + 120 * 60;
 
   const candidateTrips = await db.$queryRaw<{ id: string }[]>`
     SELECT DISTINCT t."id"
@@ -404,7 +405,8 @@ export async function GET() {
     const seenTripIds = new Set<string>();
     const trains: EstimatedTrain[] = [];
 
-    if (nowSec < 4.5 * 3600) {
+    // Do 12:00 sprawdzaj też dobę wczorajszą (nocne IC z Krakowa/Przemyśla/Zakopanego: Uznam 28:00, Podhalanin 29:43, Ustronie 33:41!)
+    if (nowSec < 12 * 3600) {
       const yesterday = shiftDateKey(clock.dateKey, -1);
       const overnight = await collectActiveTrainsForDay({
         feedId,
