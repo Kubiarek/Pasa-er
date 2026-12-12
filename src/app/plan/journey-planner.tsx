@@ -1462,12 +1462,12 @@ export function JourneyPlanner() {
     }
   };
 
-  const selectStyle = (next: TravelStyle) => {
+  const selectStyle = (next: TravelStyle, immediate = false) => {
     setTravelStyle(next);
     // W trybie „Spokojna podróż” automatycznie rozszerzamy podpowiedzi o spokojne pobliskie tramwaje/linie
     const nextMore = next === "relaxed";
     setShowMore(nextMore);
-    if (origin && destination && data) {
+    if (immediate && origin && destination && data) {
       void plan({ modeOverride: next, showMoreOverride: nextMore, remember: false, autoCollapse: false });
     }
   };
@@ -1478,8 +1478,19 @@ export function JourneyPlanner() {
     if (key === "includeTrains" && value) next.tramsOnly = false;
     if (key === "tramsOnly" && value) next.includeTrains = false;
     setFilters(next);
+  };
+
+  const applyFiltersAndClose = () => {
+    setFiltersOpen(false);
+    triggerHaptic("light");
     if (origin && destination && data) {
-      void plan({ filtersOverride: next, remember: false, autoCollapse: false });
+      void plan({
+        modeOverride: travelStyle,
+        showMoreOverride: travelStyle === "relaxed",
+        filtersOverride: filters,
+        remember: false,
+        autoCollapse: false,
+      });
     }
   };
 
@@ -1965,26 +1976,28 @@ export function JourneyPlanner() {
                     </button>
                   </div>
 
-                  {activeFiltersCount > 0 && (
+                  <div className="mt-3 flex items-center gap-2">
+                    {activeFiltersCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTravelStyle("optimal");
+                          setShowMore(false);
+                          setFilters(DEFAULT_FILTERS);
+                        }}
+                        className="h-9 rounded-xl border border-(--border-subtle) px-3 text-xs font-semibold text-(--text-secondary) hover:text-foreground"
+                      >
+                        Wyczyść
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => {
-                        setTravelStyle("optimal");
-                        setFilters(DEFAULT_FILTERS);
-                        if (origin && destination && data) {
-                          void plan({
-                            modeOverride: "optimal",
-                            filtersOverride: DEFAULT_FILTERS,
-                            remember: false,
-                            autoCollapse: false,
-                          });
-                        }
-                      }}
-                      className="mt-3 w-full rounded-xl border border-(--border-subtle) py-1.5 text-xs font-semibold text-(--text-secondary) hover:text-foreground"
+                      onClick={applyFiltersAndClose}
+                      className="flex h-9 flex-1 items-center justify-center rounded-xl bg-(--accent) text-xs font-bold text-white transition hover:bg-(--accent-hover)"
                     >
-                      Wyczyść filtry
+                      Zastosuj filtry
                     </button>
-                  )}
+                  </div>
                 </div>
               </>
             )}
@@ -2199,7 +2212,7 @@ export function JourneyPlanner() {
               {data.canMakeItInRush && data.mode !== "rush" && (
                 <button
                   type="button"
-                  onClick={() => selectStyle("rush")}
+                  onClick={() => selectStyle("rush", true)}
                   className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#D97706] px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-[#B45309]"
                 >
                   <Zap className="size-3" strokeWidth={2} />

@@ -113,19 +113,33 @@ function ScrollWheelColumn({
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const scrollTimerRef = useRef<number | null>(null);
+  const progTimerRef = useRef<number | null>(null);
   const programmaticRef = useRef(false);
+  const mountedRef = useRef(false);
 
-  // Przewiń płynnie do wybranej wartości po otwarciu lub zmianie zewnętrznej
+  // Przy pierwszym montażu ustaw pozycję natychmiast (bez fałszywego onScroll),
+  // a przy kolejnych zmianach przewijaj płynnie z bezpieczną blokadą echa.
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
     const targetTop = selected * WHEEL_ITEM_H;
-    if (Math.abs(el.scrollTop - targetTop) > 2) {
+    const isInitial = !mountedRef.current;
+    mountedRef.current = true;
+
+    if (Math.abs(el.scrollTop - targetTop) > 1) {
       programmaticRef.current = true;
-      el.scrollTo({ top: targetTop, behavior: "smooth" });
-      window.setTimeout(() => {
-        programmaticRef.current = false;
-      }, 240);
+      if (progTimerRef.current !== null) window.clearTimeout(progTimerRef.current);
+      if (isInitial) {
+        el.scrollTop = targetTop;
+        progTimerRef.current = window.setTimeout(() => {
+          programmaticRef.current = false;
+        }, 60);
+      } else {
+        el.scrollTo({ top: targetTop, behavior: "smooth" });
+        progTimerRef.current = window.setTimeout(() => {
+          programmaticRef.current = false;
+        }, 380);
+      }
     }
   }, [selected]);
 
@@ -141,12 +155,13 @@ function ScrollWheelColumn({
         triggerHaptic("selection");
         onSelect(val);
       }
-    }, 90);
+    }, 85);
   };
 
   useEffect(() => {
     return () => {
       if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
+      if (progTimerRef.current !== null) window.clearTimeout(progTimerRef.current);
     };
   }, []);
 
@@ -212,8 +227,40 @@ export function DateTimePicker({
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [viewYear, setViewYear] = useState(2026);
   const [viewMonth, setViewMonth] = useState(0);
+  // Roboczy stan wewnątrz otwartego okna — zmiana dnia/godziny/kółka NIE odpala wyszukiwania w trakcie edycji!
+  const [draft, setDraft] = useState<{ date: string; time: string; timeType: TimeType; isLiveNow: boolean }>({
+    date,
+    time,
+    timeType,
+    isLiveNow,
+  });
   const wrapperRef = useRef<HTMLDivElement>(null);
   const isOpen = open && !disabled;
+
+  const openPicker = () => {
+    if (disabled) return;
+    setCalendarOpen(false);
+    setDraft({
+      date: date || todayKey,
+      time: time || nowWarsawDateTime(0).time,
+      timeType,
+      isLiveNow,
+    });
+    setOpen(true);
+  };
+
+  const commitAndClose = (next: { date: string; time: string; timeType: TimeType; isLiveNow: boolean }) => {
+    setOpen(false);
+    setCalendarOpen(false);
+    const changed =
+      next.date !== date ||
+      next.time !== time ||
+      next.timeType !== timeType ||
+      next.isLiveNow !== isLiveNow;
+    if (changed) {
+      onChange(next);
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -233,8 +280,8 @@ export function DateTimePicker({
     };
   }, [isOpen]);
 
-  const { hour: selectedHour, minute: selectedMinute } = parseTimeParts(time || "08:00");
-  const isSelectedToday = Boolean(todayKey && date === todayKey);
+  const { hour: selectedHour, minute: selectedMinute } = parseTimeParts(draft.time || "08:00");
+  const isSelectedToday = Boolean(todayKey && draft.date === todayKey);
   const currentNow = todayKey ? nowWarsawDateTime(0) : null;
   const currentNowParts = currentNow ? parseTimeParts(currentNow.time) : null;
   const minTodayTotalMin =
@@ -250,39 +297,42 @@ export function DateTimePicker({
     if (isMinuteDisabledToday(h, m) && currentNowParts) {
       m = currentNowParts.minute;
     }
-    onChange({
-      date: date || todayKey,
+    setDraft((prev) => ({
+      ...prev,
+      date: prev.date || todayKey,
       time: formatTimeParts(h, m),
-      timeType,
       isLiveNow: false,
-    });
+    }));
   };
 
   const handleSelectMinute = (m: number) => {
-    onChange({
-      date: date || todayKey,
+    setDraft((prev) => ({
+      ...prev,
+      date: prev.date || todayKey,
       time: formatTimeParts(selectedHour, m),
-      timeType,
       isLiveNow: false,
-    });
+    }));
   };
 
   const selectDay = (targetDateKey: string) => {
     setCalendarOpen(false);
     const now = nowWarsawDateTime(0);
-    if (targetDateKey === todayKey && timeType === "depart") {
-      onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
+    if (targetDateKey === todayKey && draft.timeType === "depart") {
+      setDraft({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
       return;
     }
-    let nextTime = time || now.time;
+    let nextDate = targetDateKey;
+    let nextTime = draft.time || now.time;
     if (targetDateKey === todayKey && nextTime < now.time) {
-      nextTime = nowWarsawDateTime(30, true).time;
+      const rounded = nowWarsawDateTime(30, true);
+      nextDate = rounded.date;
+      nextTime = rounded.time;
     }
-    onChange({ date: targetDateKey, time: nextTime, timeType, isLiveNow: false });
+    setDraft((prev) => ({ ...prev, date: nextDate, time: nextTime, isLiveNow: false }));
   };
 
   const openCalendar = () => {
-    const base = date || todayKey;
+    const base = draft.date || todayKey;
     if (base && /^\d{4}-\d{2}-\d{2}$/.test(base)) {
       setViewYear(Number(base.slice(0, 4)));
       setViewMonth(Number(base.slice(5, 7)) - 1);
@@ -296,13 +346,16 @@ export function DateTimePicker({
     setViewMonth(d.getUTCMonth());
   };
 
-  const shortDay = formatShortPolishDate(date, todayKey, tomorrowKey);
+  const triggerShortDay = formatShortPolishDate(date, todayKey, tomorrowKey);
   const triggerSummary =
     timeType === "depart" && isLiveNow
       ? "Odjazd: Teraz"
-      : `${timeType === "arrive" ? "Przyjazd" : "Odjazd"}: ${shortDay !== "Dziś" ? `${shortDay}, ` : ""}${time || "…"}`;
+      : `${timeType === "arrive" ? "Przyjazd" : "Odjazd"}: ${triggerShortDay !== "Dziś" ? `${triggerShortDay}, ` : ""}${time || "…"}`;
 
-  const isCustomDay = Boolean(date && date !== todayKey && date !== tomorrowKey && date !== dayAfterKey);
+  const draftShortDay = formatShortPolishDate(draft.date, todayKey, tomorrowKey);
+  const isCustomDay = Boolean(
+    draft.date && draft.date !== todayKey && draft.date !== tomorrowKey && draft.date !== dayAfterKey,
+  );
 
   return (
     <div ref={wrapperRef} className="relative min-w-0 flex-1">
@@ -312,8 +365,11 @@ export function DateTimePicker({
         aria-expanded={isOpen}
         onClick={() => {
           if (disabled) return;
-          setCalendarOpen(false);
-          setOpen((prev) => !prev);
+          if (isOpen) {
+            setOpen(false);
+          } else {
+            openPicker();
+          }
         }}
         className={`flex h-10 w-full items-center justify-between gap-2 rounded-xl border px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
           isOpen || !isLiveNow || timeType === "arrive"
@@ -353,10 +409,10 @@ export function DateTimePicker({
                 type="button"
                 onClick={() => {
                   const now = nowWarsawDateTime(0);
-                  onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
+                  setDraft({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
                 }}
                 className={`rounded-lg py-1.5 transition ${
-                  timeType === "depart"
+                  draft.timeType === "depart"
                     ? "bg-(--accent) text-white"
                     : "text-(--text-secondary) hover:text-foreground"
                 }`}
@@ -367,17 +423,17 @@ export function DateTimePicker({
                 type="button"
                 onClick={() => {
                   const now = nowWarsawDateTime(0);
-                  let nextTime = time || now.time;
-                  let nextDate = date || now.date;
-                  if (isLiveNow || (nextDate === now.date && nextTime <= now.time)) {
+                  let nextTime = draft.time || now.time;
+                  let nextDate = draft.date || now.date;
+                  if (draft.isLiveNow || (nextDate === now.date && nextTime <= now.time)) {
                     const rounded = nowWarsawDateTime(45, true);
                     nextDate = rounded.date;
                     nextTime = rounded.time;
                   }
-                  onChange({ date: nextDate, time: nextTime, timeType: "arrive", isLiveNow: false });
+                  setDraft({ date: nextDate, time: nextTime, timeType: "arrive", isLiveNow: false });
                 }}
                 className={`rounded-lg py-1.5 transition ${
-                  timeType === "arrive"
+                  draft.timeType === "arrive"
                     ? "bg-(--accent) text-white"
                     : "text-(--text-secondary) hover:text-foreground"
                 }`}
@@ -388,16 +444,15 @@ export function DateTimePicker({
 
             {/* Szybkie skróty */}
             <div className="mt-2.5 flex flex-wrap gap-1.5">
-              {timeType === "depart" && (
+              {draft.timeType === "depart" && (
                 <button
                   type="button"
                   onClick={() => {
                     const now = nowWarsawDateTime(0);
-                    onChange({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
-                    setOpen(false);
+                    commitAndClose({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
                   }}
                   className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
-                    isLiveNow
+                    draft.isLiveNow
                       ? "border-(--accent) bg-(--accent) text-white"
                       : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
                   }`}
@@ -411,7 +466,7 @@ export function DateTimePicker({
                   type="button"
                   onClick={() => {
                     const next = nowWarsawDateTime(offset);
-                    onChange({ date: next.date, time: next.time, timeType, isLiveNow: false });
+                    setDraft((prev) => ({ ...prev, date: next.date, time: next.time, isLiveNow: false }));
                   }}
                   className="rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 py-1 text-xs font-semibold text-(--text-secondary) tabular-nums transition hover:border-(--border-strong) hover:text-foreground"
                 >
@@ -433,7 +488,7 @@ export function DateTimePicker({
                   disabled={!d.key}
                   onClick={() => d.key && selectDay(d.key)}
                   className={`rounded-lg border py-1.5 transition ${
-                    date === d.key
+                    draft.date === d.key
                       ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
                       : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
                   }`}
@@ -451,7 +506,7 @@ export function DateTimePicker({
                 }`}
               >
                 <Calendar className="size-3" strokeWidth={2} />
-                <span>{isCustomDay ? shortDay : "Inny"}</span>
+                <span>{isCustomDay ? draftShortDay : "Inny"}</span>
               </button>
             </div>
 
@@ -484,18 +539,18 @@ export function DateTimePicker({
                 <div className="mt-1 grid grid-cols-7 gap-1 text-center text-xs tabular-nums">
                   {buildCalendarCells(viewYear, viewMonth).map((iso, idx) => {
                     if (!iso) return <span key={`empty-${idx}`} />;
-                    const disabled = Boolean(todayKey && iso < todayKey);
-                    const isSelected = iso === date;
+                    const dayDisabled = Boolean(todayKey && iso < todayKey);
+                    const isSelected = iso === draft.date;
                     return (
                       <button
                         key={iso}
                         type="button"
-                        disabled={disabled}
+                        disabled={dayDisabled}
                         onClick={() => selectDay(iso)}
                         className={`rounded-lg py-1 font-semibold transition ${
                           isSelected
                             ? "bg-(--accent) text-white"
-                            : disabled
+                            : dayDisabled
                               ? "cursor-not-allowed text-(--text-muted)/35"
                               : "text-foreground hover:bg-(--bg-hover)"
                         }`}
@@ -538,10 +593,19 @@ export function DateTimePicker({
 
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={() => {
+                triggerHaptic("light");
+                commitAndClose({
+                  date: draft.date || todayKey,
+                  time: formatTimeParts(selectedHour, selectedMinute),
+                  timeType: draft.timeType,
+                  isLiveNow: draft.isLiveNow,
+                });
+              }}
               className="mt-3 flex h-10 w-full items-center justify-center rounded-xl bg-(--accent) text-xs font-bold text-white transition hover:bg-(--accent-hover)"
             >
-              Zatwierdź ({formatTimeParts(selectedHour, selectedMinute)})
+              Zatwierdź ({draftShortDay !== "Dziś" ? `${draftShortDay}, ` : ""}
+              {formatTimeParts(selectedHour, selectedMinute)})
             </button>
           </div>
         </>
