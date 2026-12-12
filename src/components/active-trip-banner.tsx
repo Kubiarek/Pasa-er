@@ -18,6 +18,7 @@ import { JourneyDetailsModal, type DetailJourney } from "@/components/journey-de
 import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
 import { closeLiveTripNotification, syncLiveTripNotification } from "@/lib/live-activity-bridge";
 import { triggerHaptic } from "@/lib/native-bridge";
+import { classifyRailTrain } from "@/lib/rail/config";
 import {
   computeJourneyEpochMs,
   computeTripLiveProgress,
@@ -565,15 +566,22 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-                  <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${lineSolidBadgeClass(
-                      currentLeg.line,
-                      currentLeg.mode,
-                      Boolean(currentLeg.onDemand),
-                    )}`}
-                  >
-                    {currentLeg.line}
-                  </span>
+                  {(() => {
+                    const trainMeta =
+                      currentLeg.mode === "TRAIN" ? classifyRailTrain(currentLeg.line, currentLeg.direction) : null;
+                    return (
+                      <span
+                        style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          trainMeta
+                            ? "text-white"
+                            : lineSolidBadgeClass(currentLeg.line, currentLeg.mode, Boolean(currentLeg.onDemand))
+                        }`}
+                      >
+                        {currentLeg.line}
+                      </span>
+                    );
+                  })()}
                   <span className="truncate">{trip.destinationLabel}</span>
                 </div>
                 <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-(--text-secondary) tabular-nums">
@@ -666,7 +674,10 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               const legEndMs = computeJourneyEpochMs(trip.journey.serviceDate, leg.arrivalSeconds);
               const segStartPct = Math.max(0, Math.min(96, ((legStartMs - prog.departureEpochMs) / totalSpanMs) * 100));
               const segEndPct = Math.max(segStartPct + 4, Math.min(100, ((legEndMs - prog.departureEpochMs) / totalSpanMs) * 100));
-              const hex = lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
+              const hex =
+                leg.mode === "TRAIN"
+                  ? classifyRailTrain(leg.line, leg.direction).colorHex
+                  : lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
               return (
                 <div
                   key={`${leg.tripExternalId}-${idx}`}
@@ -729,18 +740,20 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                           <span className="text-[11px] text-(--text-secondary) tabular-nums">
                             ({alt.totalDurationMinutes} min)
                           </span>
-                          {alt.legs.map((l, li) => (
-                            <span
-                              key={`${l.tripExternalId}-${li}`}
-                              className={`rounded px-1.5 py-px text-[10px] font-bold ${lineSolidBadgeClass(
-                                l.line,
-                                l.mode,
-                                Boolean(l.onDemand),
-                              )}`}
-                            >
-                              {l.line}
-                            </span>
-                          ))}
+                          {alt.legs.map((l, li) => {
+                            const trainMeta = l.mode === "TRAIN" ? classifyRailTrain(l.line, l.direction) : null;
+                            return (
+                              <span
+                                key={`${l.tripExternalId}-${li}`}
+                                style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
+                                className={`rounded px-1.5 py-px text-[10px] font-bold ${
+                                  trainMeta ? "text-white" : lineSolidBadgeClass(l.line, l.mode, Boolean(l.onDemand))
+                                }`}
+                              >
+                                {l.line}
+                              </span>
+                            );
+                          })}
                         </div>
                         {alt.legs[0] && (
                           <p className="mt-0.5 truncate text-[11px] text-(--text-secondary)">

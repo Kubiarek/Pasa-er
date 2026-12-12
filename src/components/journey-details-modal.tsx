@@ -504,7 +504,10 @@ export function JourneyDetailsModal({
 
               {journey.legs.map((leg, legIndex) => {
                 const stops = leg.stops ?? [];
-                const accentHex = lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
+                const accentHex =
+                  leg.mode === "TRAIN"
+                    ? classifyRailTrain(leg.line, leg.direction).colorHex
+                    : lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
                 const isThreatened = leg.transferRisk === "threatened";
                 const isTight = leg.transferRisk === "tight" || leg.tightTransfer;
                 const planB = planBState[legIndex];
@@ -616,34 +619,47 @@ export function JourneyDetailsModal({
                                 Brak szybszych zapasowych odjazdów w najbliższych 90 min.
                               </p>
                             ) : (
-                              planB.items.map((alt) => (
-                                <div
-                                  key={alt.journeyKey}
-                                  className="flex items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-2 text-xs text-foreground"
-                                >
-                                  <div className="flex min-w-0 items-center gap-2">
-                                    <div className="flex items-center gap-1">
-                                      {alt.lines.map((l, i) => (
-                                        <span
-                                          key={`${l.line}-${i}`}
-                                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${lineSolidBadgeClass(l.line, l.mode, l.onDemand)}`}
-                                        >
-                                          {l.line}
-                                        </span>
-                                      ))}
+                              planB.items.map((alt) => {
+                                const hasTrainAlt = alt.lines.some((l) => l.mode === "TRAIN");
+                                const parsedAlt = hasTrainAlt ? parseRailHeadsign(alt.direction) : null;
+                                return (
+                                  <div
+                                    key={alt.journeyKey}
+                                    className="flex items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-2 text-xs text-foreground"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <div className="flex items-center gap-1">
+                                        {alt.lines.map((l, i) => {
+                                          const trainMeta =
+                                            l.mode === "TRAIN" ? classifyRailTrain(l.line, alt.direction) : null;
+                                          return (
+                                            <span
+                                              key={`${l.line}-${i}`}
+                                              style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
+                                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                                trainMeta
+                                                  ? "text-white"
+                                                  : lineSolidBadgeClass(l.line, l.mode, l.onDemand)
+                                              }`}
+                                            >
+                                              {l.line}
+                                            </span>
+                                          );
+                                        })}
+                                      </div>
+                                      <span className="truncate text-[11px] text-(--text-secondary)">
+                                        {formatStopPlatformLabel(alt.boardStopId)
+                                          ? `${formatStopPlatformLabel(alt.boardStopId)} · `
+                                          : ""}
+                                        {parsedAlt ? parsedAlt.destination : (alt.direction ?? "do celu")}
+                                      </span>
                                     </div>
-                                    <span className="truncate text-[11px] text-(--text-secondary)">
-                                      {formatStopPlatformLabel(alt.boardStopId)
-                                        ? `${formatStopPlatformLabel(alt.boardStopId)} · `
-                                        : ""}
-                                      {alt.direction ?? "do celu"}
+                                    <span className="shrink-0 font-bold tabular-nums">
+                                      {alt.departureTime} → {alt.arrivalTime}
                                     </span>
                                   </div>
-                                  <span className="shrink-0 font-bold tabular-nums">
-                                    {alt.departureTime} → {alt.arrivalTime}
-                                  </span>
-                                </div>
-                              ))
+                                );
+                              })
                             )}
                           </div>
                         )}
@@ -774,7 +790,7 @@ export function JourneyDetailsModal({
                             >
                               <span
                                 aria-hidden="true"
-                                className="absolute -left-[21px] size-2.5 rounded-full"
+                                className="absolute -left-5.25 size-2.5 rounded-full"
                                 style={
                                   isEdge
                                     ? { backgroundColor: accentHex }

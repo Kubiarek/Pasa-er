@@ -196,7 +196,7 @@ export function RailHub() {
   const [board, setBoard] = useState<StationBoardResponse | null>(null);
   const [loadingBoard, setLoadingBoard] = useState(false);
   const [platformFilter, setPlatformFilter] = useState<string>("all");
-  const [carrierFilter, setCarrierFilter] = useState<"all" | "pr" | "ic">("all");
+  const [carrierFilter, setCarrierFilter] = useState<"all" | "pr" | "ic" | "de">("all");
   const [directionFilter, setDirectionFilter] = useState("");
   const [nowSec, setNowSec] = useState<number | null>(null);
 
@@ -239,10 +239,19 @@ export function RailHub() {
   }, []);
 
   const searchRail = useCallback(
-    async (overrideFrom?: string, overrideTo?: string) => {
+    async (
+      overrideFrom?: string,
+      overrideTo?: string,
+      timeOverride?: { date: string; time: string; timeType: TimeType; isLiveNow: boolean },
+    ) => {
       const orig = (overrideFrom ?? fromStation).trim();
       const dest = (overrideTo ?? toStation).trim();
       if (!orig || !dest) return;
+      const reqDate = timeOverride?.date ?? (date || toDate(0));
+      const reqTimeType = timeOverride?.timeType ?? timeType;
+      const reqLiveNow = timeOverride?.isLiveNow ?? isLiveNow;
+      const reqTime =
+        timeOverride?.time ?? (reqLiveNow && reqTimeType === "depart" ? toTime() : time || toTime());
       searchAbortRef.current?.abort();
       const controller = new AbortController();
       searchAbortRef.current = controller;
@@ -257,9 +266,9 @@ export function RailHub() {
           body: JSON.stringify({
             origin: { label: orig, stopName: orig, isRail: true },
             destination: { label: dest, stopName: dest, isRail: true },
-            date: date || toDate(0),
-            time: isLiveNow && timeType === "depart" ? toTime() : time || toTime(),
-            timeType,
+            date: reqDate,
+            time: reqLiveNow && reqTimeType === "depart" ? toTime() : reqTime,
+            timeType: reqTimeType,
             mode: "optimal",
             showMore: true,
             filters: { directOnly: false, tramsOnly: false, excludeFast: false, includeTrains: true },
@@ -338,9 +347,10 @@ export function RailHub() {
         if (lbl !== platformFilter) return false;
       }
       if (carrierFilter !== "all") {
-        const isIc = /^(IC|TLK|EIC|EIP|EC)\b/i.test(d.line);
-        if (carrierFilter === "ic" && !isIc) return false;
-        if (carrierFilter === "pr" && isIc) return false;
+        const meta = classifyRailTrain(d.line, d.headsign);
+        if (carrierFilter === "de" && !meta.isCrossBorderDe) return false;
+        if (carrierFilter === "ic" && meta.category !== "ic") return false;
+        if (carrierFilter === "pr" && (meta.category === "ic" || meta.isCrossBorderDe)) return false;
       }
       if (dirQ && !(d.headsign ?? "").toLocaleLowerCase("pl-PL").includes(dirQ)) return false;
       return true;
@@ -507,6 +517,9 @@ export function RailHub() {
                   setTime(next.time);
                   setTimeType(next.timeType);
                   setIsLiveNow(next.isLiveNow);
+                  if (hasSearched && fromStation.trim() && toStation.trim()) {
+                    void searchRail(fromStation, toStation, next);
+                  }
                 }}
               />
               <button
@@ -773,9 +786,10 @@ export function RailHub() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
-                        { id: "all", label: "Wszystkie" },
-                        { id: "pr", label: "Polregio / SKM" },
-                        { id: "ic", label: "PKP IC" },
+                        { id: "all", label: "Wszystkie", activeClass: "border-[#EA580C] bg-[#EA580C] text-white" },
+                        { id: "pr", label: "Polregio / SKM", activeClass: "border-[#EA580C] bg-[#EA580C] text-white" },
+                        { id: "ic", label: "PKP IC", activeClass: "border-[#2563EB] bg-[#2563EB] text-white" },
+                        { id: "de", label: "PL ↔ DE", activeClass: "border-[#E11D48] bg-[#E11D48] text-white" },
                       ] as const
                     ).map((c) => (
                       <button
@@ -784,7 +798,7 @@ export function RailHub() {
                         onClick={() => setCarrierFilter(c.id)}
                         className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
                           carrierFilter === c.id
-                            ? "border-[#EA580C] bg-[#EA580C] text-white"
+                            ? c.activeClass
                             : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
                         }`}
                       >

@@ -895,6 +895,8 @@ export function JourneyPlanner() {
   const [travelStyle, setTravelStyle] = useState<TravelStyle>("optimal");
   const [filters, setFilters] = useState<RouteFilters>(DEFAULT_FILTERS);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [draftStyle, setDraftStyle] = useState<TravelStyle>("optimal");
+  const [draftFilters, setDraftFilters] = useState<RouteFilters>(DEFAULT_FILTERS);
   const [showMore, setShowMore] = useState(false);
 
   const [data, setData] = useState<PlanResponse | null>(null);
@@ -1462,32 +1464,54 @@ export function JourneyPlanner() {
     }
   };
 
-  const selectStyle = (next: TravelStyle, immediate = false) => {
-    setTravelStyle(next);
-    // W trybie „Spokojna podróż” automatycznie rozszerzamy podpowiedzi o spokojne pobliskie tramwaje/linie
-    const nextMore = next === "relaxed";
-    setShowMore(nextMore);
-    if (immediate && origin && destination && data) {
-      void plan({ modeOverride: next, showMoreOverride: nextMore, remember: false, autoCollapse: false });
-    }
+  const openFiltersPopover = () => {
+    if (planning) return;
+    setDraftStyle(travelStyle);
+    setDraftFilters(filters);
+    setFiltersOpen(true);
   };
 
-  const updateFilter = (key: keyof RouteFilters, value: boolean) => {
-    const next = { ...filters, [key]: value };
-    // „Tylko tramwaje” i „Pociągi” wykluczają się wzajemnie
-    if (key === "includeTrains" && value) next.tramsOnly = false;
-    if (key === "tramsOnly" && value) next.includeTrains = false;
-    setFilters(next);
+  const selectStyle = (next: TravelStyle, immediate = false) => {
+    if (immediate) {
+      setTravelStyle(next);
+      const nextMore = next === "relaxed";
+      setShowMore(nextMore);
+      if (origin && destination && data) {
+        void plan({ modeOverride: next, showMoreOverride: nextMore, remember: false, autoCollapse: false });
+      }
+      return;
+    }
+    setDraftStyle(next);
+  };
+
+  const updateDraftFilter = (key: keyof RouteFilters, value: boolean) => {
+    setDraftFilters((prev) => {
+      const next = { ...prev, [key]: value };
+      // „Tylko tramwaje” i „Pociągi” wykluczają się wzajemnie
+      if (key === "includeTrains" && value) next.tramsOnly = false;
+      if (key === "tramsOnly" && value) next.includeTrains = false;
+      return next;
+    });
   };
 
   const applyFiltersAndClose = () => {
     setFiltersOpen(false);
     triggerHaptic("light");
-    if (origin && destination && data) {
+    const nextMore = draftStyle === "relaxed";
+    const changed =
+      draftStyle !== travelStyle ||
+      draftFilters.directOnly !== filters.directOnly ||
+      draftFilters.tramsOnly !== filters.tramsOnly ||
+      draftFilters.excludeFast !== filters.excludeFast ||
+      draftFilters.includeTrains !== filters.includeTrains;
+    setTravelStyle(draftStyle);
+    setShowMore(nextMore);
+    setFilters(draftFilters);
+    if (changed && origin && destination && data) {
       void plan({
-        modeOverride: travelStyle,
-        showMoreOverride: travelStyle === "relaxed",
-        filtersOverride: filters,
+        modeOverride: draftStyle,
+        showMoreOverride: nextMore,
+        filtersOverride: draftFilters,
         remember: false,
         autoCollapse: false,
       });
@@ -1805,7 +1829,9 @@ export function JourneyPlanner() {
               disabled={planning}
               aria-expanded={filtersOpen && !planning}
               onClick={() => {
-                if (!planning) setFiltersOpen((prev) => !prev);
+                if (planning) return;
+                if (filtersOpen) setFiltersOpen(false);
+                else openFiltersPopover();
               }}
               className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
                 (filtersOpen && !planning) || activeFiltersCount > 0
@@ -1858,7 +1884,7 @@ export function JourneyPlanner() {
                         type="button"
                         onClick={() => selectStyle(opt.id)}
                         className={`rounded-lg py-1.5 transition ${
-                          travelStyle === opt.id
+                          draftStyle === opt.id
                             ? opt.id === "rush"
                               ? "bg-[#D97706] text-white"
                               : "bg-(--accent) text-white"
@@ -1870,9 +1896,9 @@ export function JourneyPlanner() {
                     ))}
                   </div>
                   <p className="mt-1.5 text-[11px] text-(--text-muted)">
-                    {travelStyle === "rush"
+                    {draftStyle === "rush"
                       ? "Najszybsze okazje, dopuszcza przesiadki na styk (1–2 min)."
-                      : travelStyle === "relaxed"
+                      : draftStyle === "relaxed"
                         ? "Bez pośpiechu: min. 6–7 min na przesiadkę i priorytet bezpośrednich."
                         : "Wygodne, logiczne przesiadki (min. 3–4 min zapasu)."}
                   </p>
@@ -1898,14 +1924,14 @@ export function JourneyPlanner() {
                         },
                       ] as const
                     ).map((item) => {
-                      const active = filters[item.key];
+                      const active = draftFilters[item.key];
                       return (
                         <button
                           key={item.key}
                           type="button"
                           role="switch"
                           aria-checked={active}
-                          onClick={() => updateFilter(item.key, !active)}
+                          onClick={() => updateDraftFilter(item.key, !active)}
                           className="flex w-full items-center justify-between gap-3 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3 py-2 text-left transition hover:border-(--border-strong)"
                         >
                           <div className="min-w-0">
@@ -1945,10 +1971,10 @@ export function JourneyPlanner() {
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={filters.includeTrains}
-                      onClick={() => updateFilter("includeTrains", !filters.includeTrains)}
+                      aria-checked={draftFilters.includeTrains}
+                      onClick={() => updateDraftFilter("includeTrains", !draftFilters.includeTrains)}
                       className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition ${
-                        filters.includeTrains
+                        draftFilters.includeTrains
                           ? "border-[#EA580C]/45 bg-[#EA580C]/10"
                           : "border-(--border-subtle) bg-(--bg-elevated) hover:border-(--border-strong)"
                       }`}
@@ -1964,12 +1990,12 @@ export function JourneyPlanner() {
                       </div>
                       <span
                         className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition ${
-                          filters.includeTrains ? "bg-[#EA580C]" : "bg-(--bg-hover)"
+                          draftFilters.includeTrains ? "bg-[#EA580C]" : "bg-(--bg-hover)"
                         }`}
                       >
                         <span
                           className={`size-4 rounded-full bg-white transition-transform ${
-                            filters.includeTrains ? "translate-x-4" : "translate-x-0"
+                            draftFilters.includeTrains ? "translate-x-4" : "translate-x-0"
                           }`}
                         />
                       </span>
@@ -1977,13 +2003,16 @@ export function JourneyPlanner() {
                   </div>
 
                   <div className="mt-3 flex items-center gap-2">
-                    {activeFiltersCount > 0 && (
+                    {(draftStyle !== "optimal" ||
+                      draftFilters.directOnly ||
+                      draftFilters.tramsOnly ||
+                      draftFilters.excludeFast ||
+                      draftFilters.includeTrains) && (
                       <button
                         type="button"
                         onClick={() => {
-                          setTravelStyle("optimal");
-                          setShowMore(false);
-                          setFilters(DEFAULT_FILTERS);
+                          setDraftStyle("optimal");
+                          setDraftFilters(DEFAULT_FILTERS);
                         }}
                         className="h-9 rounded-xl border border-(--border-subtle) px-3 text-xs font-semibold text-(--text-secondary) hover:text-foreground"
                       >
@@ -2578,27 +2607,40 @@ export function JourneyPlanner() {
                           className="mt-2 space-y-1 border-t border-(--border-subtle) pt-2 text-[11px]"
                         >
                           <p className="font-bold text-foreground">Alternatywa (Plan B):</p>
-                          {planB.items.map((alt) => (
-                            <div
-                              key={alt.journeyKey}
-                              className="flex items-center justify-between gap-2 rounded-lg bg-(--bg-elevated) px-2 py-1"
-                            >
-                              <span className="flex items-center gap-1 truncate">
-                                {alt.lines.map((l, i) => (
-                                  <span
-                                    key={`${l.line}-${i}`}
-                                    className={`rounded px-1.5 py-px text-[10px] font-bold ${lineSoftBadgeClass(l.line, l.mode, l.onDemand)}`}
-                                  >
-                                    {l.line}
+                          {planB.items.map((alt) => {
+                            const hasTrainAlt = alt.lines.some((l) => l.mode === "TRAIN");
+                            const parsedAlt = hasTrainAlt ? parseRailHeadsign(alt.direction) : null;
+                            return (
+                              <div
+                                key={alt.journeyKey}
+                                className="flex items-center justify-between gap-2 rounded-lg bg-(--bg-elevated) px-2 py-1"
+                              >
+                                <span className="flex items-center gap-1 truncate">
+                                  {alt.lines.map((l, i) => {
+                                    const trainMeta =
+                                      l.mode === "TRAIN" ? classifyRailTrain(l.line, alt.direction) : null;
+                                    return (
+                                      <span
+                                        key={`${l.line}-${i}`}
+                                        style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
+                                        className={`rounded px-1.5 py-px text-[10px] font-bold ${
+                                          trainMeta ? "text-white" : lineSoftBadgeClass(l.line, l.mode, l.onDemand)
+                                        }`}
+                                      >
+                                        {l.line}
+                                      </span>
+                                    );
+                                  })}
+                                  <span className="truncate text-(--text-secondary)">
+                                    {parsedAlt ? parsedAlt.destination : (alt.direction ?? "do celu")}
                                   </span>
-                                ))}
-                                <span className="truncate text-(--text-secondary)">{alt.direction ?? "do celu"}</span>
-                              </span>
-                              <span className="shrink-0 font-bold text-foreground tabular-nums">
-                                {alt.departureTime} → {alt.arrivalTime}
-                              </span>
-                            </div>
-                          ))}
+                                </span>
+                                <span className="shrink-0 font-bold text-foreground tabular-nums">
+                                  {alt.departureTime} → {alt.arrivalTime}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </article>

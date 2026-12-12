@@ -19,6 +19,7 @@ import { ActiveTripBanner } from "@/components/active-trip-banner";
 import { JourneyDetailsModal } from "@/components/journey-details-modal";
 import { lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
+import { classifyRailTrain } from "@/lib/rail/config";
 import {
   ACTIVE_TRIP_LEAD_MINUTES,
   canStartActiveTripNow,
@@ -274,20 +275,25 @@ export function PlannedTripsHub() {
                         </p>
 
                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                          {item.journey.legs.map((leg, idx) => (
-                            <span key={`${leg.tripExternalId}-${idx}`} className="inline-flex items-center gap-1">
-                              {idx > 0 && <span className="text-(--text-muted)">›</span>}
-                              <span
-                                className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${lineSolidBadgeClass(
-                                  leg.line,
-                                  leg.mode,
-                                  Boolean(leg.onDemand),
-                                )}`}
-                              >
-                                {leg.line}
+                          {item.journey.legs.map((leg, idx) => {
+                            const trainMeta =
+                              leg.mode === "TRAIN" ? classifyRailTrain(leg.line, leg.direction) : null;
+                            return (
+                              <span key={`${leg.tripExternalId}-${idx}`} className="inline-flex items-center gap-1">
+                                {idx > 0 && <span className="text-(--text-muted)">›</span>}
+                                <span
+                                  style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
+                                  className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                                    trainMeta
+                                      ? "text-white"
+                                      : lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))
+                                  }`}
+                                >
+                                  {leg.line}
+                                </span>
                               </span>
-                            </span>
-                          ))}
+                            );
+                          })}
                           <span className="ml-1 inline-flex items-center gap-1 text-[11px] text-(--text-muted)">
                             <Bell className="size-3" strokeWidth={2} />
                             <span>Przypomnienie {prefs.reminderLeadMinutes} min przed</span>

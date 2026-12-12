@@ -10,7 +10,7 @@ import { VehicleAmenities, type VehicleInfoBadgeData } from "@/components/vehicl
 import { isFavoriteStop, subscribeFavoriteStops, toggleFavoriteStop } from "@/lib/favorites";
 import { currentWarsawSeconds, formatCountdownSeconds, formatTransitMode } from "@/lib/format";
 import { lineSoftBadgeClass, lineSolidBadgeClass } from "@/lib/line-style";
-import { formatStopPlatformLabel, isRailStopId } from "@/lib/rail/config";
+import { classifyRailTrain, formatStopPlatformLabel, isRailStopId, parseRailHeadsign } from "@/lib/rail/config";
 
 type Departure = {
   platformId?: string;
@@ -342,14 +342,17 @@ export function DeparturesPanel({
                     </div>
 
                     {departure.mode === "TRAIN" ? (
-                      <span
-                        className={`flex h-9 min-w-10 items-center justify-center rounded-xl px-2 text-xs font-bold tabular-nums ${lineSolidBadgeClass(
-                          departure.line,
-                          departure.mode,
-                        )}`}
-                      >
-                        {departure.line}
-                      </span>
+                      (() => {
+                        const trainMeta = classifyRailTrain(departure.line, departure.headsign);
+                        return (
+                          <span
+                            style={{ backgroundColor: trainMeta.colorHex }}
+                            className="flex h-9 min-w-10 items-center justify-center rounded-xl px-2 text-xs font-bold text-white tabular-nums"
+                          >
+                            {departure.line}
+                          </span>
+                        );
+                      })()
                     ) : (
                       <Link
                         href={`/linia/${encodeURIComponent(departure.line)}`}
@@ -364,20 +367,45 @@ export function DeparturesPanel({
                     )}
 
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {departure.vehicleInfo?.id ? (
-                          <Link
-                            href={`/pojazd/${departure.vehicleInfo.id}`}
-                            title={`Śledź ten pojazd linii ${departure.line} na żywo`}
-                            className="truncate text-sm font-semibold text-foreground transition hover:text-(--accent-text) hover:underline"
-                          >
-                            {departure.headsign ?? "Kierunek w trakcie aktualizacji"}
-                          </Link>
-                        ) : (
-                          <h2 className="truncate text-sm font-semibold text-foreground">
-                            {departure.headsign ?? "Kierunek w trakcie aktualizacji"}
-                          </h2>
-                        )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(() => {
+                          const isTrain = departure.mode === "TRAIN";
+                          const parsedTrain = isTrain ? parseRailHeadsign(departure.headsign) : null;
+                          const trainMeta = isTrain ? classifyRailTrain(departure.line, departure.headsign) : null;
+                          const labelText = parsedTrain
+                            ? parsedTrain.destination
+                            : (departure.headsign ?? "Kierunek w trakcie aktualizacji");
+                          return (
+                            <>
+                              {departure.vehicleInfo?.id ? (
+                                <Link
+                                  href={`/pojazd/${departure.vehicleInfo.id}`}
+                                  title={`Śledź ten pojazd linii ${departure.line} na żywo`}
+                                  className="truncate text-sm font-semibold text-foreground transition hover:text-(--accent-text) hover:underline"
+                                >
+                                  {labelText}
+                                </Link>
+                              ) : (
+                                <h2 className="truncate text-sm font-semibold text-foreground">{labelText}</h2>
+                              )}
+                              {parsedTrain?.trainCode && (
+                                <span className="shrink-0 rounded border border-(--border-strong) bg-(--bg-elevated) px-1.5 py-px font-mono text-[10px] font-bold text-foreground tabular-nums">
+                                  {parsedTrain.trainCode}
+                                </span>
+                              )}
+                              {parsedTrain?.trainName && (
+                                <span className="truncate text-xs text-(--text-secondary)">
+                                  „{parsedTrain.trainName}”
+                                </span>
+                              )}
+                              {trainMeta?.isCrossBorderDe && (
+                                <span className="shrink-0 rounded bg-[#E11D48]/14 px-1.5 py-px text-[9px] font-bold text-[#FB7185] light:text-[#BE123C]">
+                                  PL ↔ DE
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                         {effectiveScope === "all" && departure.platformId && formatStopPlatformLabel(departure.platformId, departure.platformCode) && (
                           <button
                             type="button"

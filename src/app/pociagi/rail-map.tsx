@@ -681,7 +681,7 @@ export function RailMap({
           role="dialog"
           aria-modal="true"
           aria-label="Szczegóły pociągu"
-          className="fixed inset-0 z-50 flex items-end bg-black/45 backdrop-blur-[1px] lg:hidden"
+          className="fixed inset-0 z-50 flex items-end bg-black/45 backdrop-blur-xs lg:hidden"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) handleCloseDetail();
           }}

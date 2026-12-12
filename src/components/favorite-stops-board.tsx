@@ -12,6 +12,7 @@ import {
 } from "@/lib/favorites";
 import { currentWarsawSeconds, formatCountdownSeconds } from "@/lib/format";
 import { lineSoftBadgeClass } from "@/lib/line-style";
+import { classifyRailTrain, parseRailHeadsign } from "@/lib/rail/config";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "./vehicle-amenities";
 
 type MiniDeparture = {
@@ -210,25 +211,44 @@ export function FavoriteStopsBoard({ showManageLink = true }: { showManageLink?:
                           ? formatCountdownSeconds(dep.effectiveSeconds, nowSec, true)
                           : null;
                       const delay = dep.delayMinutes ?? 0;
+                      const isTrain = dep.mode === "TRAIN";
+                      const parsedTrain = isTrain ? parseRailHeadsign(dep.headsign) : null;
+                      const trainMeta = isTrain ? classifyRailTrain(dep.line, dep.headsign) : null;
                       return (
                         <div key={`${dep.tripId}-${idx}`} className="py-2">
                           <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2.5">
-                            <Link
-                              href={`/linia/${encodeURIComponent(dep.line)}`}
-                              title={`Trasa linii ${dep.line}`}
-                              className={`flex h-6 min-w-8 items-center justify-center rounded-md px-1.5 text-xs font-bold tabular-nums ${lineSoftBadgeClass(dep.line, dep.mode)}`}
-                            >
-                              {dep.line}
-                            </Link>
+                            {isTrain && trainMeta ? (
+                              <span
+                                style={{ backgroundColor: trainMeta.colorHex }}
+                                className="flex h-6 min-w-8 items-center justify-center rounded-md px-1.5 text-[11px] font-bold text-white tabular-nums"
+                              >
+                                {dep.line}
+                              </span>
+                            ) : (
+                              <Link
+                                href={`/linia/${encodeURIComponent(dep.line)}`}
+                                title={`Trasa linii ${dep.line}`}
+                                className={`flex h-6 min-w-8 items-center justify-center rounded-md px-1.5 text-xs font-bold tabular-nums ${lineSoftBadgeClass(dep.line, dep.mode)}`}
+                              >
+                                {dep.line}
+                              </Link>
+                            )}
                             <Link
                               href={
                                 dep.vehicleInfo?.id
                                   ? `/pojazd/${dep.vehicleInfo.id}`
                                   : `/przystanek/${encodeURIComponent(fav.stopId)}`
                               }
-                              className="truncate text-xs font-medium text-foreground transition hover:text-(--accent-text)"
+                              className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground transition hover:text-(--accent-text)"
                             >
-                              {dep.headsign ?? "Kierunek w aktualizacji"}
+                              <span className="truncate">
+                                {parsedTrain ? parsedTrain.destination : (dep.headsign ?? "Kierunek w aktualizacji")}
+                              </span>
+                              {parsedTrain?.trainCode && (
+                                <span className="shrink-0 rounded border border-(--border-strong) bg-(--bg-elevated) px-1 py-px font-mono text-[9px] font-bold text-(--text-secondary) tabular-nums">
+                                  {parsedTrain.trainCode}
+                                </span>
+                              )}
                             </Link>
                             <div className="flex items-center gap-1.5 text-right tabular-nums">
                               {countdown && (

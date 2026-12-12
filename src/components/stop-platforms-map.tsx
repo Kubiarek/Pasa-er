@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
 
 import { escapeHtml } from "@/lib/format";
-import { formatStopPlatformLabel, isRailStopId } from "@/lib/rail/config";
+import { formatStopPlatformLabel, isRailStopId, parseRailHeadsign } from "@/lib/rail/config";
 
 export type StopPlatformInfo = {
   externalId: string;
@@ -122,8 +122,11 @@ export function StopPlatformsMap({
             )
             .join("")
         : `<span style="color:#64748b;font-size:10px;">tylko dla wysiadających / techniczny</span>`;
-      const dirs = platform.headsigns.length
-        ? `<div style="margin-top:3px;font-size:10px;color:#475569;">→ ${escapeHtml(platform.headsigns.slice(0, 3).join(", "))}</div>`
+      const cleanHeadsigns = isRail
+        ? [...new Set(platform.headsigns.map((h) => parseRailHeadsign(h).destination))]
+        : platform.headsigns;
+      const dirs = cleanHeadsigns.length
+        ? `<div style="margin-top:3px;font-size:10px;color:#475569;">→ ${escapeHtml(cleanHeadsigns.slice(0, 3).join(", "))}</div>`
         : "";
 
       L.marker([platform.lat, platform.lon], {
