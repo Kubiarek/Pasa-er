@@ -156,7 +156,7 @@ export function PlannedTripsHub() {
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-foreground">Zaplanowane</h1>
+          <h1 className="text-xl font-bold tracking-tight text-foreground">Podróże</h1>
           <p className="text-xs text-(--text-secondary)">
             Aktywny przejazd na żywo, przyszłe podróże z przypomnieniem i ustawienia powiadomień
           </p>

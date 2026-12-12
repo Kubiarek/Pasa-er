@@ -235,7 +235,7 @@ export function SiteHeader() {
                 }`}
               >
                 <CalendarClock className="size-3.5" strokeWidth={1.9} />
-                <span>Zaplanowane</span>
+                <span>Podróże</span>
                 {plannedCount > 0 && (
                   <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-(--accent) px-1 text-[10px] font-bold text-white tabular-nums">
                     {plannedCount}

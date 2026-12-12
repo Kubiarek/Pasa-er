@@ -4,7 +4,7 @@ import { SiteHeader } from "@/components/site-header";
 import { PlannedTripsHub } from "./planned-trips-hub";
 
 export const metadata: Metadata = {
-  title: "Zaplanowane podróże — Pasażer Szczecin",
+  title: "Podróże — Pasażer Szczecin",
   description:
     "Twoje zaplanowane przejazdy komunikacją miejską i koleją w Szczecinie z przypomnieniami oraz ustawieniami alertów.",
 };

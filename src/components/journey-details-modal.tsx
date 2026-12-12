@@ -372,8 +372,8 @@ export function JourneyDetailsModal({
                   }}
                   title={
                     isPlannedThis
-                      ? "Usuń z zakładki Zaplanowane"
-                      : "Dodaj do zakładki Zaplanowane — przypomnimy przed wyjazdem i ostrzeżemy o zmianach"
+                      ? "Usuń z zakładki Podróże"
+                      : "Dodaj do zakładki Podróże — przypomnimy przed wyjazdem i ostrzeżemy o zmianach"
                   }
                   className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
                     isPlannedThis
