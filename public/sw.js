@@ -42,12 +42,13 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Obsługa kliknięcia w aktywne powiadomienie przejazdu (styl Bolt: „Nie zdążyłem” / „Zakończ” / otwórz aplikację)
+// Obsługa kliknięcia w aktywne powiadomienie przejazdu (styl Bolt: „Nie zdążyłem” / „Zakończ” / otwórz trasę)
 self.addEventListener("notificationclick", (event) => {
   const action = event.action;
-  event.notification.close();
+  const isOngoingTrip = event.notification.tag === "pasazer-active-trip";
 
   if (action === "stop") {
+    event.notification.close();
     event.waitUntil(
       self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
         for (const client of clients) {
@@ -58,10 +59,15 @@ self.addEventListener("notificationclick", (event) => {
     return;
   }
 
+  // Dla aktywnego przejazdu NIE zamykamy powiadomienia po kliknięciu, żeby zostało przypięte na pasku (Android/Desktop)!
+  if (!isOngoingTrip) {
+    event.notification.close();
+  }
+
   const targetUrl =
     action === "missed"
       ? "/zaplanowane?missed=1"
-      : event.notification.tag === "pasazer-active-trip"
+      : isOngoingTrip
         ? "/zaplanowane?active=1"
         : (event.notification.data?.url || "/zaplanowane");
   event.waitUntil(
@@ -70,7 +76,7 @@ self.addEventListener("notificationclick", (event) => {
         if ("focus" in client) {
           if (action === "missed") {
             client.postMessage({ type: "PASAZER_TRIGGER_MISSED" });
-          } else if (event.notification.tag === "pasazer-active-trip") {
+          } else if (isOngoingTrip) {
             client.postMessage({ type: "PASAZER_OPEN_ACTIVE_TRIP" });
           }
           return client.focus();
