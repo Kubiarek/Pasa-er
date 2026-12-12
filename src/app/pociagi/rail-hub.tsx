@@ -449,25 +449,34 @@ export function RailHub() {
       {/* TAB 1: WYSZUKIWARKA POŁĄCZEŃ KOLEJOWYCH */}
       {tab === "search" && (
         <div className="mx-auto max-w-3xl space-y-3.5">
-          {/* Szybkie korytarze kolejowe */}
+          {/* Szybkie korytarze kolejowe — wstawiają stacje bez auto-wyszukiwania, żeby móc najpierw ustawić godzinę */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-            {POPULAR_CORRIDORS.map((c) => (
-              <button
-                key={c.label}
-                type="button"
-                disabled={searching}
-                onClick={() => {
-                  if (searching) return;
-                  triggerHaptic("light");
-                  setFromStation(c.from);
-                  setToStation(c.to);
-                  void searchRail(c.from, c.to);
-                }}
-                className="shrink-0 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-3 py-1.5 text-xs font-semibold text-(--text-secondary) transition hover:border-[#EA580C]/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-55"
-              >
-                {c.label}
-              </button>
-            ))}
+            {POPULAR_CORRIDORS.map((c) => {
+              const isSelected = fromStation === c.from && toStation === c.to;
+              return (
+                <button
+                  key={c.label}
+                  type="button"
+                  disabled={searching}
+                  onClick={() => {
+                    if (searching) return;
+                    triggerHaptic("light");
+                    setFromStation(c.from);
+                    setToStation(c.to);
+                    setJourneys([]);
+                    setHasSearched(false);
+                    setSearchError("");
+                  }}
+                  className={`shrink-0 rounded-xl border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
+                    isSelected
+                      ? "border-[#EA580C]/60 bg-[#EA580C]/14 text-[#FB923C] light:text-[#C2410C]"
+                      : "border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) hover:border-[#EA580C]/50 hover:text-foreground"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              );
+            })}
           </div>
 
           <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3.5 sm:p-4">

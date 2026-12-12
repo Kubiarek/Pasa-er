@@ -57,6 +57,7 @@ function buildPlannerUrl(origin: RecentPlaceItem, destination: RecentPlaceItem):
     sp.set("toLon", destination.longitude.toFixed(5));
   }
   if (destination.isRail) sp.set("toRail", "1");
+  sp.set("prefill", "1");
   return `/?${sp.toString()}`;
 }
 
@@ -509,8 +510,7 @@ export function FavoritesManager() {
             <div className="rounded-2xl border border-dashed border-(--border-strong) bg-(--bg-card) p-6 text-center">
               <p className="text-sm font-semibold text-foreground">Brak zapisanych tras</p>
               <p className="mt-1 text-xs text-(--text-secondary)">
-                Dodaj np. „Szkoła” (Dom → SCI) z własną ikoną i kolorem, żeby uruchamiać ją 1 kliknięciem z ekranu
-                głównego.
+                Dodaj np. „Szkoła” (Dom → SCI) z własną ikoną i kolorem, żeby wstawiać ją 1 kliknięciem do planera.
               </p>
             </div>
           ) : (

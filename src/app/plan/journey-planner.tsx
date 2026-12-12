@@ -1227,18 +1227,22 @@ export function JourneyPlanner() {
         setFilters(urlFilters);
         setIsLiveNow(!rawTime && urlDate === t0 && urlTimeType === "depart");
 
-        void initialPlanRef.current({
-          originOverride: urlOrigin,
-          destinationOverride: urlDest,
-          requestedDate: urlDate,
-          requestedTime: urlTime,
-          timeTypeOverride: urlTimeType,
-          modeOverride: urlMode,
-          showMoreOverride: urlMore,
-          filtersOverride: urlFilters,
-          remember: false,
-          autoCollapse: true,
-        });
+        // Przy wejściu z zakładki Zapisane (`prefill=1`) tylko wstawiamy trasę do formularza,
+        // żeby użytkownik mógł zmienić dzień/godzinę (np. Przyjazd na jutro) przed kliknięciem „Szukaj trasy”.
+        if (params.get("prefill") !== "1") {
+          void initialPlanRef.current({
+            originOverride: urlOrigin,
+            destinationOverride: urlDest,
+            requestedDate: urlDate,
+            requestedTime: urlTime,
+            timeTypeOverride: urlTimeType,
+            modeOverride: urlMode,
+            showMoreOverride: urlMore,
+            filtersOverride: urlFilters,
+            remember: false,
+            autoCollapse: true,
+          });
+        }
       } else {
         setDate(t0);
         setTime(currentClock);
@@ -1319,70 +1323,41 @@ export function JourneyPlanner() {
   };
 
   const handleLaunchPinnedPlace = (item: PinnedPlaceItem) => {
+    if (planning) return;
     setActivePinnedId(item.id);
     setDestination(item.place);
+    setData(null);
+    setFormCollapsedMobile(false);
     setError("");
-    const nowDate = toDate(0);
-    const nowTime = toTime(0);
-    setDate(nowDate);
-    setTime(nowTime);
-    setTimeType("depart");
-    setIsLiveNow(true);
 
-    if (origin && origin.label !== item.place.label && origin.kind === "location") {
-      void plan({
-        originOverride: origin,
-        destinationOverride: item.place,
-        requestedDate: nowDate,
-        requestedTime: nowTime,
-        timeTypeOverride: "depart",
-      });
+    // Jeśli pole „Skąd” jest już sensownie wypełnione (inne niż cel), nie nadpisuj go ani nie uruchamiaj auto-szukania.
+    if (origin && origin.label !== item.place.label) {
       return;
     }
 
+    // Jeśli „Skąd” jest puste (lub takie samo jak cel), delikatnie podstaw GPS w tle — użytkownik sam wybierze godzinę i kliknie „Szukaj trasy”.
+    if (origin && origin.label === item.place.label) {
+      setOrigin(null);
+    }
     if (typeof navigator !== "undefined" && navigator.geolocation) {
-      setPlanning(true);
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          const gpsOrigin: Place = {
-            label: "Moja lokalizacja",
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            kind: "location",
-          };
-          setOrigin(gpsOrigin);
-          void plan({
-            originOverride: gpsOrigin,
-            destinationOverride: item.place,
-            requestedDate: nowDate,
-            requestedTime: nowTime,
-            timeTypeOverride: "depart",
-          });
+          setOrigin((prev) =>
+            prev
+              ? prev
+              : {
+                  label: "Moja lokalizacja",
+                  latitude: pos.coords.latitude,
+                  longitude: pos.coords.longitude,
+                  kind: "location",
+                },
+          );
         },
         () => {
-          setPlanning(false);
-          if (origin && origin.label !== item.place.label) {
-            void plan({
-              originOverride: origin,
-              destinationOverride: item.place,
-              requestedDate: nowDate,
-              requestedTime: nowTime,
-              timeTypeOverride: "depart",
-            });
-          } else {
-            setError(`Ustawiono cel „${item.name}”. Wpisz przystanek startowy lub zezwól na GPS.`);
-          }
+          // Brak GPS — użytkownik może wpisać przystanek startowy ręcznie
         },
         { enableHighAccuracy: true, timeout: 7_000, maximumAge: 60_000 },
       );
-    } else if (origin && origin.label !== item.place.label) {
-      void plan({
-        originOverride: origin,
-        destinationOverride: item.place,
-        requestedDate: nowDate,
-        requestedTime: nowTime,
-        timeTypeOverride: "depart",
-      });
     }
   };
 
@@ -1392,23 +1367,13 @@ export function JourneyPlanner() {
   };
 
   const handleLaunchSavedRoute = (route: SavedRouteItem) => {
+    if (planning) return;
     setActivePinnedId(null);
     setOrigin(route.origin);
     setDestination(route.destination);
+    setData(null);
+    setFormCollapsedMobile(false);
     setError("");
-    const nowDate = toDate(0);
-    const nowTime = toTime(0);
-    setDate(nowDate);
-    setTime(nowTime);
-    setTimeType("depart");
-    setIsLiveNow(true);
-    void plan({
-      originOverride: route.origin,
-      destinationOverride: route.destination,
-      requestedDate: nowDate,
-      requestedTime: nowTime,
-      timeTypeOverride: "depart",
-    });
   };
 
   const [savedRouteTick, setSavedRouteTick] = useState(0);
@@ -2080,21 +2045,13 @@ export function JourneyPlanner() {
               key={`${item.origin.label}-${item.destination.label}-${index}`}
               onClick={() => {
                 if (planning) return;
+                triggerHaptic("light");
+                setActivePinnedId(null);
                 setOrigin(item.origin);
                 setDestination(item.destination);
-                const nowDate = toDate(0);
-                const nowTime = toTime(0);
-                setDate(nowDate);
-                setTime(nowTime);
-                setTimeType("depart");
-                setIsLiveNow(true);
-                void plan({
-                  originOverride: item.origin,
-                  destinationOverride: item.destination,
-                  requestedDate: nowDate,
-                  requestedTime: nowTime,
-                  timeTypeOverride: "depart",
-                });
+                setData(null);
+                setFormCollapsedMobile(false);
+                setError("");
               }}
               className="max-w-xs shrink-0 truncate rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-1 text-[11px] font-medium text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground"
             >

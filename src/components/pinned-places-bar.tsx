@@ -539,7 +539,7 @@ export function PinnedPlacesBar({
                 triggerHaptic("light");
                 onLaunchSavedRoute?.(route);
               }}
-              title={`${route.origin.label} → ${route.destination.label}`}
+              title={`Wstaw trasę: ${route.origin.label} → ${route.destination.label}`}
               style={{ backgroundColor: vis.softBg, borderColor: vis.borderColor }}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-55"
             >
@@ -564,7 +564,7 @@ export function PinnedPlacesBar({
                 triggerHaptic("light");
                 onLaunchToPinned(item);
               }}
-              title={`Jedź z GPS do: ${item.place.label}`}
+              title={`Wstaw cel: ${item.place.label}`}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-55 ${
                 isActive
                   ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
