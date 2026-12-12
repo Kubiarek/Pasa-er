@@ -130,7 +130,6 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
   const [missedAlts, setMissedAlts] = useState<MissedAlternativesState | null>(null);
   const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(() => new Set());
   const notifiedKeysRef = useRef<Set<string>>(new Set());
-  const ongoingStartedTripRef = useRef<string | null>(null);
 
   useEffect(() => {
     const sync = () => {
@@ -457,9 +456,6 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
         ? `Przesiadka: ${nextTransferLeg.board.name} → ${nextTransferLeg.line}`
         : `W trasie do: ${currentLeg.alight.name}`;
 
-    const isInitial = ongoingStartedTripRef.current !== trip.id;
-    ongoingStartedTripRef.current = trip.id;
-
     const delaySec = liveDelayByTripId[currentLeg.tripExternalId] ?? null;
 
     void syncLiveTripNotification(
@@ -478,7 +474,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
         transferClock: nextTransferLeg ? toClock(nextTransferLeg.departureSeconds) : null,
         status: prog.isBeforeBoarding ? "boarding" : nextTransferLeg ? "transfer" : "riding",
       },
-      { allowWebNotification: prefs.browserNotifications && prefs.liveProgressUpdates, isInitial },
+      { allowWebNotification: prefs.browserNotifications && prefs.liveProgressUpdates },
     );
   }, [liveDelayByTripId, nowMs, prefs.browserNotifications, prefs.liveProgressUpdates, shouldRunWatchers, trip]);
 
