@@ -355,9 +355,10 @@ async function runRailSync(options: { force?: boolean }): Promise<RailSyncResult
     const line = stLines[i];
     if (!line) continue;
     const cols = splitCsvLine(line);
-    const tripId = cols[stTripIdx];
-    if (!candidateTrips.has(tripId)) continue;
-    if (regionalStopByRawId.has(cols[stStopIdx])) {
+    const tripId = cols[stTripIdx]?.trim();
+    const rawStopId = cols[stStopIdx]?.trim();
+    if (!tripId || !rawStopId || !candidateTrips.has(tripId)) continue;
+    if (regionalStopByRawId.has(rawStopId)) {
       regionalStopCountByTrip.set(tripId, (regionalStopCountByTrip.get(tripId) ?? 0) + 1);
     }
   }
@@ -391,11 +392,11 @@ async function runRailSync(options: { force?: boolean }): Promise<RailSyncResult
     const line = stLines[i];
     if (!line) continue;
     const cols = splitCsvLine(line);
-    const tripId = cols[stTripIdx];
-    if (!keptTripIds.has(tripId)) continue;
-    const rawStopId = cols[stStopIdx];
-    if (!regionalStopByRawId.has(rawStopId)) continue;
-    const sequence = Number(cols[stSeqIdx]);
+    const tripId = cols[stTripIdx]?.trim();
+    if (!tripId || !keptTripIds.has(tripId)) continue;
+    const rawStopId = cols[stStopIdx]?.trim();
+    if (!rawStopId || !regionalStopByRawId.has(rawStopId)) continue;
+    const sequence = Number(cols[stSeqIdx]?.trim());
     if (!Number.isInteger(sequence)) continue;
 
     usedStopRawIds.add(rawStopId);
@@ -403,44 +404,109 @@ async function runRailSync(options: { force?: boolean }): Promise<RailSyncResult
       tripExternalId: tripId,
       stopExternalId: `${RAIL_STOP_PREFIX}${rawStopId}`,
       sequence,
-      arrivalSeconds: timeToSeconds(cols[stArrIdx] ?? ""),
-      departureSeconds: timeToSeconds(cols[stDepIdx] ?? ""),
-      pickupAllowed: cols[stPickIdx] !== "1",
-      dropOffAllowed: cols[stDropIdx] !== "1",
+      arrivalSeconds: timeToSeconds(cols[stArrIdx]?.trim() ?? ""),
+      departureSeconds: timeToSeconds(cols[stDepIdx]?.trim() ?? ""),
+      pickupAllowed: cols[stPickIdx]?.trim() !== "1",
+      dropOffAllowed: cols[stDropIdx]?.trim() !== "1",
     });
   }
 
-  // 5. Kalendarz (calendar_dates.txt): okno [dziś - 2 dni .. dziś + 35 dni] dla użytych serviceId
+  // 5. Kalendarz (opcjonalny calendar.txt + calendar_dates.txt): okno [dziś - 2 dni .. dziś + 35 dni] dla użytych serviceId
   const minCalDate = shiftDateKey(clock.dateKey, -2).date;
   const maxCalDate = shiftDateKey(clock.dateKey, 35).date;
-  const calDateLines = getText("calendar_dates.txt").split(/\r?\n/);
-  const calHdr = splitCsvLine(calDateLines[0] ?? "");
-  const cSvcIdx = calHdr.indexOf("service_id");
-  const cDateIdx = calHdr.indexOf("date");
-  const cTypeIdx = calHdr.indexOf("exception_type");
+  let minValidTs = Number.POSITIVE_INFINITY;
+  let maxValidTs = Number.NEGATIVE_INFINITY;
+  const trackValidDate = (d: Date) => {
+    const ts = d.getTime();
+    if (ts < minValidTs) minValidTs = ts;
+    if (ts > maxValidTs) maxValidTs = ts;
+  };
 
-  const validDates: Date[] = [];
-  const parsedExceptions: { serviceId: string; date: Date; exceptionType: number }[] = [];
-  const seenExc = new Set<string>();
-  for (let i = 1; i < calDateLines.length; i += 1) {
-    const line = calDateLines[i];
-    if (!line) continue;
-    const cols = splitCsvLine(line);
-    const serviceId = cols[cSvcIdx]?.trim();
-    if (!serviceId || !usedServiceIds.has(serviceId)) continue;
-    const date = gtfsDate(cols[cDateIdx]?.trim() ?? "");
-    const exceptionType = Number(cols[cTypeIdx]);
-    if (!date || !Number.isInteger(exceptionType)) continue;
-    if (date < minCalDate || date > maxCalDate) continue;
-    const key = `${serviceId}:${cols[cDateIdx]}`;
-    if (seenExc.has(key)) continue;
-    seenExc.add(key);
-    validDates.push(date);
-    parsedExceptions.push({ serviceId, date, exceptionType });
+  const parsedCalendars: {
+    serviceId: string;
+    monday: boolean;
+    tuesday: boolean;
+    wednesday: boolean;
+    thursday: boolean;
+    friday: boolean;
+    saturday: boolean;
+    sunday: boolean;
+    startDate: Date;
+    endDate: Date;
+  }[] = [];
+  const calEntry = zip.getEntry("calendar.txt");
+  if (calEntry) {
+    const calLines = calEntry.getData().toString("utf8").replace(/^\uFEFF/, "").split(/\r?\n/);
+    const hdr = splitCsvLine(calLines[0] ?? "");
+    const idxSvc = hdr.indexOf("service_id");
+    const idxMon = hdr.indexOf("monday");
+    const idxTue = hdr.indexOf("tuesday");
+    const idxWed = hdr.indexOf("wednesday");
+    const idxThu = hdr.indexOf("thursday");
+    const idxFri = hdr.indexOf("friday");
+    const idxSat = hdr.indexOf("saturday");
+    const idxSun = hdr.indexOf("sunday");
+    const idxStart = hdr.indexOf("start_date");
+    const idxEnd = hdr.indexOf("end_date");
+    const seenCal = new Set<string>();
+    for (let i = 1; i < calLines.length; i += 1) {
+      const line = calLines[i];
+      if (!line) continue;
+      const cols = splitCsvLine(line);
+      const serviceId = cols[idxSvc]?.trim();
+      if (!serviceId || !usedServiceIds.has(serviceId) || seenCal.has(serviceId)) continue;
+      const startDate = gtfsDate(cols[idxStart]?.trim() ?? "");
+      const endDate = gtfsDate(cols[idxEnd]?.trim() ?? "");
+      if (!startDate || !endDate || endDate < minCalDate || startDate > maxCalDate) continue;
+      seenCal.add(serviceId);
+      trackValidDate(startDate);
+      trackValidDate(endDate);
+      parsedCalendars.push({
+        serviceId,
+        monday: cols[idxMon]?.trim() === "1",
+        tuesday: cols[idxTue]?.trim() === "1",
+        wednesday: cols[idxWed]?.trim() === "1",
+        thursday: cols[idxThu]?.trim() === "1",
+        friday: cols[idxFri]?.trim() === "1",
+        saturday: cols[idxSat]?.trim() === "1",
+        sunday: cols[idxSun]?.trim() === "1",
+        startDate,
+        endDate,
+      });
+    }
   }
 
-  const validFrom = validDates.length ? new Date(Math.min(...validDates.map((d) => d.getTime()))) : null;
-  const validUntil = validDates.length ? new Date(Math.max(...validDates.map((d) => d.getTime()))) : null;
+  const parsedExceptions: { serviceId: string; date: Date; exceptionType: number }[] = [];
+  const calDatesEntry = zip.getEntry("calendar_dates.txt");
+  if (calDatesEntry) {
+    const calDateLines = calDatesEntry.getData().toString("utf8").replace(/^\uFEFF/, "").split(/\r?\n/);
+    const calHdr = splitCsvLine(calDateLines[0] ?? "");
+    const cSvcIdx = calHdr.indexOf("service_id");
+    const cDateIdx = calHdr.indexOf("date");
+    const cTypeIdx = calHdr.indexOf("exception_type");
+
+    const seenExc = new Set<string>();
+    for (let i = 1; i < calDateLines.length; i += 1) {
+      const line = calDateLines[i];
+      if (!line) continue;
+      const cols = splitCsvLine(line);
+      const serviceId = cols[cSvcIdx]?.trim();
+      if (!serviceId || !usedServiceIds.has(serviceId)) continue;
+      const rawDate = cols[cDateIdx]?.trim() ?? "";
+      const date = gtfsDate(rawDate);
+      const exceptionType = Number(cols[cTypeIdx]?.trim());
+      if (!date || !Number.isInteger(exceptionType)) continue;
+      if (date < minCalDate || date > maxCalDate) continue;
+      const key = `${serviceId}:${rawDate}`;
+      if (seenExc.has(key)) continue;
+      seenExc.add(key);
+      trackValidDate(date);
+      parsedExceptions.push({ serviceId, date, exceptionType });
+    }
+  }
+
+  const validFrom = Number.isFinite(minValidTs) ? new Date(minValidTs) : null;
+  const validUntil = Number.isFinite(maxValidTs) ? new Date(maxValidTs) : null;
 
   // 6. Wyodrębnij i uprość realne przebiegi torów (shapes.txt) wyłącznie dla użytych shape_id!
   const shapePointsById = new Map<string, { seq: number; lat: number; lon: number }[]>();
@@ -448,33 +514,41 @@ async function runRailSync(options: { force?: boolean }): Promise<RailSyncResult
   if (shapesEntry && usedShapeIds.size > 0) {
     const shapeText = shapesEntry.getData().toString("utf8").replace(/^\uFEFF/, "");
     const shapeLines = shapeText.split(/\r?\n/);
-    const shHdr = splitCsvLine(shapeLines[0] ?? "");
+    const shHdr = splitCsvLine(shapeLines[0] ?? "").map((h) => h.trim());
+    const shIdIdx = shHdr.indexOf("shape_id");
     const shLatIdx = shHdr.indexOf("shape_pt_lat");
     const shLonIdx = shHdr.indexOf("shape_pt_lon");
     const shSeqIdx = shHdr.indexOf("shape_pt_sequence");
 
-    for (let i = 1; i < shapeLines.length; i += 1) {
-      const line = shapeLines[i];
-      if (!line) continue;
-      // Szybki prefiks-check zanim zrobimy split
-      const firstComma = line.indexOf(",");
-      if (firstComma <= 0) continue;
-      const shapeId = line.slice(0, firstComma);
-      if (!usedShapeIds.has(shapeId)) continue;
+    if (shIdIdx >= 0 && shLatIdx >= 0 && shLonIdx >= 0 && shSeqIdx >= 0) {
+      for (let i = 1; i < shapeLines.length; i += 1) {
+        const line = shapeLines[i];
+        if (!line) continue;
+        // Szybki prefiks-check gdy shape_id jest w pierwszej kolumnie bez cudzysłowów
+        if (shIdIdx === 0 && !line.includes('"')) {
+          const firstComma = line.indexOf(",");
+          if (firstComma <= 0) continue;
+          const fastId = line.slice(0, firstComma).trim();
+          if (!usedShapeIds.has(fastId)) continue;
+        }
 
-      const cols = line.split(",");
-      const lat = Number(cols[shLatIdx]);
-      const lon = Number(cols[shLonIdx]);
-      const seq = Number(cols[shSeqIdx]);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(seq)) continue;
-      // Zachowaj punkty w lekkim marginesie wokół woj. zachodniopomorskiego, żeby nie magazynować torów aż do Krakowa
-      if (lat < 52.5 || lat > 54.6 || lon < 13.8 || lon > 16.8) continue;
-      let bucket = shapePointsById.get(shapeId);
-      if (!bucket) {
-        bucket = [];
-        shapePointsById.set(shapeId, bucket);
+        const cols = splitCsvLine(line);
+        const shapeId = cols[shIdIdx]?.trim();
+        if (!shapeId || !usedShapeIds.has(shapeId)) continue;
+
+        const lat = Number(cols[shLatIdx]);
+        const lon = Number(cols[shLonIdx]);
+        const seq = Number(cols[shSeqIdx]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(seq)) continue;
+        // Zachowaj punkty w lekkim marginesie wokół woj. zachodniopomorskiego i korytarza Pasewalk/Angermünde
+        if (lat < 52.5 || lat > 54.6 || lon < 13.7 || lon > 16.8) continue;
+        let bucket = shapePointsById.get(shapeId);
+        if (!bucket) {
+          bucket = [];
+          shapePointsById.set(shapeId, bucket);
+        }
+        bucket.push({ seq, lat, lon });
       }
-      bucket.push({ seq, lat, lon });
     }
   }
 
@@ -589,6 +663,7 @@ async function runRailSync(options: { force?: boolean }): Promise<RailSyncResult
     }];
   });
 
+  const calendarsToCreate = parsedCalendars.map((cal) => ({ ...cal, feedId: feed.id }));
   const exceptionsToCreate = parsedExceptions.map((exc) => ({ ...exc, feedId: feed.id }));
   const shapesToCreate = simplifiedShapes.map((sh) => ({ ...sh, feedId: feed.id }));
 
@@ -597,19 +672,22 @@ async function runRailSync(options: { force?: boolean }): Promise<RailSyncResult
   await db.$transaction(
     async (tx) => {
       await tx.serviceCalendar.deleteMany({ where: { feedId: feed.id } });
+      for (const batch of chunks(calendarsToCreate, 1_500)) {
+        await tx.serviceCalendar.createMany({ data: batch, skipDuplicates: true });
+      }
       await tx.serviceException.deleteMany({ where: { feedId: feed.id } });
       for (const batch of chunks(exceptionsToCreate, 1_500)) {
-        await tx.serviceException.createMany({ data: batch });
+        await tx.serviceException.createMany({ data: batch, skipDuplicates: true });
       }
 
       await tx.routeShape.deleteMany({ where: { feedId: feed.id } });
       for (const batch of chunks(shapesToCreate, 100)) {
-        await tx.routeShape.createMany({ data: batch });
+        await tx.routeShape.createMany({ data: batch, skipDuplicates: true });
       }
 
       await tx.trip.deleteMany({ where: { feedId: feed.id } });
       for (const batch of chunks(tripsToCreate, 1_500)) {
-        await tx.trip.createMany({ data: batch });
+        await tx.trip.createMany({ data: batch, skipDuplicates: true });
       }
 
       const storedTrips = await tx.trip.findMany({
@@ -635,7 +713,7 @@ async function runRailSync(options: { force?: boolean }): Promise<RailSyncResult
 
       insertedStopTimesCount = stopTimesToCreate.length;
       for (const batch of chunks(stopTimesToCreate, 4_000)) {
-        await tx.stopTime.createMany({ data: batch });
+        await tx.stopTime.createMany({ data: batch, skipDuplicates: true });
       }
 
       await tx.transitFeed.update({

@@ -10,6 +10,20 @@ export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => HTML_ESCAPE_MAP[char] ?? char);
 }
 
+/**
+ * Normalizuje tekst do wyszukiwania bez polskich i niemieckich znaków diakrytycznych
+ * (np. "Świnoujście" -> "swinoujscie", "Löcknitz" -> "locknitz", "Groß" -> "gross").
+ */
+export function normalizeSearchText(value: string): string {
+  return value
+    .trim()
+    .toLocaleLowerCase("pl-PL")
+    .replace(/ł/g, "l")
+    .replace(/ß/g, "ss")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
 export function formatTransitMode(mode: string | null | undefined, capitalize = true): string {
   const normalized = mode?.toUpperCase();
   let label: string;

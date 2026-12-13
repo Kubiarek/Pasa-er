@@ -66,7 +66,7 @@ import {
 import { currentWarsawSeconds, formatDepartureRelative, type RelativeDepartureBadge } from "@/lib/format";
 import { lineSoftBadgeClass, lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
-import { classifyRailTrain, parseRailHeadsign } from "@/lib/rail/config";
+import { classifyRailTrain, formatStopPlatformLabel, isRailStopId, parseRailHeadsign } from "@/lib/rail/config";
 import {
   canStartActiveTripNow,
   isJourneyPlanned,
@@ -468,12 +468,26 @@ function PlaceField({
   const quickItems: DropdownItem[] = isQuickMode
     ? [
         ...uniquePinned.map((fav) => {
-          const placeObj: Place = { label: fav.name, stopName: fav.name, kind: "stop" };
+          const isRailFav = isRailStopId(fav.stopId);
+          const platformLabel = formatStopPlatformLabel(fav.stopId);
+          const placeObj: Place = {
+            label: fav.name,
+            stopName: fav.name,
+            stopId: fav.stopId,
+            kind: "stop",
+            isRail: isRailFav,
+          };
           return {
             key: `fav:${fav.stopId}`,
             kind: "favorite" as const,
             label: fav.name,
-            subtitle: `Przypięty przystanek · stan. ${fav.stopId}`,
+            subtitle: isRailFav
+              ? platformLabel
+                ? `Przypięta stacja PKP · ${platformLabel}`
+                : "Przypięta stacja kolejowa"
+              : platformLabel
+                ? `Przypięty przystanek · ${platformLabel}`
+                : "Przypięty przystanek",
             placeObj,
             onPick: () => {
               onChange(placeObj);
@@ -2465,7 +2479,13 @@ export function JourneyPlanner() {
                             {(() => {
                               const isTrainLeg = leg.mode === "TRAIN";
                               const parsedTrain = isTrainLeg ? parseRailHeadsign(leg.direction) : null;
-                              const trainMeta = isTrainLeg ? classifyRailTrain(leg.line, leg.direction) : null;
+                              const trainMeta = isTrainLeg
+                                ? classifyRailTrain(
+                                    leg.line,
+                                    leg.direction,
+                                    leg.stops?.map((s) => s.name),
+                                  )
+                                : null;
                               return (
                                 <>
                                   <span

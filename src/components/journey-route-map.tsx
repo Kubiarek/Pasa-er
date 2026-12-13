@@ -97,7 +97,7 @@ export function JourneyRouteMap({
         center: [53.4285, 14.5528],
         zoom: 12,
         zoomControl: false,
-        minZoom: 10,
+        minZoom: 7,
         maxZoom: 19,
       });
 
@@ -232,7 +232,11 @@ export function JourneyRouteMap({
         const isTrain = leg.mode === "TRAIN";
         const parsedTrain = isTrain ? parseRailHeadsign(leg.direction) : null;
         const color = isTrain
-          ? classifyRailTrain(leg.line, leg.direction).colorHex
+          ? classifyRailTrain(
+              leg.line,
+              leg.direction,
+              leg.stops?.map((s) => s.name),
+            ).colorHex
           : routeColorForMode(leg.mode, Boolean(leg.onDemand));
         const safeLine = escapeHtml(parsedTrain?.trainCode ?? leg.line);
         const safeMode = escapeHtml(formatTransitMode(leg.mode));

@@ -2,10 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
 import { classifyRailTrain, parseRailHeadsign } from "@/lib/rail/config";
-import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
+import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import { getRailFeedIdCached, getRailTripShapePoints } from "@/lib/rail/shapes";
 import { resolveStopRealtime } from "@/lib/zditm/realtime";
-import { formatGtfsTime, warsawClock, warsawMidnightUnix } from "@/lib/zditm/service-date";
+import { formatGtfsTime, parseDateKey, shiftDateKey, warsawClock, warsawMidnightUnix } from "@/lib/zditm/service-date";
 
 export const dynamic = "force-dynamic";
 
@@ -14,9 +14,17 @@ export const dynamic = "force-dynamic";
  * oficjalny kod pociągu (np. IC 81104 / R 88214), nazwę pociągu, przewoźnika, kategorię i kolor,
  * dokładny przebieg torów (`RouteShape`), relację w regionie oraz pełną listę stacji z opóźnieniami PKP PLK.
  */
-export async function GET(_request: NextRequest, context: { params: Promise<{ tripId: string }> }) {
+export async function GET(request: NextRequest, context: { params: Promise<{ tripId: string }> }) {
   const { tripId } = await context.params;
-  const cleanTripId = decodeURIComponent(tripId ?? "").trim();
+  let cleanTripId = (tripId ?? "").trim();
+  try {
+    // Next.js dekoduje params raz; dodatkowa próba obsługuje klientów kodujących podwójnie, bez rzucania URIError dla '%'
+    if (/%[0-9A-Fa-f]{2}/.test(cleanTripId)) {
+      cleanTripId = decodeURIComponent(cleanTripId).trim();
+    }
+  } catch {
+    cleanTripId = (tripId ?? "").trim();
+  }
   if (!cleanTripId || cleanTripId.length > 120) {
     return NextResponse.json({ error: "Nieprawidłowy identyfikator kursu." }, { status: 400 });
   }
@@ -54,26 +62,48 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ tr
 
     const clock = warsawClock();
     const nowSec = clock.secondsSinceMidnight;
-    const midnightUnix = warsawMidnightUnix(clock.dateKey);
-    const dateCompact = clock.dateKey.replace(/-/g, "");
+    const requestedDate = parseDateKey(request.nextUrl.searchParams.get("date"));
+
+    const firstBaseSec = trip.stopTimes[0].departureSeconds ?? trip.stopTimes[0].arrivalSeconds ?? 0;
+    const lastStopRaw = trip.stopTimes[trip.stopTimes.length - 1];
+    const lastBaseSec = lastStopRaw.arrivalSeconds ?? lastStopRaw.departureSeconds ?? firstBaseSec;
+
+    // Ustal właściwą dobę rozkładową (dla nocnych pociągów startujących wczoraj i przyjeżdżających rano po 24:00 GTFS)
+    const inferredOvernight = !requestedDate && nowSec < 12 * 3600 && (firstBaseSec >= 18 * 3600 || lastBaseSec >= 86_400);
+    const serviceDateKey = requestedDate
+      ? requestedDate.dateKey
+      : inferredOvernight
+        ? shiftDateKey(clock.dateKey, -1).dateKey
+        : clock.dateKey;
+    const dayDiff = Math.round(
+      (new Date(`${clock.dateKey}T00:00:00.000Z`).getTime() - new Date(`${serviceDateKey}T00:00:00.000Z`).getTime()) /
+        86_400_000,
+    );
+    const evalSec = nowSec + dayDiff * 86_400;
+    const midnightUnix = warsawMidnightUnix(serviceDateKey);
+    const dateCompact = serviceDateKey.replace(/-/g, "");
 
     const [rtSnapshot, shapePoints] = await Promise.all([
       getRailRealtimeTripUpdates().catch(() => null),
       getRailTripShapePoints(cleanTripId),
     ]);
 
-    const rtUpdate =
-      rtSnapshot?.updates.get(`${cleanTripId}:${dateCompact}`) ?? rtSnapshot?.updates.get(cleanTripId);
+    const rtUpdate = getRailTripRealtimeUpdate(rtSnapshot?.updates, cleanTripId, dateCompact);
 
-    const firstBaseSec = trip.stopTimes[0].departureSeconds ?? trip.stopTimes[0].arrivalSeconds ?? 0;
-    const evalSec = nowSec < 12 * 3600 && firstBaseSec >= 18 * 3600 ? nowSec + 86_400 : nowSec;
-
-    const stops = trip.stopTimes.map((st) => {
+    const lastIdx = trip.stopTimes.length - 1;
+    const stops = trip.stopTimes.map((st, idx) => {
       const baseDep = st.departureSeconds ?? st.arrivalSeconds ?? 0;
       const baseArr = st.arrivalSeconds ?? st.departureSeconds ?? 0;
-      const rt = resolveStopRealtime(rtUpdate, st.sequence, midnightUnix + baseDep, "departure");
-      const effDep = baseDep + (rt.delaySeconds ?? 0);
-      const effArr = baseArr + (rt.delaySeconds ?? 0);
+      const rtDep = resolveStopRealtime(rtUpdate, st.sequence, midnightUnix + baseDep, "departure");
+      const rtArr = resolveStopRealtime(rtUpdate, st.sequence, midnightUnix + baseArr, "arrival");
+      const depDelay = rtDep.delaySeconds ?? rtArr.delaySeconds;
+      const arrDelay = rtArr.delaySeconds ?? rtDep.delaySeconds;
+      const effDep = baseDep + (depDelay ?? 0);
+      const effArr = baseArr + (arrDelay ?? 0);
+      const isTerminal = idx === lastIdx;
+      const displaySched = isTerminal ? baseArr : baseDep;
+      const displayActual = isTerminal ? effArr : effDep;
+      const displayDelay = isTerminal ? arrDelay : depDelay;
       return {
         sequence: st.sequence,
         stopId: st.stop.externalId,
@@ -81,17 +111,18 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ tr
         lat: Number(st.stop.latitude),
         lon: Number(st.stop.longitude),
         platformCode: st.stop.parentExternalId,
-        scheduledTime: formatGtfsTime(baseDep),
-        actualTime: formatGtfsTime(effDep),
-        delayMinutes: rt.delaySeconds === null ? null : Math.round(rt.delaySeconds / 60),
-        cancelled: rt.cancelled,
-        passed: evalSec > effDep + 30,
+        scheduledTime: formatGtfsTime(displaySched),
+        actualTime: formatGtfsTime(displayActual),
+        delayMinutes: displayDelay === null ? null : Math.round(displayDelay / 60),
+        cancelled: rtDep.cancelled || rtArr.cancelled,
+        passed: evalSec > (isTerminal ? effArr : effDep) + 30,
         effArr,
         effDep,
       };
     });
 
-    const nextIdx = stops.findIndex((s) => !s.passed);
+    const nextActiveIdx = stops.findIndex((s) => !s.passed && !s.cancelled);
+    const nextIdx = nextActiveIdx >= 0 ? nextActiveIdx : stops.findIndex((s) => !s.passed);
     const parsedHead = parseRailHeadsign(trip.headsign);
     const cls = classifyRailTrain(
       trip.route.shortName,
@@ -107,6 +138,7 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ tr
     return NextResponse.json(
       {
         tripId: cleanTripId,
+        serviceDate: serviceDateKey,
         line: trip.route.shortName,
         routeLongName: trip.route.longName,
         headsign: trip.headsign,
@@ -121,10 +153,10 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ tr
         originStation: first.name,
         finalStation: last.name,
         departureTime: first.actualTime,
-        arrivalTime: last.actualTime,
+        arrivalTime: formatGtfsTime(last.effArr),
         durationMinutes,
         stopsTotal: stops.length,
-        stopsRemaining: nextIdx >= 0 ? stops.length - nextIdx : 0,
+        stopsRemaining: nextIdx >= 0 ? stops.slice(nextIdx).filter((s) => !s.cancelled).length : 0,
         delayMinutes: currentDelay,
         realtimeAvailable: rtSnapshot !== null,
         track: shapePoints ?? stops.map((s) => [s.lat, s.lon] as [number, number]),

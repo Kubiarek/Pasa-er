@@ -277,7 +277,13 @@ export function PlannedTripsHub() {
                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
                           {item.journey.legs.map((leg, idx) => {
                             const trainMeta =
-                              leg.mode === "TRAIN" ? classifyRailTrain(leg.line, leg.direction) : null;
+                              leg.mode === "TRAIN"
+                                ? classifyRailTrain(
+                                    leg.line,
+                                    leg.direction,
+                                    leg.stops?.map((s) => s.name),
+                                  )
+                                : null;
                             return (
                               <span key={`${leg.tripExternalId}-${idx}`} className="inline-flex items-center gap-1">
                                 {idx > 0 && <span className="text-(--text-muted)">›</span>}

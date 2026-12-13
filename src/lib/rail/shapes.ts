@@ -16,6 +16,7 @@ const shapeCache = (globalForRailShapes.__pasazerRailShapesCache ??= new Map());
 export function invalidateRailShapesCache() {
   shapeCache.clear();
   globalForRailShapes.__pasazerRailFeedIdCache = undefined;
+  (globalThis as unknown as { __pasazerRailCorridorsV2?: unknown }).__pasazerRailCorridorsV2 = undefined;
 }
 
 export async function getRailFeedIdCached(): Promise<string | null> {

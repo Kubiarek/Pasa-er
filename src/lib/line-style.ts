@@ -18,6 +18,7 @@ export type ZditmLineCategory =
   | "rail-skm"
   | "rail-regio"
   | "rail-ic"
+  | "rail-zka"
   | "regional-bus";
 
 export function isFastLine(line: string): boolean {
@@ -44,8 +45,9 @@ export function classifyZditmLine(
   const upperMode = mode?.toUpperCase();
   const upperLine = line.trim().toUpperCase();
   if (upperMode === "RAIL" || upperMode === "TRAIN") {
+    if (upperLine.startsWith("ZKA")) return "rail-zka";
     if (upperLine.startsWith("SKM") || /^S[1-9]$/.test(upperLine)) return "rail-skm";
-    if (/^(IC|TLK|EIC|EIP|EC)\b/.test(upperLine)) return "rail-ic";
+    if (/^(IC|TLK|EIC|EIP|EC|EN)\b/.test(upperLine)) return "rail-ic";
     return "rail-regio";
   }
   if (upperMode === "REGIONAL_BUS") return "regional-bus";
@@ -73,11 +75,13 @@ export function lineSolidBadgeClass(line: string, mode?: string | null, onDemand
     case "replacement":
       return "bg-[#D97706] text-white hover:bg-[#B45309]";
     case "rail-skm":
-      return "bg-[#0284C7] text-white hover:bg-[#0369A1]";
+      return "bg-[#059669] text-white hover:bg-[#047857]";
     case "rail-regio":
       return "bg-[#EA580C] text-white hover:bg-[#C2410C]";
     case "rail-ic":
-      return "bg-[#1D4ED8] text-white hover:bg-[#1E40AF]";
+      return "bg-[#2563EB] text-white hover:bg-[#1D4ED8]";
+    case "rail-zka":
+      return "bg-[#6366F1] text-white hover:bg-[#4F46E5]";
     case "regional-bus":
       return "bg-[#0D9488] text-white hover:bg-[#0F766E]";
     default:
@@ -101,11 +105,13 @@ export function lineSoftBadgeClass(line: string, mode?: string | null, onDemand?
     case "replacement":
       return "bg-[#D97706]/18 text-[#FBBF24] light:bg-[#FEF3C7] light:text-[#B45309]";
     case "rail-skm":
-      return "bg-[#0284C7]/18 text-[#38BDF8] light:bg-[#E0F2FE] light:text-[#0369A1]";
+      return "bg-[#059669]/18 text-[#34D399] light:bg-[#D1FAE5] light:text-[#047857]";
     case "rail-regio":
       return "bg-[#EA580C]/18 text-[#FB923C] light:bg-[#FFEDD5] light:text-[#C2410C]";
     case "rail-ic":
-      return "bg-[#1D4ED8]/18 text-[#60A5FA] light:bg-[#DBEAFE] light:text-[#1E40AF]";
+      return "bg-[#2563EB]/18 text-[#60A5FA] light:bg-[#DBEAFE] light:text-[#1D4ED8]";
+    case "rail-zka":
+      return "bg-[#6366F1]/18 text-[#A5B4FC] light:bg-[#E0E7FF] light:text-[#4338CA]";
     case "regional-bus":
       return "bg-[#0D9488]/18 text-[#2DD4BF] light:bg-[#CCFBF1] light:text-[#0F766E]";
     default:
@@ -126,11 +132,13 @@ export function lineColorHex(line: string, mode?: string | null, onDemand?: bool
     case "replacement":
       return "#D97706";
     case "rail-skm":
-      return "#0284C7";
+      return "#059669";
     case "rail-regio":
       return "#EA580C";
     case "rail-ic":
-      return "#1D4ED8";
+      return "#2563EB";
+    case "rail-zka":
+      return "#6366F1";
     case "regional-bus":
       return "#0D9488";
     default:
@@ -156,6 +164,8 @@ export function lineCategoryLabel(line: string, mode?: string | null, onDemand?:
       return "Polregio";
     case "rail-ic":
       return "PKP Intercity";
+    case "rail-zka":
+      return "ZKA (autobus zastępczy)";
     case "regional-bus":
       return "Autobus podmiejski";
     default:

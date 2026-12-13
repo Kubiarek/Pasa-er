@@ -133,8 +133,15 @@ async function runSync(options: { force?: boolean }): Promise<SyncResult> {
     return [{ serviceId: exception.service_id, date, exceptionType }];
   });
 
-  const validFrom = validDates.length ? new Date(Math.min(...validDates.map((d) => d.getTime()))) : null;
-  const validUntil = validDates.length ? new Date(Math.max(...validDates.map((d) => d.getTime()))) : null;
+  let minValidTs = Number.POSITIVE_INFINITY;
+  let maxValidTs = Number.NEGATIVE_INFINITY;
+  for (const d of validDates) {
+    const ts = d.getTime();
+    if (ts < minValidTs) minValidTs = ts;
+    if (ts > maxValidTs) maxValidTs = ts;
+  }
+  const validFrom = Number.isFinite(minValidTs) ? new Date(minValidTs) : null;
+  const validUntil = Number.isFinite(maxValidTs) ? new Date(maxValidTs) : null;
 
   const feed = await db.transitFeed.upsert({
     where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },

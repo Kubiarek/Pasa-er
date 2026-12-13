@@ -3,7 +3,8 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { classifyRailTrain, parseRailHeadsign, type RailCategory } from "@/lib/rail/config";
-import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
+import { computeTrainPosition } from "@/lib/rail/live-position";
+import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import { getRailFeedIdCached, type RailShapeLatLng } from "@/lib/rail/shapes";
 import { resolveStopRealtime } from "@/lib/zditm/realtime";
 import { getActiveServiceIds } from "@/lib/zditm/schedule";
@@ -37,6 +38,7 @@ type ActiveTrainRow = {
 
 type EstimatedTrain = {
   tripId: string;
+  serviceDate: string;
   line: string;
   routeLongName: string | null;
   headsign: string | null;
@@ -70,107 +72,6 @@ type NextTrainInfo = {
   station: string;
   departureTime: string;
 };
-
-function sqDist(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const dLat = lat2 - lat1;
-  const dLon = (lon2 - lon1) * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
-  return dLat * dLat + dLon * dLon;
-}
-
-function calcBearing(lat1: number, lon1: number, lat2: number, lon2: number): number | null {
-  const dLat = lat2 - lat1;
-  const dLon = (lon2 - lon1) * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
-  if (Math.hypot(dLat, dLon) < 0.00005) return null;
-  return Math.round(((Math.atan2(dLon, dLat) * 180) / Math.PI + 360) % 360);
-}
-
-/**
- * Interpoluje pozycję pociągu DOKŁADNIE wzdłuż rzeczywistej krzywej torów kolejowych (`RouteShape`),
- * dzięki czemu pociąg zawsze jedzie idealnie po torach.
- */
-function interpolateAlongTrack(
-  shape: RailShapeLatLng[] | undefined,
-  aLat: number,
-  aLon: number,
-  bLat: number,
-  bLon: number,
-  t: number,
-): { lat: number; lon: number; bearing: number | null; snapped: boolean } {
-  const clamped = Math.max(0, Math.min(1, t));
-  if (!shape || shape.length < 2) {
-    return {
-      lat: aLat + (bLat - aLat) * clamped,
-      lon: aLon + (bLon - aLon) * clamped,
-      bearing: calcBearing(aLat, aLon, bLat, bLon),
-      snapped: false,
-    };
-  }
-
-  let idxA = 0;
-  let bestA = Number.POSITIVE_INFINITY;
-  let idxB = 0;
-  let bestB = Number.POSITIVE_INFINITY;
-
-  for (let i = 0; i < shape.length; i += 1) {
-    const [pLat, pLon] = shape[i];
-    const dA = sqDist(pLat, pLon, aLat, aLon);
-    if (dA < bestA) {
-      bestA = dA;
-      idxA = i;
-    }
-    const dB = sqDist(pLat, pLon, bLat, bLon);
-    if (dB < bestB) {
-      bestB = dB;
-      idxB = i;
-    }
-  }
-
-  if (bestA > 0.0008 || bestB > 0.0008 || idxA === idxB) {
-    return {
-      lat: aLat + (bLat - aLat) * clamped,
-      lon: aLon + (bLon - aLon) * clamped,
-      bearing: calcBearing(aLat, aLon, bLat, bLon),
-      snapped: false,
-    };
-  }
-
-  const segment: RailShapeLatLng[] =
-    idxA < idxB ? shape.slice(idxA, idxB + 1) : shape.slice(idxB, idxA + 1).reverse();
-
-  const cum: number[] = [0];
-  for (let i = 1; i < segment.length; i += 1) {
-    const step = Math.sqrt(sqDist(segment[i - 1][0], segment[i - 1][1], segment[i][0], segment[i][1]));
-    cum.push(cum[i - 1] + step);
-  }
-  const totalLen = cum[cum.length - 1];
-  if (totalLen <= 0) {
-    return {
-      lat: segment[0][0],
-      lon: segment[0][1],
-      bearing: calcBearing(aLat, aLon, bLat, bLon),
-      snapped: true,
-    };
-  }
-
-  const targetDist = clamped * totalLen;
-  for (let i = 1; i < segment.length; i += 1) {
-    if (cum[i] >= targetDist || i === segment.length - 1) {
-      const segSpan = Math.max(1e-9, cum[i] - cum[i - 1]);
-      const localT = Math.max(0, Math.min(1, (targetDist - cum[i - 1]) / segSpan));
-      const [p1Lat, p1Lon] = segment[i - 1];
-      const [p2Lat, p2Lon] = segment[i];
-      return {
-        lat: p1Lat + (p2Lat - p1Lat) * localT,
-        lon: p1Lon + (p2Lon - p1Lon) * localT,
-        bearing: calcBearing(p1Lat, p1Lon, p2Lat, p2Lon),
-        snapped: true,
-      };
-    }
-  }
-
-  const last = segment[segment.length - 1];
-  return { lat: last[0], lon: last[1], bearing: calcBearing(aLat, aLon, bLat, bLon), snapped: true };
-}
 
 /**
  * Buduje kompletną sieć wszystkich korytarzy torów z bazy regionu (wszystkie 413 kształtów -> deduplikowane,
@@ -288,17 +189,20 @@ async function collectActiveTrainsForDay(params: {
 
   const midnightUnix = warsawMidnightUnix(dateKey);
   const dateCompact = dateKey.replace(/-/g, "");
-  const winMin = Math.max(0, evalSec - 120 * 60);
-  const winMax = evalSec + 120 * 60;
+  // Szukaj wyłącznie kursów realnie obejmujących bieżącą chwilę (z buforem +15 min przed odjazdem i do 3 h opóźnienia po przyjeździe)
+  const minDepCeiling = evalSec + 15 * 60;
+  const maxArrFloor = evalSec - 180 * 60;
 
   const candidateTrips = await db.$queryRaw<{ id: string }[]>`
-    SELECT DISTINCT t."id"
+    SELECT t."id"
     FROM "Trip" t
     JOIN "StopTime" st ON st."tripId" = t."id"
     WHERE t."feedId" = ${feedId}
       AND t."serviceId" IN (${Prisma.join([...activeServices])})
-      AND COALESCE(st."departureSeconds", st."arrivalSeconds") BETWEEN ${winMin} AND ${winMax}
-    LIMIT 150
+    GROUP BY t."id"
+    HAVING MIN(COALESCE(st."departureSeconds", st."arrivalSeconds")) <= ${minDepCeiling}
+       AND MAX(COALESCE(st."arrivalSeconds", st."departureSeconds")) >= ${maxArrFloor}
+    LIMIT 400
   `;
   if (candidateTrips.length === 0) return [];
 
@@ -362,87 +266,38 @@ async function collectActiveTrainsForDay(params: {
     const sample = stops[0];
     if (seenTripIds.has(sample.tripExternalId)) continue;
 
-    const rtUpdate =
-      rtSnapshot?.updates.get(`${sample.tripExternalId}:${dateCompact}`) ??
-      rtSnapshot?.updates.get(sample.tripExternalId);
+    const rtUpdate = getRailTripRealtimeUpdate(rtSnapshot?.updates, sample.tripExternalId, dateCompact);
 
     const timed = stops.map((s) => {
       const baseDep = s.departureSeconds ?? s.arrivalSeconds ?? 0;
       const baseArr = s.arrivalSeconds ?? s.departureSeconds ?? 0;
-      const rt = resolveStopRealtime(rtUpdate, s.sequence, midnightUnix + baseDep, "departure");
+      const rtDep = resolveStopRealtime(rtUpdate, s.sequence, midnightUnix + baseDep, "departure");
+      const rtArr = resolveStopRealtime(rtUpdate, s.sequence, midnightUnix + baseArr, "arrival");
+      const depDelay = rtDep.delaySeconds ?? rtArr.delaySeconds;
+      const arrDelay = rtArr.delaySeconds ?? rtDep.delaySeconds;
       return {
-        ...s,
-        cancelled: rt.cancelled,
-        delaySec: rt.delaySeconds,
-        effArr: baseArr + (rt.delaySeconds ?? 0),
-        effDep: baseDep + (rt.delaySeconds ?? 0),
+        stopName: s.stopName,
+        lat: s.lat,
+        lon: s.lon,
+        cancelled: rtDep.cancelled || rtArr.cancelled,
+        delaySec: depDelay ?? arrDelay,
+        effArr: baseArr + (arrDelay ?? 0),
+        effDep: baseDep + (depDelay ?? 0),
       };
     });
 
-    if (timed.every((t) => t.cancelled)) continue;
-    const first = timed[0];
-    const last = timed[timed.length - 1];
-
-    if (evalSec < first.effDep - 12 * 60 || evalSec > last.effArr + 2 * 60) continue;
-
     const trackShape = sample.shapeExternalId ? shapeByExtId.get(sample.shapeExternalId) : undefined;
-    let prev = first;
-    let next = timed[1];
-    let nextIdx = 1;
-    let status: "running" | "boarding" = "running";
-    let lat = first.lat;
-    let lon = first.lon;
-    let bearing: number | null = calcBearing(first.lat, first.lon, timed[1].lat, timed[1].lon);
-    let snapped = Boolean(trackShape);
+    const computed = computeTrainPosition(timed, evalSec, trackShape);
+    if (!computed) continue;
 
-    if (evalSec <= first.effDep) {
-      status = "boarding";
-      prev = first;
-      next = timed[1];
-      nextIdx = 0;
-      lat = first.lat;
-      lon = first.lon;
-    } else {
-      for (let i = 0; i < timed.length - 1; i += 1) {
-        const a = timed[i];
-        const b = timed[i + 1];
-        if (evalSec >= a.effDep && evalSec <= b.effArr) {
-          prev = a;
-          next = b;
-          nextIdx = i + 1;
-          const span = Math.max(1, b.effArr - a.effDep);
-          const t = Math.max(0, Math.min(1, (evalSec - a.effDep) / span));
-          const pos = interpolateAlongTrack(trackShape, a.lat, a.lon, b.lat, b.lon, t);
-          lat = pos.lat;
-          lon = pos.lon;
-          bearing = pos.bearing;
-          snapped = pos.snapped;
-          break;
-        }
-        if (evalSec > b.effArr && evalSec <= b.effDep) {
-          prev = b;
-          nextIdx = Math.min(i + 2, timed.length - 1);
-          next = timed[nextIdx];
-          lat = b.lat;
-          lon = b.lon;
-          bearing = calcBearing(b.lat, b.lon, next.lat, next.lon);
-          status = "boarding";
-          snapped = true;
-          break;
-        }
-      }
-    }
-
-    const activeDelay = next.delaySec ?? prev.delaySec;
     const parsedHead = parseRailHeadsign(sample.headsign);
     const stopNames = timed.map((s) => s.stopName);
     const cls = classifyRailTrain(sample.line, sample.headsign, stopNames);
-    const totalSpan = Math.max(60, last.effArr - first.effDep);
-    const progressPct = Math.round(Math.max(0, Math.min(100, ((evalSec - first.effDep) / totalSpan) * 100)));
 
     seenTripIds.add(sample.tripExternalId);
     out.push({
       tripId: sample.tripExternalId,
+      serviceDate: dateKey,
       line: sample.line,
       routeLongName: sample.routeLongName,
       headsign: sample.headsign,
@@ -454,24 +309,57 @@ async function collectActiveTrainsForDay(params: {
       colorHex: cls.colorHex,
       isReplacementBus: cls.isReplacementBus,
       isCrossBorderDe: cls.isCrossBorderDe,
-      lat: Number(lat.toFixed(5)),
-      lon: Number(lon.toFixed(5)),
-      bearing,
-      originStop: first.stopName,
-      finalStop: last.stopName,
-      previousStop: prev.stopName,
-      nextStop: next.stopName,
-      nextArrivalTime: formatGtfsTime(next.effArr),
-      stopsTotal: timed.length,
-      stopsRemaining: Math.max(0, timed.length - nextIdx),
-      progressPct,
-      delayMinutes: activeDelay === null ? null : Math.round(activeDelay / 60),
-      status,
-      snappedToTrack: snapped,
+      lat: computed.lat,
+      lon: computed.lon,
+      bearing: computed.bearing,
+      originStop: computed.originStop,
+      finalStop: computed.finalStop,
+      previousStop: computed.previousStop,
+      nextStop: computed.nextStop,
+      nextArrivalTime: formatGtfsTime(computed.nextArrivalSec),
+      stopsTotal: computed.stopsTotal,
+      stopsRemaining: computed.stopsRemaining,
+      progressPct: computed.progressPct,
+      delayMinutes: computed.activeDelaySec === null ? null : Math.round(computed.activeDelaySec / 60),
+      status: computed.status,
+      snappedToTrack: computed.snappedToTrack,
     });
   }
 
   return out;
+}
+
+async function findNextScheduledTrain(
+  feedId: string,
+  serviceDate: Date,
+  weekday: Weekday,
+  afterSec: number,
+): Promise<NextTrainInfo | null> {
+  const activeServices = await getActiveServiceIds(feedId, serviceDate, weekday);
+  if (activeServices.size === 0) return null;
+  const upcoming = await db.$queryRaw<
+    { line: string; headsign: string | null; station: string; dep: number }[]
+  >`
+    SELECT r."shortName" AS "line", t."headsign", s."name" AS "station",
+           COALESCE(st."departureSeconds", st."arrivalSeconds")::int AS "dep"
+    FROM "StopTime" st
+    JOIN "Trip" t ON t."id" = st."tripId"
+    JOIN "Route" r ON r."id" = t."routeId"
+    JOIN "Stop" s ON s."id" = st."stopId"
+    WHERE t."feedId" = ${feedId}
+      AND t."serviceId" IN (${Prisma.join([...activeServices])})
+      AND st."pickupAllowed" = true
+      AND COALESCE(st."departureSeconds", st."arrivalSeconds") > ${afterSec}
+    ORDER BY COALESCE(st."departureSeconds", st."arrivalSeconds") ASC
+    LIMIT 1
+  `;
+  if (!upcoming[0]) return null;
+  return {
+    line: upcoming[0].line,
+    headsign: upcoming[0].headsign,
+    station: upcoming[0].station,
+    departureTime: formatGtfsTime(upcoming[0].dep),
+  };
 }
 
 /**
@@ -523,31 +411,10 @@ export async function GET() {
 
     let nextTrain: NextTrainInfo | null = null;
     if (trains.length === 0) {
-      const activeServices = await getActiveServiceIds(feedId, clock.date, clock.weekday);
-      if (activeServices.size > 0) {
-        const upcoming = await db.$queryRaw<
-          { line: string; headsign: string | null; station: string; dep: number }[]
-        >`
-          SELECT r."shortName" AS "line", t."headsign", s."name" AS "station",
-                 COALESCE(st."departureSeconds", st."arrivalSeconds")::int AS "dep"
-          FROM "StopTime" st
-          JOIN "Trip" t ON t."id" = st."tripId"
-          JOIN "Route" r ON r."id" = t."routeId"
-          JOIN "Stop" s ON s."id" = st."stopId"
-          WHERE t."feedId" = ${feedId}
-            AND t."serviceId" IN (${Prisma.join([...activeServices])})
-            AND COALESCE(st."departureSeconds", st."arrivalSeconds") > ${nowSec}
-          ORDER BY COALESCE(st."departureSeconds", st."arrivalSeconds") ASC
-          LIMIT 1
-        `;
-        if (upcoming[0]) {
-          nextTrain = {
-            line: upcoming[0].line,
-            headsign: upcoming[0].headsign,
-            station: upcoming[0].station,
-            departureTime: formatGtfsTime(upcoming[0].dep),
-          };
-        }
+      nextTrain = await findNextScheduledTrain(feedId, clock.date, clock.weekday, nowSec);
+      if (!nextTrain) {
+        const tomorrow = shiftDateKey(clock.dateKey, 1);
+        nextTrain = await findNextScheduledTrain(feedId, tomorrow.date, tomorrow.weekday, -1);
       }
     }
 

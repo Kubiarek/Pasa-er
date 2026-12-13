@@ -66,11 +66,11 @@ const toTodayWarsaw = () =>
   }).format(new Date());
 
 const toNowWarsawHHMM = () =>
-  new Intl.DateTimeFormat("pl-PL", {
+  new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/Warsaw",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
+    hourCycle: "h23",
   }).format(new Date());
 
 function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -302,11 +302,19 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
       const nextIncidents: EmergencyIncident[] = [];
       const lineSet = new Set(trip.journey.legs.map((l) => l.line.toUpperCase()));
 
+      const hasNonTrainLeg = trip.journey.legs.some((l) => l.mode !== "TRAIN");
+      const hasTrainLeg = trip.journey.legs.some((l) => l.mode === "TRAIN");
+
       try {
-        const [alertsRes, vehiclesRes] = await Promise.all([
-          prefs.warnOnDisruptions ? fetch("/api/zditm/alerts", { cache: "no-store" }).catch(() => null) : Promise.resolve(null),
-          trip.journey.legs.some((l) => l.mode !== "TRAIN")
+        const [alertsRes, vehiclesRes, railLiveRes] = await Promise.all([
+          prefs.warnOnDisruptions && hasNonTrainLeg
+            ? fetch("/api/zditm/alerts", { cache: "no-store" }).catch(() => null)
+            : Promise.resolve(null),
+          hasNonTrainLeg
             ? fetch("/api/zditm/vehicles", { cache: "no-store" }).catch(() => null)
+            : Promise.resolve(null),
+          hasTrainLeg
+            ? fetch("/api/rail/live", { cache: "no-store" }).catch(() => null)
             : Promise.resolve(null),
         ]);
 
@@ -331,18 +339,38 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
           }
         }
 
+        const byTrip = new Map<string, { delaySeconds: number | null; line: string }>();
+        const delayMap: Record<string, number | null> = {};
+        let hasLiveTelemetry = false;
+
         if (vehiclesRes?.ok) {
+          hasLiveTelemetry = true;
           const vp = (await vehiclesRes.json()) as {
             vehicles?: { tripId: string | null; delaySeconds: number | null; line: string }[];
           };
-          const byTrip = new Map<string, { delaySeconds: number | null; line: string }>();
-          const delayMap: Record<string, number | null> = {};
           for (const v of vp.vehicles ?? []) {
             if (v.tripId) {
               byTrip.set(v.tripId, { delaySeconds: v.delaySeconds, line: v.line });
               delayMap[v.tripId] = v.delaySeconds;
             }
           }
+        }
+
+        if (railLiveRes?.ok) {
+          hasLiveTelemetry = true;
+          const rp = (await railLiveRes.json()) as {
+            trains?: { tripId: string; line: string; delayMinutes: number | null }[];
+          };
+          for (const t of rp.trains ?? []) {
+            if (t.tripId) {
+              const delaySec = t.delayMinutes === null ? null : t.delayMinutes * 60;
+              byTrip.set(t.tripId, { delaySeconds: delaySec, line: t.line });
+              delayMap[t.tripId] = delaySec;
+            }
+          }
+        }
+
+        if (hasLiveTelemetry) {
           setLiveDelayByTripId(delayMap);
 
           if (prefs.warnOnTransferRisk) {
@@ -360,7 +388,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                 const key = `xfer:${legA.tripExternalId}->${legB.tripExternalId}`;
                 const delayMin = Math.max(1, Math.round(liveA.delaySeconds / 60));
                 const title = `Przesiadka ${legA.line} → ${legB.line} zagrożona`;
-                const detail = `Pojazd ${legA.line} ma +${delayMin} min opóźnienia — możesz nie zdążyć na ${legB.line} (${legB.board.name}).`;
+                const detail = `${legA.mode === "TRAIN" ? "Pociąg" : "Pojazd"} ${legA.line} ma +${delayMin} min opóźnienia — możesz nie zdążyć na ${legB.line} (${legB.board.name}).`;
                 nextIncidents.push({ key, kind: "transfer-risk", title, detail, transferLegIndex: i + 1 });
                 sendSystemNotificationOnce(key, title, detail, prefs, notifiedKeysRef);
               }
@@ -412,6 +440,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
 
         if (prefs.warnOnCancelled || prefs.warnOnDisruptions) {
           try {
+            const hasRailLeg = p.journey.legs.some((l) => l.mode === "TRAIN");
             const res = await fetch("/api/plan/route", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -422,6 +451,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                 time: depClock,
                 timeType: "depart",
                 mode: p.mode,
+                ...(hasRailLeg ? { filters: { includeTrains: true } } : {}),
               }),
             });
             if (!res.ok || !active) continue;
@@ -568,7 +598,13 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                 <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
                   {(() => {
                     const trainMeta =
-                      currentLeg.mode === "TRAIN" ? classifyRailTrain(currentLeg.line, currentLeg.direction) : null;
+                      currentLeg.mode === "TRAIN"
+                        ? classifyRailTrain(
+                            currentLeg.line,
+                            currentLeg.direction,
+                            currentLeg.stops?.map((s) => s.name),
+                          )
+                        : null;
                     return (
                       <span
                         style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
@@ -676,7 +712,11 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               const segEndPct = Math.max(segStartPct + 4, Math.min(100, ((legEndMs - prog.departureEpochMs) / totalSpanMs) * 100));
               const hex =
                 leg.mode === "TRAIN"
-                  ? classifyRailTrain(leg.line, leg.direction).colorHex
+                  ? classifyRailTrain(
+                      leg.line,
+                      leg.direction,
+                      leg.stops?.map((s) => s.name),
+                    ).colorHex
                   : lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
               return (
                 <div
@@ -741,7 +781,14 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                             ({alt.totalDurationMinutes} min)
                           </span>
                           {alt.legs.map((l, li) => {
-                            const trainMeta = l.mode === "TRAIN" ? classifyRailTrain(l.line, l.direction) : null;
+                            const trainMeta =
+                              l.mode === "TRAIN"
+                                ? classifyRailTrain(
+                                    l.line,
+                                    l.direction,
+                                    l.stops?.map((s) => s.name),
+                                  )
+                                : null;
                             return (
                               <span
                                 key={`${l.tripExternalId}-${li}`}

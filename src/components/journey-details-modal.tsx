@@ -506,7 +506,11 @@ export function JourneyDetailsModal({
                 const stops = leg.stops ?? [];
                 const accentHex =
                   leg.mode === "TRAIN"
-                    ? classifyRailTrain(leg.line, leg.direction).colorHex
+                    ? classifyRailTrain(
+                        leg.line,
+                        leg.direction,
+                        stops.map((s) => s.name),
+                      ).colorHex
                     : lineColorHex(leg.line, leg.mode, Boolean(leg.onDemand));
                 const isThreatened = leg.transferRisk === "threatened";
                 const isTight = leg.transferRisk === "tight" || leg.tightTransfer;
@@ -672,7 +676,11 @@ export function JourneyDetailsModal({
                           {leg.mode === "TRAIN" ? (
                             (() => {
                               const parsedTrain = parseRailHeadsign(leg.direction);
-                              const trainMeta = classifyRailTrain(leg.line, leg.direction);
+                              const trainMeta = classifyRailTrain(
+                                leg.line,
+                                leg.direction,
+                                stops.map((s) => s.name),
+                              );
                               return (
                                 <>
                                   <span

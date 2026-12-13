@@ -43,6 +43,8 @@ function toUnixNumber(val: unknown): number | null {
   return null;
 }
 
+export { getRailTripRealtimeUpdate } from "./realtime-lookup";
+
 async function getKnownRegionalTripIds(): Promise<Set<string>> {
   if (state.knownTripIds && Date.now() - state.knownTripIds.savedAt < TRIP_IDS_TTL_MS) {
     return state.knownTripIds.ids;
@@ -54,7 +56,9 @@ async function getKnownRegionalTripIds(): Promise<Set<string>> {
     select: { externalId: true },
   });
   const ids = new Set(rows.map((r) => r.externalId));
-  state.knownTripIds = { ids, savedAt: Date.now() };
+  if (ids.size > 0) {
+    state.knownTripIds = { ids, savedAt: Date.now() };
+  }
   return ids;
 }
 
@@ -121,11 +125,10 @@ async function fetchRailRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
       sortedStops,
     };
 
-    // Zapisz po tripId (oraz tripId:YYYYMMDD jeśli startDate dostępny, aby nie mylić dni!)
+    // Zapisz po tripId:YYYYMMDD gdy startDate jest obecne, a pod gołym tripId tylko jako fallback gdy brak startDate
     if (startDate) {
       updates.set(`${tripId}:${startDate}`, parsed);
-    }
-    if (!updates.has(tripId)) {
+    } else if (!updates.has(tripId)) {
       updates.set(tripId, parsed);
     }
   }

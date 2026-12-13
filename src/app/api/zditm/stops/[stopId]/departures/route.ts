@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { isRailStopId, polishRailConfig } from "@/lib/rail/config";
-import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
+import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import { getServiceAlerts, matchServiceAlerts } from "@/lib/zditm/alerts";
 import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
 import { zditm } from "@/lib/zditm/config";
@@ -16,9 +16,12 @@ export const dynamic = "force-dynamic";
 
 type RouteContext = { params: Promise<{ stopId: string }> };
 
-// Bufor wsteczny (30 min), żeby opóźnione pojazdy nie znikały z tablicy zanim przyjadą.
-const LATE_LOOKBACK_SECONDS = 30 * 60;
-const NIGHT_OVERFLOW_CUTOFF_SECONDS = 4 * 3600;
+// Bufor wsteczny, żeby opóźnione pojazdy nie znikały z tablicy zanim przyjadą (30 min ZDiTM, 3 h kolej PKP PLK).
+const ZDITM_LATE_LOOKBACK_SECONDS = 30 * 60;
+const RAIL_LATE_LOOKBACK_SECONDS = 180 * 60;
+const ZDITM_NIGHT_OVERFLOW_CUTOFF_SECONDS = 4 * 3600;
+// Pociągi dalekobieżne (IC/TLK) ruszające poprzedniego wieczoru mogą mieć czasy GTFS aż do ~35:00 (11:00 rano).
+const RAIL_NIGHT_OVERFLOW_CUTOFF_SECONDS = 12 * 3600;
 
 export async function GET(request: NextRequest, { params }: RouteContext) {
   try {
@@ -54,7 +57,9 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
       triggerZditmAutoSyncIfStale();
     }
 
-    const includePreviousDayOvernight = nowSec < NIGHT_OVERFLOW_CUTOFF_SECONDS;
+    const nightCutoff = isRail ? RAIL_NIGHT_OVERFLOW_CUTOFF_SECONDS : ZDITM_NIGHT_OVERFLOW_CUTOFF_SECONDS;
+    const lookbackSec = isRail ? RAIL_LATE_LOOKBACK_SECONDS : ZDITM_LATE_LOOKBACK_SECONDS;
+    const includePreviousDayOvernight = nowSec < nightCutoff;
     const previousDay = includePreviousDayOvernight ? shiftDateKey(clock.dateKey, -1) : null;
     const nextDay = shiftDateKey(clock.dateKey, 1);
 
@@ -141,8 +146,8 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
         ).sort((a, b) => a.line.localeCompare(b.line, "pl", { numeric: true }))
       : (platforms.find((p) => p.isCurrent)?.lines ?? []);
 
-    const todayMinSeconds = Math.max(0, nowSec - LATE_LOOKBACK_SECONDS);
-    const prevMinSeconds = 86_400 + nowSec - LATE_LOOKBACK_SECONDS;
+    const todayMinSeconds = Math.max(0, nowSec - lookbackSec);
+    const prevMinSeconds = 86_400 + nowSec - lookbackSec;
     const routeWhere = lineFilter
       ? { route: { feedId: feed.id, shortName: { equals: lineFilter, mode: "insensitive" as const } } }
       : {};
@@ -166,7 +171,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
             },
             select: selectDeparture,
             orderBy: { departureSeconds: "asc" },
-            take: isAllScope ? 90 : 45,
+            take: isRail ? (isAllScope ? 160 : 70) : isAllScope ? 90 : 45,
           })
         : Promise.resolve([]),
       previousDay && prevActiveServiceIds.size
@@ -179,7 +184,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
             },
             select: selectDeparture,
             orderBy: { departureSeconds: "asc" },
-            take: isAllScope ? 40 : 20,
+            take: isRail ? (isAllScope ? 60 : 30) : isAllScope ? 40 : 20,
           })
         : Promise.resolve([]),
       nextActiveServiceIds.size
@@ -192,7 +197,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
             },
             select: selectDeparture,
             orderBy: { departureSeconds: "asc" },
-            take: isAllScope ? 60 : 25,
+            take: isRail ? (isAllScope ? 90 : 40) : isAllScope ? 60 : 25,
           })
         : Promise.resolve([]),
       isRail ? getRailRealtimeTripUpdates().catch(() => null) : getRealtimeTripUpdates().catch(() => null),
@@ -236,8 +241,10 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
         if (departure.departureSeconds === null) return [];
         const normalizedScheduledSeconds = departure.departureSeconds + departure.dayOffsetSeconds;
         const tripUpdate = departure.allowRealtime
-          ? (realtimeSnapshot?.updates.get(`${departure.trip.externalId}:${departure.dateCompact}`) ??
-            realtimeSnapshot?.updates.get(departure.trip.externalId))
+          ? isRail
+            ? getRailTripRealtimeUpdate(realtimeSnapshot?.updates, departure.trip.externalId, departure.dateCompact)
+            : (realtimeSnapshot?.updates.get(`${departure.trip.externalId}:${departure.dateCompact}`) ??
+              realtimeSnapshot?.updates.get(departure.trip.externalId))
           : undefined;
         const schedUnix = departure.midnightUnix + departure.departureSeconds;
         const { delaySeconds: rtDelaySeconds, cancelled } = resolveStopRealtime(
@@ -283,7 +290,7 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
         }];
       })
       .sort((a, b) => a.sortSeconds - b.sortSeconds)
-      .slice(0, isAllScope ? 25 : 20)
+      .slice(0, isRail && isAllScope ? 40 : isAllScope ? 25 : 20)
       .map((entry) => entry.item);
 
     const stopAlerts = alertsSnapshot

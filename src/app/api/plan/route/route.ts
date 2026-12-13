@@ -115,12 +115,14 @@ export async function POST(request: NextRequest) {
         isRailStopId(body.origin.stopId) ||
         isRailStopId(body.destination.stopId),
     );
-    const effectiveIncludeTrains = body.filters?.includeTrains === true || endpointIsRail;
+    const trainsOnly = body.filters?.trainsOnly === true;
+    const effectiveIncludeTrains = trainsOnly || body.filters?.includeTrains === true || endpointIsRail;
     const filters: RouteFilters = {
       directOnly: body.filters?.directOnly === true,
-      tramsOnly: body.filters?.tramsOnly === true,
+      tramsOnly: trainsOnly ? false : body.filters?.tramsOnly === true,
       excludeFast: body.filters?.excludeFast === true,
       includeTrains: effectiveIncludeTrains,
+      trainsOnly,
     };
 
     const clock = warsawClock();
@@ -194,18 +196,18 @@ export async function POST(request: NextRequest) {
       const cursorUseRealtime = cursorNowRel !== null;
 
       const [realtimeSnapshot, railRealtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
-        cursorUseRealtime ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
+        cursorUseRealtime && !trainsOnly ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
         cursorUseRealtime && railFeedId ? getRailRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
-        cursorUseRealtime ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
-        getServiceAlerts().catch(() => null),
-        getLinesMeta(),
+        cursorUseRealtime && !trainsOnly ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
+        trainsOnly ? Promise.resolve(null) : getServiceAlerts().catch(() => null),
+        trainsOnly ? Promise.resolve(new Map()) : getLinesMeta(),
       ]);
 
       const vehiclesByTripId = vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined;
       const excludeKeys = new Set(Array.isArray(cursor.excludeKeys) ? cursor.excludeKeys : []);
       const cursorShared = {
-        feedId: feed.id,
-        extraFeedIds,
+        feedId: trainsOnly && railFeedId ? railFeedId : feed.id,
+        extraFeedIds: trainsOnly ? undefined : extraFeedIds,
         nowSeconds: clock.secondsSinceMidnight,
         origin: body.origin,
         destination: body.destination,
@@ -312,8 +314,8 @@ export async function POST(request: NextRequest) {
         showMore,
         isToday,
         nowSeconds: clock.secondsSinceMidnight,
-        realtimeAvailable: realtimeSnapshot !== null,
-        realtimeFetchedAt: realtimeSnapshot?.fetchedAt ?? null,
+        realtimeAvailable: trainsOnly ? railRealtimeSnapshot !== null : realtimeSnapshot !== null || railRealtimeSnapshot !== null,
+        realtimeFetchedAt: (trainsOnly ? railRealtimeSnapshot?.fetchedAt : realtimeSnapshot?.fetchedAt ?? railRealtimeSnapshot?.fetchedAt) ?? null,
         skippedCancelledCount: cursorResult.skippedCancelledCount,
         walkingOption: cursorResult.walkingOption,
         journeys: annotatedCursorJourneys,
@@ -328,17 +330,17 @@ export async function POST(request: NextRequest) {
     // --- BAZOWE WYSZUKIWANIE ---
     const useRealtime = nowRelative !== null;
     const [realtimeSnapshot, railRealtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
-      useRealtime ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
+      useRealtime && !trainsOnly ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
       useRealtime && railFeedId ? getRailRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
-      useRealtime ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
-      getServiceAlerts().catch(() => null),
-      getLinesMeta(),
+      useRealtime && !trainsOnly ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
+      trainsOnly ? Promise.resolve(null) : getServiceAlerts().catch(() => null),
+      trainsOnly ? Promise.resolve(new Map()) : getLinesMeta(),
     ]);
 
     const vehiclesByTripId = vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined;
     const sharedArgs = {
-      feedId: feed.id,
-      extraFeedIds,
+      feedId: trainsOnly && railFeedId ? railFeedId : feed.id,
+      extraFeedIds: trainsOnly ? undefined : extraFeedIds,
       serviceDate,
       dateKey,
       weekday,
@@ -362,14 +364,14 @@ export async function POST(request: NextRequest) {
       direction,
       mode: travelStyle,
       showMore,
-      windowMinutes: effectiveIncludeTrains ? 210 : undefined,
+      windowMinutes: trainsOnly ? 240 : effectiveIncludeTrains ? 210 : undefined,
     });
 
     const isSamePlace = result.journeys.length === 0 && result.walkingOption !== null && result.walkingOption.meters < 120;
     const desiredCount = showMore ? 8 : timeType === "arrive" ? 4 : 6;
 
-    // W godzinach nocnych (rzadkie kursy co 60 min) automatycznie rozszerz okno do 5 h,
-    // żeby od razu pokazać pełne 3 kolejne połączenia zamiast tylko 1–2!
+    // W godzinach nocnych (rzadkie kursy co 60 min) lub dla rzadszych połączeń kolejowych automatycznie rozszerz okno,
+    // żeby od razu pokazać pełną listę kolejnych połączeń!
     if (
       !isSamePlace &&
       result.journeys.length < desiredCount &&
@@ -383,7 +385,7 @@ export async function POST(request: NextRequest) {
         direction,
         mode: travelStyle,
         showMore,
-        windowMinutes: 300,
+        windowMinutes: trainsOnly ? 480 : 300,
       });
       if (widened.journeys.length > result.journeys.length) {
         result = widened;
@@ -399,7 +401,7 @@ export async function POST(request: NextRequest) {
       (result.journeys.length === 0 ||
         (timeType === "depart" && direction === "later" && Number.isFinite(earliestMainDep) && earliestMainDep - afterSeconds > 25 * 60));
 
-    if (!showMore && travelStyle !== "relaxed" && primaryWaitTooLong && result.originStopsCount > 0 && result.destinationStopsCount > 0) {
+    if (!trainsOnly && !showMore && travelStyle !== "relaxed" && primaryWaitTooLong && result.originStopsCount > 0 && result.destinationStopsCount > 0) {
       const expanded = await planRaptorJourneys({
         ...sharedArgs,
         afterSeconds,
@@ -533,8 +535,8 @@ export async function POST(request: NextRequest) {
       isToday,
       nowRelativeToServiceDate: nowRelative,
       nowSeconds: clock.secondsSinceMidnight,
-      realtimeAvailable: realtimeSnapshot !== null,
-      realtimeFetchedAt: realtimeSnapshot?.fetchedAt ?? null,
+      realtimeAvailable: trainsOnly ? railRealtimeSnapshot !== null : realtimeSnapshot !== null,
+      realtimeFetchedAt: trainsOnly ? (railRealtimeSnapshot?.fetchedAt ?? null) : (realtimeSnapshot?.fetchedAt ?? null),
       skippedCancelledCount: result.skippedCancelledCount,
       walkingOption: result.walkingOption,
       arriveMissed,

@@ -16,13 +16,13 @@ export const polishRailConfig = {
   /**
    * Prostokąt geograficzny obejmujący całe woj. zachodniopomorskie i przygraniczne korytarze szczecińskie
    * (Szczecin, Police, Gryfino, Stargard, Goleniów, Nowogard, Świnoujście, Kołobrzeg, Koszalin, Choszczno,
-   * oraz przygraniczne stacje DB: Pasewalk, Löcknitz, Grambow, Tantow, Casekow, Passow),
+   * oraz przygraniczne stacje DB: Pasewalk, Angermünde, Löcknitz, Grambow, Tantow, Casekow, Passow),
    * dzięki czemu baza Neon pozostaje lekka i błyskawiczna w ramach darmowego planu (512 MB).
    */
   regionBbox: {
     minLat: 52.8,
     maxLat: 54.45,
-    minLon: 14.0,
+    minLon: 13.95,
     maxLon: 16.35,
   },
   /**
@@ -43,7 +43,7 @@ export function isRailStopId(externalId: string | null | undefined): boolean {
 }
 
 const GERMAN_RAIL_PATTERN =
-  /\b(angerm[uü]nde|l[uü]beck|pasewalk|l[oö]cknitz|grambow|tantow|casekow|petershagen|passow|sch[oö]now|zerrenthin|berlin|schwedt|rostock|stralsund|b[uü]tzow|neubrandenburg|uckermark|stadttore|schwerin|eberswalde|prenzlau|hamburg)\b/i;
+  /(?:^|[^\p{L}\p{N}])(angerm[uü]nde|l[uü]beck|pasewalk|l[oö]cknitz|grambow|tantow|casekow|petershagen|passow|sch[oö]now|zerrenthin|berlin|schwedt|rostock|stralsund|b[uü]tzow|neubrandenburg|uckermark|ueckerm[uü]nde|[uü]ckerm[uü]nde|stadttore|schwerin|eberswalde|prenzlau|hamburg)(?=$|[^\p{L}\p{N}])/iu;
 
 export function isGermanBorderName(text: string | null | undefined): boolean {
   if (!text) return false;

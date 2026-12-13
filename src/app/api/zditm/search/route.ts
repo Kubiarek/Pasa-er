@@ -261,8 +261,11 @@ export async function GET(request: NextRequest) {
     }
 
     const stopResults = topGroups.map((group) => {
-      // Wybierz najbardziej aktywny słupek jako główny ID (a dla węzłów wielostanowiskowych otwórz widok `?scope=all`!)
+      // Wybierz najbardziej aktywny słupek jako główny ID (preferując realny peron zamiast _FALLBACK)
       const sortedPoles = [...group.stops].sort((a, b) => {
+        const fbA = a.externalId.includes("_FALLBACK") ? 1 : 0;
+        const fbB = b.externalId.includes("_FALLBACK") ? 1 : 0;
+        if (fbA !== fbB) return fbA - fbB;
         const countA = linesByStopId.get(a.id)?.size ?? 0;
         const countB = linesByStopId.get(b.id)?.size ?? 0;
         if (countB !== countA) return countB - countA;

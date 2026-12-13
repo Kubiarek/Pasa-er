@@ -86,28 +86,21 @@ export function formatGtfsTime(seconds: number): string {
 }
 
 /**
- * Zwraca dokładny znacznik Unix (w sekundach) dla północy `00:00:00` w strefie Europe/Warsaw
- * w dniu `dateKey` (YYYY-MM-DD), z pełnym poszanowaniem czasu letniego/zimowego (CET/CEST).
+ * Zwraca dokładny znacznik Unix (w sekundach) dla punktu odniesienia `00:00:00` (GTFS: południe minus 12 h)
+ * w strefie Europe/Warsaw w dniu `dateKey` (YYYY-MM-DD), z pełnym poszanowaniem zmiany czasu (CET/CEST).
  */
 export function warsawMidnightUnix(dateKey: string): number {
   const [y, m, d] = dateKey.split("-").map(Number);
-  // Startujemy od południa UTC tego dnia, sprawdzamy offset Warszawy w tym dniu
-  // i obliczamy północ (00:00:00 czasu lokalnego Warszawy).
-  const utcMidnightMs = Date.UTC(y, m - 1, d, 0, 0, 0);
-  // Sprawdź godzinę w Warszawie dla 00:00 UTC (będzie 01:00 w CET albo 02:00 w CEST)
-  const probe = new Date(utcMidnightMs);
+  const utcMiddayMs = Date.UTC(y, m - 1, d, 12, 0, 0);
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Europe/Warsaw",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).formatToParts(probe);
+  }).formatToParts(new Date(utcMiddayMs));
   const val = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value ?? 0);
-  const warsawHourAtUtcMidnight = val("hour") % 24;
-  const warsawMinAtUtcMidnight = val("minute");
-  const offsetSeconds = warsawHourAtUtcMidnight * 3600 + warsawMinAtUtcMidnight * 60;
-  return Math.floor(utcMidnightMs / 1000) - offsetSeconds;
+  const warsawHourAtUtcMidday = val("hour") % 24;
+  const warsawMinAtUtcMidday = val("minute");
+  const offsetSeconds = (warsawHourAtUtcMidday - 12) * 3600 + warsawMinAtUtcMidday * 60;
+  return Math.floor(Date.UTC(y, m - 1, d, 0, 0, 0) / 1000) - offsetSeconds;
 }

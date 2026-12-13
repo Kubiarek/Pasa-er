@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { CreditCard, ExternalLink, Info, Smartphone, Ticket, TrainFront, X } from "lucide-react";
 
+import { classifyRailTrain } from "@/lib/rail/config";
 import {
   recommendZditmTicket,
   ZDITM_DAY_TICKET,
@@ -15,15 +16,21 @@ export function TicketAssistantModal({
   legs,
   onClose,
 }: {
-  legs: { line: string; mode?: string; departureSeconds: number; arrivalSeconds: number }[];
+  legs: { line: string; mode?: string; direction?: string | null; departureSeconds: number; arrivalSeconds: number }[];
   onClose: () => void;
 }) {
   const railLegs = legs.filter((l) => l.mode?.toUpperCase() === "TRAIN");
   const zditmLegs = legs.filter((l) => l.mode?.toUpperCase() !== "TRAIN");
   const hasRail = railLegs.length > 0;
   const hasZditm = zditmLegs.length > 0;
-  const hasIc = railLegs.some((l) => /^(IC|TLK|EIC|EIP|EC)\b/i.test(l.line));
-  const hasPr = railLegs.some((l) => !/^(IC|TLK|EIC|EIP|EC)\b/i.test(l.line));
+  const hasIc = railLegs.some((l) => {
+    const cls = classifyRailTrain(l.line, l.direction);
+    return cls.category === "ic" || cls.carrier.includes("PKP Intercity");
+  });
+  const hasPr = railLegs.some((l) => {
+    const cls = classifyRailTrain(l.line, l.direction);
+    return cls.category !== "ic" && !cls.carrier.startsWith("PKP Intercity");
+  });
 
   const rec = hasZditm ? recommendZditmTicket(zditmLegs) : null;
 

@@ -23,6 +23,7 @@ type RailCorridor = {
 
 type EstimatedTrain = {
   tripId: string;
+  serviceDate?: string;
   line: string;
   routeLongName: string | null;
   headsign: string | null;
@@ -66,6 +67,7 @@ type RailLiveResponse = {
 
 type RailTripDetail = {
   tripId: string;
+  serviceDate?: string;
   line: string;
   routeLongName: string | null;
   headsign: string | null;
@@ -130,19 +132,26 @@ export function RailMap({
   const [ready, setReady] = useState(false);
   const [operatorFilter, setOperatorFilter] = useState<OperatorFilter>("all");
   const [liveData, setLiveData] = useState<RailLiveResponse | null>(null);
+  const [liveError, setLiveError] = useState("");
   const [loading, setLoading] = useState(true);
 
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null);
+  const [selectedServiceDate, setSelectedServiceDate] = useState<string | undefined>(undefined);
   const [selectedDetail, setSelectedDetail] = useState<RailTripDetail | null>(null);
+  const [detailError, setDetailError] = useState("");
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const lastFittedTripRef = useRef<string | null>(null);
+  const liveAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     let active = true;
+    let observer: ResizeObserver | null = null;
     async function init() {
       const L = await import("leaflet");
       if (!active || !containerRef.current || mapRef.current) return;
 
-      const map = L.map(containerRef.current, {
+      const el = containerRef.current;
+      const map = L.map(el, {
         center: [53.46, 14.88],
         zoom: 9,
         minZoom: 7,
@@ -163,6 +172,15 @@ export function RailMap({
         stations: L.layerGroup().addTo(map),
         trains: L.layerGroup().addTo(map),
       };
+
+      // Automatyczne invalidateSize przy otwarciu/zamknięciu panelu bocznego (lg+) lub obrocie ekranu
+      observer = new ResizeObserver((entries) => {
+        const rect = entries[0]?.contentRect;
+        if (!active || !rect || rect.width < 20 || rect.height < 20 || mapRef.current !== map) return;
+        map.invalidateSize();
+      });
+      observer.observe(el);
+
       requestAnimationFrame(() => {
         if (active && mapRef.current === map) map.invalidateSize();
       });
@@ -171,6 +189,7 @@ export function RailMap({
     void init();
     return () => {
       active = false;
+      observer?.disconnect();
       mapRef.current?.remove();
       mapRef.current = null;
       layersRef.current = null;
@@ -178,17 +197,26 @@ export function RailMap({
   }, []);
 
   const fetchLive = async () => {
+    liveAbortRef.current?.abort();
+    const controller = new AbortController();
+    liveAbortRef.current = controller;
     setLoading(true);
     try {
-      const res = await fetch("/api/rail/live", { cache: "no-store" });
+      const res = await fetch("/api/rail/live", { cache: "no-store", signal: controller.signal });
+      if (controller.signal.aborted) return;
       if (res.ok) {
         const json = (await res.json()) as RailLiveResponse;
         setLiveData(json);
+        setLiveError("");
+      } else {
+        setLiveError("Nie udało się zaktualizować pozycji pociągów.");
       }
-    } catch {
-      // Ignoruj chwilowy błąd sieci
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        setLiveError("Brak połączenia z serwerem mapy kolei.");
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -197,12 +225,16 @@ export function RailMap({
     async function poll() {
       try {
         const res = await fetch("/api/rail/live", { cache: "no-store" });
-        if (active && res.ok) {
+        if (!active) return;
+        if (res.ok) {
           const json = (await res.json()) as RailLiveResponse;
           setLiveData(json);
+          setLiveError("");
+        } else {
+          setLiveError("Nie udało się załadować pozycji pociągów.");
         }
       } catch {
-        // Ignoruj chwilowy błąd sieci
+        if (active) setLiveError("Brak połączenia z serwerem mapy kolei.");
       } finally {
         if (active) setLoading(false);
       }
@@ -211,6 +243,7 @@ export function RailMap({
     const timer = window.setInterval(() => void poll(), 30_000);
     return () => {
       active = false;
+      liveAbortRef.current?.abort();
       window.clearInterval(timer);
     };
   }, []);
@@ -221,38 +254,66 @@ export function RailMap({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setSelectedTrainId(null);
+        setSelectedServiceDate(undefined);
         setSelectedDetail(null);
+        setDetailError("");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [selectedTrainId]);
 
-  // Załaduj pełną trasę i stacje klikniętego pociągu
+  // Załaduj pełną trasę i stacje klikniętego pociągu (z odświeżaniem co 30 s i czyszczeniem starego widoku)
   useEffect(() => {
     if (!selectedTrainId) return;
     let active = true;
-    async function loadDetail() {
-      setLoadingDetail(true);
+    let controller: AbortController | null = null;
+    const trainId = selectedTrainId;
+    const svcDate = selectedServiceDate;
+
+    lastFittedTripRef.current = null;
+
+    async function loadDetail(isInitial: boolean) {
+      controller?.abort();
+      controller = new AbortController();
+      if (isInitial) {
+        setSelectedDetail(null);
+        setDetailError("");
+        setLoadingDetail(true);
+      }
       try {
-        const res = await fetch(`/api/rail/trips/${encodeURIComponent(selectedTrainId!)}`, { cache: "no-store" });
-        if (active && res.ok) {
+        const qs = svcDate ? `?date=${encodeURIComponent(svcDate)}` : "";
+        const res = await fetch(`/api/rail/trips/${encodeURIComponent(trainId)}${qs}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!active || controller.signal.aborted) return;
+        if (res.ok) {
           const json = (await res.json()) as RailTripDetail;
           setSelectedDetail(json);
+          setDetailError("");
+        } else {
+          setDetailError("Nie udało się wczytać rozkładu tego kursu.");
         }
-      } catch {
-        // Ignoruj
+      } catch (err) {
+        if (active && (err as Error).name !== "AbortError") {
+          setDetailError("Brak połączenia z serwerem szczegółów pociągu.");
+        }
       } finally {
-        if (active) setLoadingDetail(false);
+        if (active && !controller.signal.aborted) setLoadingDetail(false);
       }
     }
-    void loadDetail();
+    void loadDetail(true);
+    const timer = window.setInterval(() => void loadDetail(false), 30_000);
     return () => {
       active = false;
+      controller?.abort();
+      window.clearInterval(timer);
     };
-  }, [selectedTrainId]);
+  }, [selectedServiceDate, selectedTrainId]);
 
-  const corridorsCount = liveData?.corridors?.length ?? 0;
+  const corridorsList = liveData?.corridors;
+  const hasSelectedDetail = Boolean(selectedDetail);
 
   // Rysuj WSZYSTKIE korytarze torów regionu (w tym korytarze przygraniczne PL <-> DE!) oraz stacje
   useEffect(() => {
@@ -261,21 +322,21 @@ export function RailMap({
     corridors.clearLayers();
     stationsLayer.clearLayers();
 
-    for (const cor of liveData?.corridors ?? []) {
+    for (const cor of corridorsList ?? []) {
       const pts = Array.isArray(cor) ? (cor as unknown as [number, number][]) : cor.points;
       const isDe = !Array.isArray(cor) && cor.isCrossBorderDe;
       if (!pts || pts.length < 2) continue;
       L.polyline(pts, {
         color: isDe ? "#E11D48" : "#EA580C",
         weight: isDe ? 2.6 : 2.4,
-        opacity: selectedDetail ? 0.2 : isDe ? 0.6 : 0.48,
+        opacity: hasSelectedDetail ? 0.2 : isDe ? 0.6 : 0.48,
         dashArray: isDe ? "6 4" : undefined,
       }).addTo(corridors);
     }
 
     for (const st of stations) {
       const isMajor =
-        /^(Szczecin Główny|Szczecin Dąbie|Stargard|Goleniów|Nowogard|Gryfino|Świnoujście|Kołobrzeg|Koszalin|Choszczno|Pasewalk Ost|Tantow)$/i.test(
+        /^(Szczecin Główny|Szczecin Dąbie|Stargard|Goleniów|Nowogard|Gryfino|Świnoujście|Kołobrzeg|Koszalin|Choszczno|Pasewalk|Pasewalk Ost|Angermünde|Löcknitz|Tantow|Port Lotniczy Szczecin Goleniów)$/i.test(
           st.name,
         );
       L.circleMarker([st.lat, st.lon], {
@@ -283,7 +344,7 @@ export function RailMap({
         color: "#0B0D10",
         weight: isMajor ? 2 : 1.3,
         fillColor: isMajor ? "#F97316" : "#FFFFFF",
-        fillOpacity: selectedDetail ? 0.45 : 1,
+        fillOpacity: hasSelectedDetail ? 0.45 : 1,
       })
         .bindTooltip(`<strong>${escapeHtml(st.name)}</strong><br/>Kliknij, aby zobaczyć tablicę dworca`, {
           direction: "top",
@@ -292,8 +353,7 @@ export function RailMap({
         .on("click", () => onSelectStationRef.current(st))
         .addTo(stationsLayer);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [corridorsCount, ready, selectedDetail, stations]);
+  }, [corridorsList, hasSelectedDetail, ready, stations]);
 
   // Podświetl pełną zakrzywioną trasę i stacje wybranego pociągu
   useEffect(() => {
@@ -314,7 +374,18 @@ export function RailMap({
         weight: 4.5,
         opacity: 1,
       }).addTo(selectedRoute);
-      mapRef.current.fitBounds(mainLine.getBounds(), { padding: [36, 36], maxZoom: 12 });
+
+      // Dopasuj widok tylko przy pierwszym otwarciu danego pociągu (nie przeskakuj mapy co 30 s przy odświeżaniu!)
+      if (lastFittedTripRef.current !== selectedDetail.tripId) {
+        lastFittedTripRef.current = selectedDetail.tripId;
+        const map = mapRef.current;
+        requestAnimationFrame(() => {
+          if (mapRef.current !== map) return;
+          map.invalidateSize();
+          const b = mainLine.getBounds();
+          if (b.isValid()) map.fitBounds(b, { padding: [36, 36], maxZoom: 12 });
+        });
+      }
     }
 
     for (const st of selectedDetail.stops) {
@@ -322,11 +393,11 @@ export function RailMap({
         radius: st.isNext ? 7 : 4.5,
         color: st.isNext ? "#FFFFFF" : "#0B0D10",
         weight: st.isNext ? 2.5 : 1.5,
-        fillColor: st.passed ? "#6B7280" : st.isNext ? "#10B981" : color,
+        fillColor: st.cancelled ? "#EF4444" : st.passed ? "#6B7280" : st.isNext ? "#10B981" : color,
         fillOpacity: st.passed ? 0.7 : 1,
       })
         .bindTooltip(
-          `<strong>${escapeHtml(st.name)}</strong> · ${escapeHtml(st.actualTime)}${st.isNext ? " (następna)" : ""}`,
+          `<strong>${escapeHtml(st.name)}</strong> · ${escapeHtml(st.actualTime)}${st.cancelled ? " (odwołany)" : st.isNext ? " (następna)" : ""}`,
           { direction: "top", offset: [0, -7] },
         )
         .addTo(selectedRoute);
@@ -344,7 +415,7 @@ export function RailMap({
     [liveData?.trains, operatorFilter],
   );
 
-  // Rysuj aktywne pociągi z wyraźnymi kolorami kategorii + kodem pociągu
+  // Rysuj aktywne pociągi z wyraźnymi kolorami kategorii + wycentrowanym kodem pociągu dokładnie na torach
   useEffect(() => {
     if (!ready || !layersRef.current) return;
     const { L, trains } = layersRef.current;
@@ -361,6 +432,14 @@ export function RailMap({
             : train.delayMinutes < 0
               ? `${train.delayMinutes} min`
               : "na czas";
+      const delayColor =
+        train.delayMinutes === null
+          ? "#64748b"
+          : train.delayMinutes >= 5
+            ? "#dc2626"
+            : train.delayMinutes > 0
+              ? "#d97706"
+              : "#059669";
       const badgeLabel = train.trainCode ? escapeHtml(train.trainCode) : escapeHtml(train.line);
       const safeDest = escapeHtml(train.destination || train.nextStop);
       const safeName = train.trainName ? ` · ${escapeHtml(train.trainName)}` : "";
@@ -370,9 +449,9 @@ export function RailMap({
         zIndexOffset: isSelected ? 1000 : 700,
         icon: L.divIcon({
           className: "",
-          html: `<div style="display:flex;align-items:center;justify-content:center;padding:2px 7px;border-radius:8px;background:${color};color:#fff;font-weight:800;font-size:10px;border:${isSelected ? "3px solid #10B981" : "2px solid #fff"};box-shadow:0 3px 10px rgba(0,0,0,0.45);white-space:nowrap;transform:${isSelected ? "scale(1.14)" : "scale(1)"};">${badgeLabel}</div>`,
-          iconSize: [52, 24],
-          iconAnchor: [26, 12],
+          html: `<div style="position:relative;display:inline-flex;align-items:center;justify-content:center;width:max-content;padding:2px 7px;border-radius:8px;background:${color};color:#fff;font-weight:800;font-size:10px;line-height:1.35;border:${isSelected ? "3px solid #10B981" : "2px solid #fff"};box-shadow:0 3px 10px rgba(0,0,0,0.45);white-space:nowrap;transform:translate(-50%,-50%)${isSelected ? " scale(1.14)" : ""};">${badgeLabel}</div>`,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
         }),
       })
         .bindTooltip(
@@ -380,13 +459,14 @@ export function RailMap({
             <div style="font-weight:800;font-size:12px;">${badgeLabel} → ${safeDest}${safeName}</div>
             <div style="font-size:10px;opacity:0.78;">${escapeHtml(train.carrier)}</div>
             <div style="font-size:11px;margin-top:2px;">Następna: <strong>${safeNext}</strong> (${escapeHtml(train.nextArrivalTime)})</div>
-            <div style="font-size:11px;margin-top:2px;color:${(train.delayMinutes ?? 0) >= 5 ? "#dc2626" : "#059669"};font-weight:700;">${escapeHtml(delayBadge)} · kliknij szczegóły</div>
+            <div style="font-size:11px;margin-top:2px;color:${delayColor};font-weight:700;">${escapeHtml(delayBadge)} · kliknij szczegóły</div>
           </div>`,
-          { direction: "top", offset: [0, -12] },
+          { direction: "top", offset: [0, -14] },
         )
         .on("click", () => {
           triggerHaptic("selection");
           setSelectedTrainId(train.tripId);
+          setSelectedServiceDate(train.serviceDate);
         })
         .addTo(trains);
     }
@@ -394,10 +474,12 @@ export function RailMap({
 
   const handleCloseDetail = () => {
     setSelectedTrainId(null);
+    setSelectedServiceDate(undefined);
     setSelectedDetail(null);
+    setDetailError("");
   };
 
-  const selectedTrainMeta = filteredTrains.find((t) => t.tripId === selectedTrainId) ?? null;
+  const selectedTrainMeta = (liveData?.trains ?? []).find((t) => t.tripId === selectedTrainId) ?? null;
 
   const detailContent = selectedTrainId ? (
     <>
@@ -505,7 +587,9 @@ export function RailMap({
             <span>Ładuję trasę i stacje pociągu…</span>
           </p>
         ) : !selectedDetail ? (
-          <p className="py-4 text-xs text-(--text-secondary)">Nie udało się wczytać rozkładu tego kursu.</p>
+          <p className="py-4 text-xs text-(--danger-text)">
+            {detailError || "Nie udało się wczytać rozkładu tego kursu."}
+          </p>
         ) : (
           <ol className="space-y-1">
             {selectedDetail.stops.map((st) => {
@@ -616,6 +700,12 @@ export function RailMap({
         </button>
       </div>
 
+      {liveError && (
+        <p className="rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2 text-xs text-(--danger-text)">
+          {liveError}
+        </p>
+      )}
+
       {/* Czytelna legenda kolorów na mapie kolei */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] text-(--text-secondary)">
         <span className="inline-flex items-center gap-1.5">
@@ -654,6 +744,8 @@ export function RailMap({
               />
               {filteredTrains.length > 0 ? (
                 <span>{filteredTrains.length} aktywnych kursów kolejowych w regionie</span>
+              ) : (liveData?.trains.length ?? 0) > 0 && operatorFilter !== "all" ? (
+                <span>Brak aktywnych pociągów dla wybranego filtra przewoźnika</span>
               ) : liveData?.nextTrain ? (
                 <span>
                   Przerwa w ruchu ({liveData.clockTime ?? "teraz"}) · następny:{" "}

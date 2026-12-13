@@ -1,6 +1,7 @@
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { isRailStopId } from "@/lib/rail/config";
+import { getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import type { TransitAlert } from "./alerts";
 import { matchServiceAlerts } from "./alerts";
 import { getOnDemandInfo, type LineMeta } from "./lines-meta";
@@ -18,6 +19,7 @@ export type RouteFilters = {
   tramsOnly?: boolean;
   excludeFast?: boolean;
   includeTrains?: boolean;
+  trainsOnly?: boolean;
 };
 
 export type PlannerPoint = {
@@ -137,6 +139,7 @@ type CompactTrip = {
   line: string;
   mode: TransitMode;
   headsign: string | null;
+  dayOffset: number;
   stopIndices: number[];
   arrSec: number[];
   depSec: number[];
@@ -291,12 +294,14 @@ async function buildDayTimetable(feedIds: string[], date: Date, dateKey: string,
     Promise.all(feedIds.map((fid) => getActiveServiceIds(fid, nextDay.date, nextDay.weekday))),
   ]);
 
-  const activeServiceIds = new Set<string>();
-  for (const s of activeServiceLists) for (const id of s) activeServiceIds.add(id);
-  const prevActiveServiceIds = new Set<string>();
-  for (const s of prevActiveServiceLists) for (const id of s) prevActiveServiceIds.add(id);
-  const nextActiveServiceIds = new Set<string>();
-  for (const s of nextActiveServiceLists) for (const id of s) nextActiveServiceIds.add(id);
+  const buildFeedServicePairs = (lists: Set<string>[]) =>
+    feedIds
+      .map((fid, idx) => ({ feedId: fid, serviceIds: [...(lists[idx] ?? [])] }))
+      .filter((entry) => entry.serviceIds.length > 0);
+
+  const todayPairs = buildFeedServicePairs(activeServiceLists);
+  const prevPairs = buildFeedServicePairs(prevActiveServiceLists);
+  const nextPairs = buildFeedServicePairs(nextActiveServiceLists);
 
   const stops: CompactStop[] = stopsRaw.map((stop, idx) => ({
     idx,
@@ -325,7 +330,7 @@ async function buildDayTimetable(feedIds: string[], date: Date, dateKey: string,
     bucket.push(stop.idx);
   }
 
-  // Prekomputacja przejść pieszych do 450 m (szybki filtr po stopniach -> ~8 ms dla całego Szczecina).
+  // Prekomputacja przejść pieszych do 650 m (szybki filtr po stopniach -> ~8 ms dla całego Szczecina).
   const footpaths: Footpath[][] = Array.from({ length: stops.length }, () => []);
   const maxDegLat = MAX_FOOTPATH_METERS / 111_000 + 0.0004;
   const maxDegLon = MAX_FOOTPATH_METERS / 65_000 + 0.0006;
@@ -349,27 +354,27 @@ async function buildDayTimetable(feedIds: string[], date: Date, dateKey: string,
   const routeById = new Map(routesRaw.map((r) => [r.id, r]));
 
   const [todayTripsRaw, prevOvernightTripsRaw, nextDayEarlyTripsRaw] = await Promise.all([
-    activeServiceIds.size
+    todayPairs.length
       ? db.trip.findMany({
-          where: { feedId: { in: feedIds }, serviceId: { in: [...activeServiceIds] } },
+          where: {
+            OR: todayPairs.map((p) => ({ feedId: p.feedId, serviceId: { in: p.serviceIds } })),
+          },
           select: { id: true, externalId: true, routeId: true, headsign: true },
         })
       : Promise.resolve([]),
-    prevActiveServiceIds.size
+    prevPairs.length
       ? db.trip.findMany({
           where: {
-            feedId: { in: feedIds },
-            serviceId: { in: [...prevActiveServiceIds] },
+            OR: prevPairs.map((p) => ({ feedId: p.feedId, serviceId: { in: p.serviceIds } })),
             stopTimes: { some: { departureSeconds: { gte: 22 * 3600 } } },
           },
           select: { id: true, externalId: true, routeId: true, headsign: true },
         })
       : Promise.resolve([]),
-    nextActiveServiceIds.size
+    nextPairs.length
       ? db.trip.findMany({
           where: {
-            feedId: { in: feedIds },
-            serviceId: { in: [...nextActiveServiceIds] },
+            OR: nextPairs.map((p) => ({ feedId: p.feedId, serviceId: { in: p.serviceIds } })),
             stopTimes: { some: { departureSeconds: { lte: 5 * 3600 } } },
           },
           select: { id: true, externalId: true, routeId: true, headsign: true },
@@ -392,14 +397,17 @@ async function buildDayTimetable(feedIds: string[], date: Date, dateKey: string,
     nextTripIds.push(t.id);
   }
 
+  const todaySqlPredicates = todayPairs.map(
+    (p) => Prisma.sql`(t."feedId" = ${p.feedId} AND t."serviceId" IN (${Prisma.join(p.serviceIds)}))`,
+  );
+
   const [todayStopTimes, prevStopTimes, nextStopTimes] = await Promise.all([
-    activeServiceIds.size
+    todaySqlPredicates.length
       ? db.$queryRaw<RawStopTimeRow[]>`
           SELECT st."tripId", st."stopId", st."sequence", st."arrivalSeconds", st."departureSeconds", st."pickupAllowed", st."dropOffAllowed"
           FROM "StopTime" st
           JOIN "Trip" t ON t."id" = st."tripId"
-          WHERE t."feedId" IN (${Prisma.join(feedIds)})
-            AND t."serviceId" IN (${Prisma.join([...activeServiceIds])})
+          WHERE (${Prisma.join(todaySqlPredicates, " OR ")})
           ORDER BY st."tripId" ASC, st."sequence" ASC
         `
       : Promise.resolve([]),
@@ -485,6 +493,7 @@ async function buildDayTimetable(feedIds: string[], date: Date, dateKey: string,
       line: route.shortName,
       mode: route.mode as TransitMode,
       headsign: meta.headsign,
+      dayOffset: meta.dayOffset,
       stopIndices,
       arrSec,
       depSec,
@@ -682,11 +691,18 @@ export async function planRaptorJourneys(params: {
 
   const feedIds = extraFeedIds?.length ? [feedId, ...extraFeedIds] : [feedId];
   const tt = await getDayTimetable(feedIds, serviceDate, dateKey, weekday);
+  const prevDateKey = shiftDateKey(dateKey, -1).dateKey;
+  const nextDateKey = shiftDateKey(dateKey, 1).dateKey;
   const dateCompact = dateKey.replace(/-/g, "");
+  const prevDateCompact = prevDateKey.replace(/-/g, "");
+  const nextDateCompact = nextDateKey.replace(/-/g, "");
   const serviceMidnightUnix = warsawMidnightUnix(dateKey);
+  const prevMidnightUnix = warsawMidnightUnix(prevDateKey);
+  const nextMidnightUnix = warsawMidnightUnix(nextDateKey);
   const profile = MODE_PROFILES[mode];
   const effectiveMaxRounds = filters?.directOnly ? 1 : profile.maxRounds;
   const isTripAllowed = (trip: CompactTrip): boolean => {
+    if (filters?.trainsOnly) return trip.mode === "TRAIN";
     if (!filters?.includeTrains && trip.mode === "TRAIN") return false;
     if (filters?.tramsOnly && trip.mode !== "TRAM") return false;
     if (filters?.excludeFast && /^[A-G]$/i.test(trip.line.trim())) return false;
@@ -696,15 +712,18 @@ export async function planRaptorJourneys(params: {
   // Rozwiązanie przystanków startowych i docelowych z konfigurowalnym promieniem podejścia.
   const resolveStops = (point: PlannerPoint, nearbyRadiusMeters: number): Map<number, { walkMin: number; walkMeters: number }> => {
     const result = new Map<number, { walkMin: number; walkMeters: number }>();
+    const requireRailOnly = Boolean(filters?.trainsOnly);
 
     const addGroupWithNearby = (indices: number[]) => {
       for (const idx of indices) {
+        if (requireRailOnly && !tt.stops[idx].isRail) continue;
         result.set(idx, { walkMin: 0, walkMeters: 0 });
       }
       if (nearbyRadiusMeters > 0) {
         for (const idx of indices) {
           for (const fp of tt.footpaths[idx]) {
             if (fp.meters > nearbyRadiusMeters) break;
+            if (requireRailOnly && !tt.stops[fp.toStopIdx].isRail) continue;
             if (result.has(fp.toStopIdx)) continue;
             const walkMin = Math.max(1, Math.ceil(fp.meters / profile.walkSpeedMpm));
             result.set(fp.toStopIdx, { walkMin, walkMeters: fp.meters });
@@ -713,16 +732,22 @@ export async function planRaptorJourneys(params: {
       }
     };
 
+    const filterGroupByRail = (group: number[]): number[] => {
+      if (requireRailOnly || point.isRail === true) {
+        const railOnly = group.filter((idx) => tt.stops[idx].isRail);
+        return requireRailOnly ? railOnly : railOnly.length ? railOnly : group;
+      }
+      if (point.isRail === false) {
+        const nonRail = group.filter((idx) => !tt.stops[idx].isRail);
+        return nonRail.length ? nonRail : group;
+      }
+      return group;
+    };
+
     if (point.stopName) {
       const group = tt.stopIndicesByName.get(normalizePl(point.stopName));
       if (group?.length) {
-        const filtered =
-          point.isRail === true
-            ? group.filter((idx) => tt.stops[idx].isRail)
-            : point.isRail === false
-              ? group.filter((idx) => !tt.stops[idx].isRail)
-              : group;
-        addGroupWithNearby(filtered.length ? filtered : group);
+        addGroupWithNearby(filterGroupByRail(group));
         return result;
       }
     }
@@ -730,13 +755,15 @@ export async function planRaptorJourneys(params: {
       const idx = tt.stopIdxByExternalId.get(point.stopId);
       if (idx !== undefined) {
         const siblings = tt.stopIndicesByName.get(tt.stops[idx].normalizedName) ?? [idx];
-        addGroupWithNearby(siblings);
+        const scoped = siblings.filter((sIdx) => tt.stops[sIdx].isRail === tt.stops[idx].isRail);
+        addGroupWithNearby(scoped.length ? scoped : [idx]);
         return result;
       }
     }
     if (Number.isFinite(point.latitude) && Number.isFinite(point.longitude)) {
       const coord = { lat: point.latitude!, lon: point.longitude! };
       const allRanked = tt.stops
+        .filter((stop) => !requireRailOnly || stop.isRail)
         .map((stop) => ({ idx: stop.idx, meters: Math.round(metersBetween(coord, stop) * WALK_DETOUR_FACTOR) }))
         .filter((entry) => entry.meters <= MAX_ORIGIN_WALK_FALLBACK_METERS)
         .sort((a, b) => a.meters - b.meters);
@@ -755,18 +782,20 @@ export async function planRaptorJourneys(params: {
     }
 
     const byLabel = tt.stopIndicesByName.get(normalizePl(point.label));
-    if (byLabel?.length) addGroupWithNearby(byLabel);
+    if (byLabel?.length) addGroupWithNearby(filterGroupByRail(byLabel));
     return result;
   };
 
   // W „Więcej opcji” szukamy aż do 650 m; w „Spokojna podróż” do 520 m (żeby podpowiedzieć np. spokojny tramwaj z krótkim podejściem!).
   const initialNearbyRadius =
-    forceNearbyRadiusMeters ??
-    (showMore
-      ? MAX_SHOW_MORE_NEARBY_METERS
-      : mode === "relaxed"
-        ? MAX_RELAXED_NEARBY_METERS
-        : 0);
+    filters?.trainsOnly
+      ? 0
+      : (forceNearbyRadiusMeters ??
+        (showMore
+          ? MAX_SHOW_MORE_NEARBY_METERS
+          : mode === "relaxed"
+            ? MAX_RELAXED_NEARBY_METERS
+            : 0));
 
   let originMap = resolveStops(origin, initialNearbyRadius);
   let destMap = resolveStops(destination, initialNearbyRadius);
@@ -775,7 +804,7 @@ export async function planRaptorJourneys(params: {
 
   // Automatyczny fallback: jeśli na wybranym przystanku nic nie odjeżdża w oknie (np. linia B nie kursuje),
   // automatycznie rozszerzamy szukanie na sąsiednie przystanki do 650 m (np. tramwaj 2)!
-  if (initialNearbyRadius === 0 && originMap.size > 0 && destMap.size > 0) {
+  if (!filters?.trainsOnly && initialNearbyRadius === 0 && originMap.size > 0 && destMap.size > 0) {
     const checkStart = isArriveBy
       ? (strictCursor ? strictCursor.seconds : afterSeconds) - 90 * 60
       : (strictCursor ? strictCursor.seconds : afterSeconds) - (isRealtimeDay ? REALTIME_LOOKBACK_SEC : 0);
@@ -875,16 +904,20 @@ export async function planRaptorJourneys(params: {
   const countedCancelledTrips = new Set<string>();
   const rtCache = new Map<string, { cancelled: boolean; delaySec: number | null }>();
 
-  const getStopRealtime = (trip: CompactTrip, pos: number) => {
-    const key = `${trip.tripIdx}:${pos}`;
+  const getStopRealtime = (trip: CompactTrip, pos: number, eventKind: "departure" | "arrival" = "departure") => {
+    const key = `${trip.tripIdx}:${pos}:${eventKind}`;
     const cached = rtCache.get(key);
     if (cached) return cached;
 
     if (trip.mode === "TRAIN") {
-      const railUpdate =
-        railRealtimeMap?.get(`${trip.externalId}:${dateCompact}`) ?? railRealtimeMap?.get(trip.externalId);
-      const schedUnix = serviceMidnightUnix + trip.depSec[pos];
-      const railResolved = resolveStopRealtime(railUpdate, trip.sequences[pos], schedUnix, "departure");
+      const tripDateCompact =
+        trip.dayOffset < 0 ? prevDateCompact : trip.dayOffset > 0 ? nextDateCompact : dateCompact;
+      const tripMidnightUnix =
+        trip.dayOffset < 0 ? prevMidnightUnix : trip.dayOffset > 0 ? nextMidnightUnix : serviceMidnightUnix;
+      const railUpdate = getRailTripRealtimeUpdate(railRealtimeMap, trip.externalId, tripDateCompact);
+      const rawSec = (eventKind === "arrival" ? trip.arrSec[pos] : trip.depSec[pos]) - trip.dayOffset;
+      const schedUnix = tripMidnightUnix + rawSec;
+      const railResolved = resolveStopRealtime(railUpdate, trip.sequences[pos], schedUnix, eventKind);
       if (railResolved.cancelled) {
         const val = { cancelled: true, delaySec: null as number | null };
         rtCache.set(key, val);
@@ -900,7 +933,7 @@ export async function planRaptorJourneys(params: {
     }
 
     const update = realtimeMap?.get(trip.externalId);
-    const resolved = resolveStopRealtime(update, trip.sequences[pos]);
+    const resolved = resolveStopRealtime(update, trip.sequences[pos], undefined, eventKind);
 
     // Odwołanie kursu z GTFS-RT respektujemy zawsze (nawet zanim pojazd wyjedzie z zajezdni).
     if (resolved.cancelled) {
@@ -934,7 +967,7 @@ export async function planRaptorJourneys(params: {
       const sIdx = trip.stopIndices[p];
       const dWalk = destMap.get(sIdx);
       if (!dWalk) continue;
-      const rt = getStopRealtime(trip, p);
+      const rt = getStopRealtime(trip, p, "arrival");
       if (rt.cancelled) continue;
       return trip.arrSec[p] + (rt.delaySec ?? 0) + dWalk.walkMin * 60;
     }
@@ -1028,8 +1061,8 @@ export async function planRaptorJourneys(params: {
         if (originStopNames.has(tt.stops[sA].normalizedName) || destStopNames.has(tt.stops[sB].normalizedName)) {
           return;
         }
-        const rtA = getStopRealtime(tripA, pA);
-        const rtB = getStopRealtime(tripB, pB);
+        const rtA = getStopRealtime(tripA, pA, "arrival");
+        const rtB = getStopRealtime(tripB, pB, "departure");
         if (rtA.cancelled || rtB.cancelled) return;
 
         const boardRtA = getStopRealtime(tripA, a.boardPos);
@@ -1313,7 +1346,7 @@ export async function planRaptorJourneys(params: {
             // Nie cofaj się na zespół startowy (chyba że s2 jest celem)
             if (!destMap.has(s2) && originStopNames.has(tt.stops[s2].normalizedName)) continue;
 
-            const alightRt = getStopRealtime(trip, p2);
+            const alightRt = getStopRealtime(trip, p2, "arrival");
             if (alightRt.cancelled) continue;
             const arrDelay = alightRt.delaySec ?? boardRt.delaySec ?? 0;
             const realArr = Math.max(realBoardDep + 30, trip.arrSec[p2] + arrDelay);
@@ -1588,7 +1621,7 @@ export async function planRaptorJourneys(params: {
         if (!trip.dropOff[p2]) continue;
         const destWalk = destMap.get(trip.stopIndices[p2]);
         if (!destWalk) continue;
-        const alightRt = getStopRealtime(trip, p2);
+        const alightRt = getStopRealtime(trip, p2, "arrival");
         if (alightRt.cancelled) continue;
         const arrDelay = alightRt.delaySec ?? boardRt.delaySec ?? 0;
         const realArr = Math.max(realDep + 30, trip.arrSec[p2] + arrDelay);
@@ -1995,7 +2028,7 @@ export async function planRaptorJourneys(params: {
       const legStops: LegStop[] = [];
       for (let p = step.boardPos; p <= step.alightPos; p += 1) {
         const stopObj = tt.stops[trip.stopIndices[p]];
-        const stopRt = getStopRealtime(trip, p);
+        const stopRt = getStopRealtime(trip, p, p === step.alightPos ? "arrival" : "departure");
         const schedSec = p === step.alightPos ? trip.arrSec[p] : trip.depSec[p];
         const delaySec = stopRt.delaySec ?? boardRt.delaySec ?? 0;
         legStops.push({

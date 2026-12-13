@@ -16,7 +16,8 @@ import {
 
 import { DateTimePicker, type TimeType } from "@/components/date-time-picker";
 import { JourneyDetailsModal, type DetailJourney } from "@/components/journey-details-modal";
-import { currentWarsawSeconds, formatCountdownSeconds } from "@/lib/format";
+import { currentWarsawSeconds, formatCountdownSeconds, normalizeSearchText } from "@/lib/format";
+import { lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
 import { classifyRailTrain, formatStopPlatformLabel, parseRailHeadsign } from "@/lib/rail/config";
 import { RailMap, type RailStationSummary } from "./rail-map";
@@ -109,10 +110,36 @@ function StationPickerInput({
   const displayValue = isOpen ? query : value;
 
   const filtered = useMemo(() => {
-    const q = displayValue.trim().toLocaleLowerCase("pl-PL");
+    const q = normalizeSearchText(displayValue);
     if (!q) return stations.slice(0, 10);
-    return stations.filter((s) => s.name.toLocaleLowerCase("pl-PL").includes(q)).slice(0, 8);
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return stations
+      .filter((s) => {
+        const norm = normalizeSearchText(s.name);
+        return tokens.every((tok) => norm.includes(tok));
+      })
+      .sort((a, b) => {
+        const na = normalizeSearchText(a.name);
+        const nb = normalizeSearchText(b.name);
+        const ra = na === q ? 0 : na.startsWith(q) ? 1 : 2;
+        const rb = nb === q ? 0 : nb.startsWith(q) ? 1 : 2;
+        return ra - rb;
+      })
+      .slice(0, 8);
   }, [displayValue, stations]);
+
+  const commitTypedStation = () => {
+    const q = normalizeSearchText(query);
+    if (!q) return;
+    const exact = stations.find((s) => normalizeSearchText(s.name) === q);
+    const picked = exact ?? filtered[0];
+    if (picked) {
+      onSelect(picked.name);
+      setQuery(picked.name);
+    } else if (query.trim()) {
+      onSelect(query.trim());
+    }
+  };
 
   return (
     <div className="relative">
@@ -132,7 +159,23 @@ function StationPickerInput({
             setQuery(value);
             setOpen(true);
           }}
-          onBlur={() => window.setTimeout(() => setOpen(false), 160)}
+          onBlur={() => {
+            window.setTimeout(() => {
+              setOpen((wasOpen) => {
+                if (wasOpen) commitTypedStation();
+                return false;
+              });
+            }, 160);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitTypedStation();
+              setOpen(false);
+            } else if (e.key === "Escape") {
+              setOpen(false);
+            }
+          }}
           onChange={(e) => {
             if (disabled) return;
             setQuery(e.target.value);
@@ -194,6 +237,7 @@ export function RailHub() {
   const stationPickerRef = useRef<HTMLDivElement>(null);
   const stationInputRef = useRef<HTMLInputElement>(null);
   const [board, setBoard] = useState<StationBoardResponse | null>(null);
+  const [boardError, setBoardError] = useState("");
   const [loadingBoard, setLoadingBoard] = useState(false);
   const [platformFilter, setPlatformFilter] = useState<string>("all");
   const [carrierFilter, setCarrierFilter] = useState<"all" | "pr" | "ic" | "de">("all");
@@ -247,6 +291,12 @@ export function RailHub() {
       const orig = (overrideFrom ?? fromStation).trim();
       const dest = (overrideTo ?? toStation).trim();
       if (!orig || !dest) return;
+      if (normalizeSearchText(orig) === normalizeSearchText(dest)) {
+        setSearchError("Stacja początkowa i docelowa są takie same. Wybierz dwie różne stacje.");
+        setJourneys([]);
+        setHasSearched(true);
+        return;
+      }
       const reqDate = timeOverride?.date ?? (date || toDate(0));
       const reqTimeType = timeOverride?.timeType ?? timeType;
       const reqLiveNow = timeOverride?.isLiveNow ?? isLiveNow;
@@ -271,7 +321,7 @@ export function RailHub() {
             timeType: reqTimeType,
             mode: "optimal",
             showMore: true,
-            filters: { directOnly: false, tramsOnly: false, excludeFast: false, includeTrains: true },
+            filters: { directOnly: false, tramsOnly: false, excludeFast: false, includeTrains: true, trainsOnly: true },
           }),
         });
         const payload = (await res.json()) as { journeys?: DetailJourney[]; error?: string };
@@ -281,7 +331,6 @@ export function RailHub() {
           setJourneys([]);
           return;
         }
-        // Pokaż przede wszystkim połączenia kolejowe
         const list = (payload.journeys ?? []).filter((j) => j.legs.some((l) => l.mode === "TRAIN"));
         setJourneys(list);
       } catch (err) {
@@ -301,31 +350,50 @@ export function RailHub() {
     triggerHaptic("light");
   };
 
-  // Załaduj tablicę wybranego dworca
+  // Załaduj tablicę wybranego dworca (z AbortController i czyszczeniem nieaktualnych danych)
   useEffect(() => {
     if (tab !== "stations" || !selectedStation) return;
     let active = true;
-    async function loadBoard() {
-      setLoadingBoard(true);
+    let currentController: AbortController | null = null;
+    const stationId = selectedStation.primaryStopId;
+
+    async function loadBoard(isInitial: boolean) {
+      currentController?.abort();
+      const controller = new AbortController();
+      currentController = controller;
+      if (isInitial) {
+        setBoard(null);
+        setBoardError("");
+        setLoadingBoard(true);
+      }
       try {
         const res = await fetch(
-          `/api/zditm/stops/${encodeURIComponent(selectedStation!.primaryStopId)}/departures?scope=all`,
-          { cache: "no-store" },
+          `/api/zditm/stops/${encodeURIComponent(stationId)}/departures?scope=all`,
+          { cache: "no-store", signal: controller.signal },
         );
-        if (active && res.ok) {
-          const json = (await res.json()) as StationBoardResponse;
-          setBoard(json);
+        if (!active || controller.signal.aborted) return;
+        if (!res.ok) {
+          setBoardError("Nie udało się załadować tablicy odjazdów tego dworca.");
+          return;
         }
-      } catch {
-        // Ignoruj
+        const json = (await res.json()) as StationBoardResponse;
+        if (active && !controller.signal.aborted) {
+          setBoard(json);
+          setBoardError("");
+        }
+      } catch (err) {
+        if (active && (err as Error).name !== "AbortError") {
+          setBoardError("Brak połączenia z serwerem rozkładu kolei.");
+        }
       } finally {
-        if (active) setLoadingBoard(false);
+        if (active && !controller.signal.aborted) setLoadingBoard(false);
       }
     }
-    void loadBoard();
-    const timer = window.setInterval(() => void loadBoard(), 30_000);
+    void loadBoard(true);
+    const timer = window.setInterval(() => void loadBoard(false), 30_000);
     return () => {
       active = false;
+      currentController?.abort();
       window.clearInterval(timer);
     };
   }, [selectedStation, tab]);
@@ -340,7 +408,8 @@ export function RailHub() {
   }, [board?.departures]);
 
   const filteredBoardDepartures = useMemo(() => {
-    const dirQ = directionFilter.trim().toLocaleLowerCase("pl-PL");
+    const dirQ = normalizeSearchText(directionFilter);
+    const dirTokens = dirQ ? dirQ.split(/\s+/).filter(Boolean) : [];
     return (board?.departures ?? []).filter((d) => {
       if (platformFilter !== "all") {
         const lbl = formatStopPlatformLabel(d.platformId, d.platformCode);
@@ -352,7 +421,10 @@ export function RailHub() {
         if (carrierFilter === "ic" && meta.category !== "ic") return false;
         if (carrierFilter === "pr" && (meta.category === "ic" || meta.isCrossBorderDe)) return false;
       }
-      if (dirQ && !(d.headsign ?? "").toLocaleLowerCase("pl-PL").includes(dirQ)) return false;
+      if (dirTokens.length > 0) {
+        const hay = normalizeSearchText(`${d.line} ${d.headsign ?? ""}`);
+        if (!dirTokens.every((tok) => hay.includes(tok))) return false;
+      }
       return true;
     });
   }, [board?.departures, carrierFilter, directionFilter, platformFilter]);
@@ -384,9 +456,22 @@ export function RailHub() {
   );
 
   const filteredStationsList = useMemo(() => {
-    const q = stationSearch.trim().toLocaleLowerCase("pl-PL");
+    const q = normalizeSearchText(stationSearch);
     if (!q) return [];
-    return stations.filter((s) => s.name.toLocaleLowerCase("pl-PL").includes(q)).slice(0, 20);
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return stations
+      .filter((s) => {
+        const norm = normalizeSearchText(s.name);
+        return tokens.every((tok) => norm.includes(tok));
+      })
+      .sort((a, b) => {
+        const na = normalizeSearchText(a.name);
+        const nb = normalizeSearchText(b.name);
+        const ra = na === q ? 0 : na.startsWith(q) ? 1 : 2;
+        const rb = nb === q ? 0 : nb.startsWith(q) ? 1 : 2;
+        return ra - rb;
+      })
+      .slice(0, 20);
   }, [stationSearch, stations]);
 
   const handleOpenStationFromMap = useCallback((station: RailStationSummary) => {
@@ -570,8 +655,12 @@ export function RailHub() {
               {journeys.map((j, idx) => {
                 const first = j.legs[0];
                 const last = j.legs[j.legs.length - 1];
-                const plat = formatStopPlatformLabel(first.board.externalId, first.board.platformCode);
-                const delay = first.realtimeApplied ? first.delayMinutes : null;
+                if (!first || !last) return null;
+                const firstTrain = j.legs.find((l) => l.mode === "TRAIN") ?? first;
+                const plat = formatStopPlatformLabel(firstTrain.board.externalId, firstTrain.board.platformCode);
+                const delay = firstTrain.realtimeApplied ? firstTrain.delayMinutes : null;
+                const crossesMidnight =
+                  Math.floor(last.arrivalSeconds / 86_400) > Math.floor(first.departureSeconds / 86_400);
                 return (
                   <article
                     key={`${first.tripExternalId}-${idx}`}
@@ -593,6 +682,9 @@ export function RailHub() {
                       <div className="flex items-baseline gap-2 tabular-nums">
                         <span className="text-lg font-bold text-foreground">
                           {toClock(first.departureSeconds)} → {toClock(last.arrivalSeconds)}
+                          {crossesMidnight && (
+                            <span className="ml-1 align-top text-[10px] font-bold text-(--accent-text)">+1d</span>
+                          )}
                         </span>
                         <span className="text-xs font-semibold text-(--text-secondary)">
                           {j.totalDurationMinutes} min
@@ -618,26 +710,35 @@ export function RailHub() {
 
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
                       {j.legs.map((leg, i) => {
-                        const parsed = parseRailHeadsign(leg.direction);
-                        const meta = classifyRailTrain(leg.line, leg.direction);
+                        const isTrainLeg = leg.mode === "TRAIN";
+                        const parsed = isTrainLeg ? parseRailHeadsign(leg.direction) : null;
+                        const meta = isTrainLeg
+                          ? classifyRailTrain(
+                              leg.line,
+                              leg.direction,
+                              leg.stops?.map((s) => s.name),
+                            )
+                          : null;
                         return (
                           <span key={`${leg.tripExternalId}-${i}`} className="inline-flex min-w-0 items-center gap-1.5">
                             {i > 0 && <span className="text-(--text-muted)">›</span>}
                             <span
-                              style={{ backgroundColor: meta.colorHex }}
-                              className="shrink-0 rounded-md px-2 py-0.5 text-xs font-bold text-white"
+                              style={meta ? { backgroundColor: meta.colorHex } : undefined}
+                              className={`shrink-0 rounded-md px-2 py-0.5 text-xs font-bold ${
+                                meta ? "text-white" : lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))
+                              }`}
                             >
                               {leg.line}
                             </span>
-                            {parsed.trainCode && (
+                            {parsed?.trainCode && (
                               <span className="shrink-0 rounded border border-(--border-strong) bg-(--bg-elevated) px-1.5 py-px font-mono text-[10px] font-bold text-foreground tabular-nums">
                                 {parsed.trainCode}
                               </span>
                             )}
-                            {j.legs.length === 1 && parsed.destination && (
+                            {j.legs.length === 1 && (parsed?.destination || leg.direction) && (
                               <span className="truncate font-medium text-(--text-secondary)">
-                                {parsed.destination}
-                                {parsed.trainName ? ` · „${parsed.trainName}”` : ""}
+                                {parsed ? parsed.destination : leg.direction}
+                                {parsed?.trainName ? ` · „${parsed.trainName}”` : ""}
                               </span>
                             )}
                           </span>
@@ -823,7 +924,7 @@ export function RailHub() {
                     type="text"
                     value={directionFilter}
                     onChange={(e) => setDirectionFilter(e.target.value)}
-                    placeholder="Filtruj kierunek lub kod pociągu (np. Poznań, 81104)…"
+                    placeholder="Filtruj kierunek, linię lub kod pociągu (np. Poznań, IC, 81104)…"
                     className="h-8 min-w-44 flex-1 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 text-xs text-foreground outline-none focus:border-[#EA580C]"
                   />
                   {uniquePlatforms.length > 1 && (
@@ -864,6 +965,8 @@ export function RailHub() {
                     <Loader2 className="size-4 animate-spin" />
                     <span>Ładowanie tablicy odjazdów…</span>
                   </p>
+                ) : boardError && !board ? (
+                  <p className="p-5 text-xs text-(--danger-text)">{boardError}</p>
                 ) : filteredBoardDepartures.length === 0 ? (
                   <p className="p-5 text-xs text-(--text-secondary)">
                     Brak pociągów spełniających wybrane filtry w najbliższych 24 godzinach.
@@ -890,6 +993,11 @@ export function RailHub() {
                           {countdown && (
                             <span className="inline-block rounded bg-(--accent-soft) px-1.5 py-px text-[10px] font-bold text-(--accent-text)">
                               {countdown}
+                            </span>
+                          )}
+                          {dep.isNextDay && !countdown && (
+                            <span className="inline-block rounded bg-(--bg-elevated) px-1.5 py-px text-[10px] font-semibold text-(--text-secondary)">
+                              jutro
                             </span>
                           )}
                         </div>
@@ -926,7 +1034,9 @@ export function RailHub() {
                                   ? "rozkładowo"
                                   : dep.delayMinutes > 0
                                     ? `+${dep.delayMinutes} min opóźnienia`
-                                    : "na czas"}
+                                    : dep.delayMinutes < 0
+                                      ? `${Math.abs(dep.delayMinutes)} min przed czasem`
+                                      : "na czas"}
                             </span>
                             {parsed.trainName && (
                               <span className="truncate text-(--text-muted)">· „{parsed.trainName}”</span>
@@ -956,6 +1066,8 @@ export function RailHub() {
           journey={selectedJourney}
           originLabel={fromStation}
           destinationLabel={toStation}
+          originPoint={{ label: fromStation, stopName: fromStation, isRail: true }}
+          destinationPoint={{ label: toStation, stopName: toStation, isRail: true }}
           mode="optimal"
           onClose={() => setSelectedJourney(null)}
         />
