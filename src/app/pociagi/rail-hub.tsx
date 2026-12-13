@@ -105,6 +105,14 @@ function StationPickerInput({
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
+  const committedRef = useRef(false);
+  const blurTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+    };
+  }, []);
 
   const isOpen = open && !disabled;
   const displayValue = isOpen ? query : value;
@@ -156,28 +164,34 @@ function StationPickerInput({
           placeholder={label}
           onFocus={() => {
             if (disabled) return;
+            if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+            committedRef.current = false;
             setQuery(value);
             setOpen(true);
           }}
           onBlur={() => {
-            window.setTimeout(() => {
-              setOpen((wasOpen) => {
-                if (wasOpen) commitTypedStation();
-                return false;
-              });
+            if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = window.setTimeout(() => {
+              if (!committedRef.current) {
+                commitTypedStation();
+              }
+              setOpen(false);
             }, 160);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
+              committedRef.current = true;
               commitTypedStation();
               setOpen(false);
             } else if (e.key === "Escape") {
+              committedRef.current = true;
               setOpen(false);
             }
           }}
           onChange={(e) => {
             if (disabled) return;
+            committedRef.current = false;
             setQuery(e.target.value);
             setOpen(true);
           }}
@@ -192,6 +206,7 @@ function StationPickerInput({
                 type="button"
                 onMouseDown={(e) => {
                   e.preventDefault();
+                  committedRef.current = true;
                   onSelect(s.name);
                   setQuery(s.name);
                   setOpen(false);
