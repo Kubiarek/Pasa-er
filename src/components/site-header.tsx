@@ -8,6 +8,7 @@ import {
   Bell,
   Bookmark,
   CalendarClock,
+  ChevronDown,
   Compass,
   ExternalLink,
   Info,
@@ -22,7 +23,9 @@ import {
 } from "lucide-react";
 
 import { ActiveTripBanner } from "@/components/active-trip-banner";
+import { normalizeSearchText } from "@/lib/format";
 import { triggerHaptic } from "@/lib/native-bridge";
+import { parseRailHeadsign } from "@/lib/rail/config";
 import { readPlannedTrips, subscribePlannedTrips } from "@/lib/trip-tracker";
 
 type QuickResult = { type: "line" | "stop"; label: string; detail: string; href: string };
@@ -34,6 +37,21 @@ type AlertItem = {
   effectLabel: string;
   severity: "high" | "medium" | "info";
   url: string | null;
+};
+
+type CancelledOverviewItem = {
+  tripExternalId: string;
+  source: "zditm" | "rail";
+  line: string;
+  mode: string;
+  direction: string | null;
+  originStop: string;
+  destinationStop: string | null;
+  departureTime: string;
+  departureSeconds: number;
+  partial: boolean;
+  skippedStopsCount?: number;
+  totalStopsCount?: number;
 };
 
 export function SiteHeader() {
@@ -54,6 +72,10 @@ export function SiteHeader() {
   // Alerts bell drawer state
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [cancelledTrips, setCancelledTrips] = useState<CancelledOverviewItem[]>([]);
+  const [cancelledExpanded, setCancelledExpanded] = useState(false);
+  const [cancelledSourceFilter, setCancelledSourceFilter] = useState<"all" | "zditm" | "rail">("all");
+  const [cancelledQuery, setCancelledQuery] = useState("");
   const [plannedCount, setPlannedCount] = useState(0);
 
   useEffect(() => {
@@ -76,8 +98,14 @@ export function SiteHeader() {
       try {
         const res = await fetch("/api/zditm/alerts");
         if (!res.ok) return;
-        const payload = (await res.json()) as { alerts: AlertItem[] };
-        if (active) setAlerts(payload.alerts ?? []);
+        const payload = (await res.json()) as {
+          alerts?: AlertItem[];
+          cancelledTrips?: CancelledOverviewItem[];
+        };
+        if (active) {
+          setAlerts(payload.alerts ?? []);
+          setCancelledTrips(payload.cancelledTrips ?? []);
+        }
       } catch {
         // Nie blokuj nagłówka przy braku sieci
       }
@@ -289,8 +317,8 @@ export function SiteHeader() {
                 setSearchOpen(false);
                 setAlertsOpen((prev) => !prev);
               }}
-              aria-label={`Komunikaty ZDiTM (${alerts.length})`}
-              title="Komunikaty o utrudnieniach ZDiTM"
+              aria-label={`Powiadomienia (${alerts.length} komunikatów, ${cancelledTrips.length} odwołanych)`}
+              title="Komunikaty i odwołane kursy (ZDiTM i kolej)"
               className={`relative inline-flex size-9 items-center justify-center rounded-xl border transition ${
                 alertsOpen
                   ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
@@ -298,7 +326,7 @@ export function SiteHeader() {
               }`}
             >
               <Bell className="size-4" strokeWidth={1.9} />
-              {alerts.length > 0 && (
+              {alerts.length > 0 ? (
                 <span
                   className={`absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white tabular-nums ${
                     hasHighAlert ? "bg-[#DC2626]" : "bg-[#D97706]"
@@ -306,7 +334,12 @@ export function SiteHeader() {
                 >
                   {alerts.length > 9 ? "9+" : alerts.length}
                 </span>
-              )}
+              ) : cancelledTrips.length > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 size-2 rounded-full bg-[#DC2626] ring-2 ring-(--bg-card)"
+                />
+              ) : null}
             </button>
 
             <button
@@ -459,12 +492,12 @@ export function SiteHeader() {
         </div>
       )}
 
-      {/* Drawer / modal komunikatów ZDiTM pod dzwonkiem w nagłówku */}
+      {/* Drawer / modal komunikatów i odwołanych kursów pod dzwonkiem w nagłówku */}
       {alertsOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Komunikaty o utrudnieniach ZDiTM"
+          aria-label="Powiadomienia — komunikaty i odwołane kursy"
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-xs sm:items-start sm:justify-end sm:p-4 sm:pt-16"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setAlertsOpen(false);
@@ -475,13 +508,13 @@ export function SiteHeader() {
               <div className="flex items-center gap-2">
                 <Bell className="size-4 text-(--warn-text)" strokeWidth={1.9} />
                 <h2 className="text-sm font-bold text-foreground">
-                  Komunikaty ZDiTM ({alerts.length})
+                  Powiadomienia ({alerts.length})
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setAlertsOpen(false)}
-                aria-label="Zamknij komunikaty"
+                aria-label="Zamknij powiadomienia"
                 className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-foreground"
               >
                 <X className="size-4" strokeWidth={2} />
@@ -489,8 +522,169 @@ export function SiteHeader() {
             </div>
 
             <div className="flex-1 space-y-2.5 overflow-y-auto p-3.5 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              {/* Rozwijana sekcja: aktualnie odwołane kursy (ZDiTM + Kolej PKP PLK) */}
+              {(() => {
+                const zditmCount = cancelledTrips.filter((c) => c.source === "zditm").length;
+                const railCount = cancelledTrips.filter((c) => c.source === "rail").length;
+                const qNorm = normalizeSearchText(cancelledQuery);
+                const visibleCancelled = cancelledTrips.filter((c) => {
+                  if (cancelledSourceFilter !== "all" && c.source !== cancelledSourceFilter) return false;
+                  if (qNorm) {
+                    const hay = normalizeSearchText(
+                      `${c.line} ${c.originStop} ${c.direction ?? ""} ${c.destinationStop ?? ""}`,
+                    );
+                    if (!hay.includes(qNorm)) return false;
+                  }
+                  return true;
+                });
+
+                return (
+                  <section className="overflow-hidden rounded-xl border border-(--danger-border)/70 bg-(--danger-soft)/60">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("selection");
+                        setCancelledExpanded((prev) => !prev);
+                      }}
+                      aria-expanded={cancelledExpanded}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition hover:bg-black/5"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <AlertTriangle className="size-4 shrink-0 text-(--danger-text)" strokeWidth={2.1} />
+                        <span className="truncate text-xs font-bold text-foreground">
+                          Odwołane kursy
+                        </span>
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                            cancelledTrips.length > 0
+                              ? "bg-[#DC2626] text-white"
+                              : "bg-(--bg-elevated) text-(--text-secondary)"
+                          }`}
+                        >
+                          {cancelledTrips.length}
+                        </span>
+                        {railCount > 0 && zditmCount > 0 && (
+                          <span className="hidden text-[10px] font-medium text-(--text-secondary) sm:inline">
+                            ZDiTM {zditmCount} · Kolej {railCount}
+                          </span>
+                        )}
+                      </span>
+                      <ChevronDown
+                        className={`size-4 shrink-0 text-(--text-secondary) transition-transform ${
+                          cancelledExpanded ? "rotate-180" : ""
+                        }`}
+                        strokeWidth={2}
+                      />
+                    </button>
+
+                    {cancelledExpanded && (
+                      <div className="space-y-2 border-t border-(--danger-border)/50 bg-(--bg-card)/85 px-3 py-2.5">
+                        {cancelledTrips.length === 0 ? (
+                          <p className="py-2 text-center text-[11px] text-(--text-secondary)">
+                            Brak aktualnie odwołanych kursów w ZDiTM ani w kolei.
+                          </p>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(
+                                [
+                                  { id: "all", label: `Wszystkie (${cancelledTrips.length})` },
+                                  { id: "zditm", label: `ZDiTM (${zditmCount})` },
+                                  { id: "rail", label: `Pociągi (${railCount})` },
+                                ] as const
+                              ).map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => setCancelledSourceFilter(opt.id)}
+                                  className={`rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                                    cancelledSourceFilter === opt.id
+                                      ? opt.id === "rail"
+                                        ? "border-[#EA580C] bg-[#EA580C] text-white"
+                                        : "border-[#DC2626] bg-[#DC2626] text-white"
+                                      : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground"
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            {cancelledTrips.length > 5 && (
+                              <input
+                                type="text"
+                                value={cancelledQuery}
+                                onChange={(e) => setCancelledQuery(e.target.value)}
+                                placeholder="Filtruj linię, pociąg lub przystanek…"
+                                className="h-8 w-full rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 text-xs text-foreground outline-none placeholder:text-(--text-muted) focus:border-(--danger-border)"
+                              />
+                            )}
+
+                            {visibleCancelled.length === 0 ? (
+                              <p className="py-2 text-center text-[11px] text-(--text-secondary)">
+                                Brak odwołanych kursów dla wybranego filtra.
+                              </p>
+                            ) : (
+                              <ul className="max-h-64 space-y-1.5 overflow-y-auto pr-0.5">
+                                {visibleCancelled.map((ct) => {
+                                  const isRailTrip = ct.source === "rail";
+                                  const parsedRail = isRailTrip ? parseRailHeadsign(ct.direction) : null;
+                                  const destLabel = parsedRail?.destination || ct.direction || ct.destinationStop;
+                                  return (
+                                    <li
+                                      key={`${ct.source}-${ct.tripExternalId}`}
+                                      className="rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 py-2 text-[11px]"
+                                    >
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span
+                                          className={`inline-flex items-center gap-1 rounded px-1.5 py-px font-bold text-white line-through ${
+                                            isRailTrip ? "bg-[#EA580C]/80" : "bg-zinc-500/85"
+                                          }`}
+                                        >
+                                          {isRailTrip && <TrainFront className="size-2.5" strokeWidth={2.2} />}
+                                          {ct.line}
+                                        </span>
+                                        {parsedRail?.trainCode && (
+                                          <span className="rounded border border-(--border-strong) bg-(--bg-card) px-1 py-px font-mono text-[10px] font-bold text-(--text-secondary) line-through tabular-nums">
+                                            {parsedRail.trainCode}
+                                          </span>
+                                        )}
+                                        <span className="font-bold text-foreground tabular-nums line-through opacity-75">
+                                          {ct.departureTime}
+                                        </span>
+                                        <span
+                                          className={`ml-auto rounded px-1.5 py-px text-[9px] font-extrabold uppercase text-white ${
+                                            ct.partial ? "bg-[#D97706]" : "bg-[#DC2626]"
+                                          }`}
+                                        >
+                                          {ct.partial ? "CZĘŚCIOWO" : "ODWOŁANY"}
+                                        </span>
+                                      </div>
+                                      <p className="mt-1 truncate text-[11px] text-(--text-secondary)">
+                                        {ct.originStop ? `z ${ct.originStop}` : ""}
+                                        {destLabel ? ` → ${destLabel}` : ""}
+                                      </p>
+                                      {ct.partial && ct.skippedStopsCount && ct.totalStopsCount && (
+                                        <p className="mt-0.5 text-[10px] text-(--warn-text)">
+                                          Odwołany na odcinku ({ct.skippedStopsCount}/{ct.totalStopsCount} przystanków)
+                                        </p>
+                                      )}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                );
+              })()}
+
+              {/* Komunikaty tekstowe ZDiTM */}
               {alerts.length === 0 ? (
-                <p className="py-8 text-center text-xs text-(--text-secondary)">
+                <p className="py-6 text-center text-xs text-(--text-secondary)">
                   Brak aktywnych komunikatów o utrudnieniach w sieci ZDiTM Szczecin.
                 </p>
               ) : (

@@ -4,6 +4,7 @@ import { isRailStopId } from "@/lib/rail/config";
 import { getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import type { TransitAlert } from "./alerts";
 import { matchServiceAlerts } from "./alerts";
+import { filterRelevantCancelledTrips, type EncounteredCancelledTrip } from "./cancelled-filter";
 import { getOnDemandInfo, type LineMeta } from "./lines-meta";
 import { resolveStopRealtime, type RealtimeTripUpdate } from "./realtime";
 import { getActiveServiceIds } from "./schedule";
@@ -913,26 +914,14 @@ export async function planRaptorJourneys(params: {
     : new Set([...destMap.keys()].map((idx) => tt.stops[idx].normalizedName));
 
   // Szybki resolver realtime z cache w obrębie jednego zapytania
-  let skippedCancelledCount = 0;
-  const countedCancelledTrips = new Set<string>();
-  const cancelledTrips: CancelledTripSummary[] = [];
+  const encounteredCancelledTrips = new Map<string, CompactTrip>();
+  const round1ReachedStops = new Map<number, number>();
   const rtCache = new Map<string, { cancelled: boolean; delaySec: number | null }>();
 
-  const recordCancelledTrip = (trip: CompactTrip, pos: number) => {
-    if (countedCancelledTrips.has(trip.externalId)) return;
-    countedCancelledTrips.add(trip.externalId);
-    skippedCancelledCount += 1;
-    const stopIdx = trip.stopIndices[pos];
-    const depSec = trip.depSec[pos] ?? trip.arrSec[pos] ?? 0;
-    cancelledTrips.push({
-      tripExternalId: trip.externalId,
-      line: trip.line,
-      mode: trip.mode,
-      direction: trip.headsign,
-      stopName: tt.stops[stopIdx]?.name ?? "",
-      departureTime: formatGtfsTime(depSec),
-      departureSeconds: depSec,
-    });
+  const recordCancelledTrip = (trip: CompactTrip) => {
+    if (!encounteredCancelledTrips.has(trip.externalId)) {
+      encounteredCancelledTrips.set(trip.externalId, trip);
+    }
   };
 
   const getStopRealtime = (trip: CompactTrip, pos: number, eventKind: "departure" | "arrival" = "departure") => {
@@ -952,7 +941,7 @@ export async function planRaptorJourneys(params: {
       if (railResolved.cancelled) {
         const val = { cancelled: true, delaySec: null as number | null };
         rtCache.set(key, val);
-        recordCancelledTrip(trip, pos);
+        recordCancelledTrip(trip);
         return val;
       }
       const val = { cancelled: false, delaySec: railResolved.delaySeconds };
@@ -967,7 +956,7 @@ export async function planRaptorJourneys(params: {
     if (resolved.cancelled) {
       const val = { cancelled: true, delaySec: null as number | null };
       rtCache.set(key, val);
-      recordCancelledTrip(trip, pos);
+      recordCancelledTrip(trip);
       return val;
     }
 
@@ -1511,6 +1500,14 @@ export async function planRaptorJourneys(params: {
             walkMinutes: walkMin,
             minBoardSec: arr + minTransferSec,
           });
+        }
+      }
+      if (round === 1) {
+        for (const [targetStopIdx, entry] of nextReady) {
+          const prevBest = round1ReachedStops.get(targetStopIdx);
+          if (prevBest === undefined || entry.arrSec < prevBest) {
+            round1ReachedStops.set(targetStopIdx, entry.arrSec);
+          }
         }
       }
       readyForRound = nextReady;
@@ -2175,13 +2172,55 @@ export async function planRaptorJourneys(params: {
     };
   });
 
-  cancelledTrips.sort((a, b) => a.departureSeconds - b.departureSeconds);
+  const encounteredList: EncounteredCancelledTrip[] = [...encounteredCancelledTrips.values()].map((trip) => ({
+    tripExternalId: trip.externalId,
+    routeExternalId: trip.routeExternalId,
+    line: trip.line,
+    mode: trip.mode,
+    direction: trip.headsign,
+    stops: trip.stopIndices.map((sIdx, p) => {
+      const stop = tt.stops[sIdx];
+      return {
+        stopIdx: sIdx,
+        stopName: stop?.name ?? "",
+        normalizedName: stop?.normalizedName ?? "",
+        depSec: trip.depSec[p] ?? trip.arrSec[p] ?? 0,
+        arrSec: trip.arrSec[p] ?? trip.depSec[p] ?? 0,
+        pickup: trip.pickup[p],
+        dropOff: trip.dropOff[p],
+      };
+    }),
+  }));
+
+  const relevantCancelled = filterRelevantCancelledTrips({
+    encountered: encounteredList,
+    journeys: journeys.map((j) => ({
+      isDirect: j.isDirect,
+      totalDepartureSeconds: j.totalDepartureSeconds,
+      totalArrivalSeconds: j.totalArrivalSeconds,
+      legs: j.legs.map((l) => ({
+        line: l.line,
+        routeExternalId: l.routeExternalId,
+        mode: l.mode,
+        boardNormalizedName: normalizePl(l.board.name),
+        alightNormalizedName: normalizePl(l.alight.name),
+        departureSeconds: l.departureSeconds,
+        arrivalSeconds: l.arrivalSeconds,
+      })),
+    })),
+    originStopIndices: new Set(originMap.keys()),
+    destStopIndices: new Set(destMap.keys()),
+    round1ReachedStops,
+    windowStartSec: mainWindowStart,
+    windowEndSec: mainWindowEnd,
+    limit: 20,
+  });
 
   return {
     journeys,
     walkingOption,
-    skippedCancelledCount,
-    cancelledTrips: cancelledTrips.slice(0, 20),
+    skippedCancelledCount: relevantCancelled.length,
+    cancelledTrips: relevantCancelled,
     originStopsCount: originMap.size,
     destinationStopsCount: destMap.size,
   };

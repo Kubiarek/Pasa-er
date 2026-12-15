@@ -226,11 +226,15 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
             label: activeLeg.board.name,
             stopName: activeLeg.board.name,
             stopId: activeLeg.board.externalId,
+            isRail: activeLeg.mode === "TRAIN" ? true : undefined,
           };
 
       const fromDisplay = useLiveGpsOrigin
         ? `Twoja pozycja GPS (etap ${activeIdx + 1}/${legs.length})`
         : `${activeLeg.board.name} (etap ${activeIdx + 1}/${legs.length})`;
+
+      const hasTrainLeg = legs.some((l) => l.mode === "TRAIN");
+      const allTrainLegs = legs.length > 0 && legs.every((l) => l.mode === "TRAIN");
 
       setMissedAlts({
         loading: true,
@@ -255,7 +259,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
             timeType: "depart",
             mode: trip.mode,
             showMore: true,
-            filters: { includeTrains: legs.some((l) => l.mode === "TRAIN") },
+            filters: { includeTrains: hasTrainLeg, trainsOnly: allTrainLegs },
           }),
         });
         const payload = (await res.json()) as { journeys?: DetailJourney[]; error?: string };

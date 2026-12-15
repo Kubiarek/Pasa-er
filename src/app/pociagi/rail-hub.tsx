@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   ArrowUpDown,
   Building,
@@ -23,6 +24,16 @@ import { classifyRailTrain, formatStopPlatformLabel, parseRailHeadsign } from "@
 import { RailMap, type RailStationSummary } from "./rail-map";
 
 type RailTab = "search" | "stations" | "map";
+
+type CancelledRailTrip = {
+  tripExternalId: string;
+  line: string;
+  mode: string;
+  direction: string | null;
+  stopName: string;
+  departureTime: string;
+  departureSeconds: number;
+};
 
 type StationDeparture = {
   platformId?: string;
@@ -240,6 +251,8 @@ export function RailHub() {
   const [isLiveNow, setIsLiveNow] = useState(true);
   const [searching, setSearching] = useState(false);
   const [journeys, setJourneys] = useState<DetailJourney[]>([]);
+  const [cancelledTrains, setCancelledTrains] = useState<CancelledRailTrip[]>([]);
+  const [showCancelledList, setShowCancelledList] = useState(false);
   const [searchError, setSearchError] = useState("");
   const [hasSearched, setHasSearched] = useState(false);
   const [selectedJourney, setSelectedJourney] = useState<DetailJourney | null>(null);
@@ -309,6 +322,8 @@ export function RailHub() {
       if (normalizeSearchText(orig) === normalizeSearchText(dest)) {
         setSearchError("Stacja początkowa i docelowa są takie same. Wybierz dwie różne stacje.");
         setJourneys([]);
+        setCancelledTrains([]);
+        setShowCancelledList(false);
         setHasSearched(true);
         return;
       }
@@ -322,6 +337,7 @@ export function RailHub() {
       searchAbortRef.current = controller;
       setSearching(true);
       setSearchError("");
+      setShowCancelledList(false);
       setHasSearched(true);
       try {
         const res = await fetch("/api/plan/route", {
@@ -339,15 +355,21 @@ export function RailHub() {
             filters: { directOnly: false, tramsOnly: false, excludeFast: false, includeTrains: true, trainsOnly: true },
           }),
         });
-        const payload = (await res.json()) as { journeys?: DetailJourney[]; error?: string };
+        const payload = (await res.json()) as {
+          journeys?: DetailJourney[];
+          cancelledTrips?: CancelledRailTrip[];
+          error?: string;
+        };
         if (controller.signal.aborted) return;
         if (!res.ok) {
           setSearchError(payload.error ?? "Nie udało się wyszukać pociągów.");
           setJourneys([]);
+          setCancelledTrains([]);
           return;
         }
         const list = (payload.journeys ?? []).filter((j) => j.legs.some((l) => l.mode === "TRAIN"));
         setJourneys(list);
+        setCancelledTrains(payload.cancelledTrips ?? []);
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
           setSearchError("Brak połączenia z serwerem rozkładu kolei.");
@@ -564,6 +586,8 @@ export function RailHub() {
                     setFromStation(c.from);
                     setToStation(c.to);
                     setJourneys([]);
+                    setCancelledTrains([]);
+                    setShowCancelledList(false);
                     setHasSearched(false);
                     setSearchError("");
                   }}
@@ -657,6 +681,71 @@ export function RailHub() {
             <p className="rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3.5 py-2.5 text-xs text-(--danger-text)">
               {searchError}
             </p>
+          )}
+
+          {hasSearched && !searching && !searchError && cancelledTrains.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    setShowCancelledList((prev) => !prev);
+                  }}
+                  title="Kliknij, aby zobaczyć odwołane pociągi na tej trasie"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-(--danger-border) bg-(--danger-soft) px-2.5 py-1.5 text-[11px] font-bold text-(--danger-text) transition hover:brightness-110"
+                >
+                  <AlertTriangle className="size-3.5 shrink-0" strokeWidth={2.2} />
+                  <span>Pominięto odwołane pociągi ({cancelledTrains.length})</span>
+                </button>
+              </div>
+
+              {showCancelledList && (
+                <div className="space-y-1.5 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2.5 text-xs text-(--danger-text)">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 font-bold">
+                      <AlertTriangle className="size-3.5 shrink-0" strokeWidth={2.2} />
+                      <span>Odwołane pociągi na tej trasie (PKP PLK GTFS-RT):</span>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowCancelledList(false)}
+                      aria-label="Zamknij listę odwołanych pociągów"
+                      className="rounded p-0.5 hover:bg-black/10"
+                    >
+                      <X className="size-3.5" strokeWidth={2} />
+                    </button>
+                  </div>
+                  <ul className="space-y-1">
+                    {cancelledTrains.map((ct) => {
+                      const parsed = parseRailHeadsign(ct.direction);
+                      const destLabel = parsed.destination ?? ct.direction;
+                      return (
+                        <li
+                          key={ct.tripExternalId}
+                          className="flex flex-wrap items-center gap-1.5 rounded-lg border border-(--danger-border)/50 bg-(--bg-card)/85 px-2.5 py-1.5 text-[11px] text-foreground"
+                        >
+                          <span className="rounded bg-zinc-500/80 px-1.5 py-px font-bold text-white line-through">
+                            {ct.line}
+                          </span>
+                          {parsed.trainCode && (
+                            <span className="rounded border border-(--border-strong) bg-(--bg-elevated) px-1 py-px font-mono text-[10px] font-bold text-(--text-secondary) line-through tabular-nums">
+                              {parsed.trainCode}
+                            </span>
+                          )}
+                          <span className="font-bold tabular-nums line-through opacity-75">{ct.departureTime}</span>
+                          {ct.stopName && <span className="text-(--text-secondary)">z {ct.stopName}</span>}
+                          {destLabel && <span className="truncate text-(--text-secondary)">→ {destLabel}</span>}
+                          <span className="ml-auto rounded bg-[#DC2626] px-1.5 py-px text-[9px] font-extrabold uppercase text-white">
+                            ODWOŁANY
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
           )}
 
           {hasSearched && !searching && journeys.length === 0 && !searchError && (
@@ -995,7 +1084,9 @@ export function RailHub() {
                     return (
                       <div
                         key={`${dep.tripId}-${dep.scheduledTime}-${idx}`}
-                        className="grid grid-cols-[60px_auto_1fr_auto] items-center gap-2.5 px-3.5 py-2.5 text-xs sm:grid-cols-[64px_auto_1fr_auto] sm:gap-3 sm:px-4 sm:py-3"
+                        className={`grid grid-cols-[60px_auto_1fr_auto] items-center gap-2.5 px-3.5 py-2.5 text-xs sm:grid-cols-[64px_auto_1fr_auto] sm:gap-3 sm:px-4 sm:py-3 ${
+                          dep.cancelled ? "bg-(--danger-soft)/35 opacity-80" : ""
+                        }`}
                       >
                         <div className="tabular-nums">
                           <span
@@ -1005,32 +1096,45 @@ export function RailHub() {
                           >
                             {dep.actualTime ?? dep.scheduledTime}
                           </span>
-                          {countdown && (
+                          {dep.cancelled ? (
+                            <span className="inline-block rounded bg-[#DC2626] px-1.5 py-px text-[9px] font-extrabold uppercase text-white">
+                              ODWOŁANY
+                            </span>
+                          ) : countdown ? (
                             <span className="inline-block rounded bg-(--accent-soft) px-1.5 py-px text-[10px] font-bold text-(--accent-text)">
                               {countdown}
                             </span>
-                          )}
-                          {dep.isNextDay && !countdown && (
+                          ) : dep.isNextDay ? (
                             <span className="inline-block rounded bg-(--bg-elevated) px-1.5 py-px text-[10px] font-semibold text-(--text-secondary)">
                               jutro
                             </span>
-                          )}
+                          ) : null}
                         </div>
 
                         <span
-                          style={{ backgroundColor: meta.colorHex }}
-                          className="flex h-8 min-w-11 items-center justify-center rounded-lg px-2 text-xs font-bold text-white"
+                          style={dep.cancelled ? undefined : { backgroundColor: meta.colorHex }}
+                          className={`flex h-8 min-w-11 items-center justify-center rounded-lg px-2 text-xs font-bold text-white ${
+                            dep.cancelled ? "bg-zinc-500/80 line-through" : ""
+                          }`}
                         >
                           {dep.line}
                         </span>
 
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="truncate text-sm font-semibold text-foreground">
+                            <p
+                              className={`truncate text-sm font-semibold ${
+                                dep.cancelled ? "text-(--text-secondary) line-through" : "text-foreground"
+                              }`}
+                            >
                               {parsed.destination ?? "Pociąg pasażerski"}
                             </p>
                             {parsed.trainCode && (
-                              <span className="shrink-0 rounded border border-(--border-strong) bg-(--bg-elevated) px-1.5 py-px font-mono text-[10px] font-bold text-foreground tabular-nums">
+                              <span
+                                className={`shrink-0 rounded border border-(--border-strong) bg-(--bg-elevated) px-1.5 py-px font-mono text-[10px] font-bold tabular-nums ${
+                                  dep.cancelled ? "text-(--text-secondary) line-through" : "text-foreground"
+                                }`}
+                              >
                                 {parsed.trainCode}
                               </span>
                             )}
@@ -1042,9 +1146,9 @@ export function RailHub() {
                           </div>
                           <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-(--text-secondary)">
                             <Clock className="size-3 shrink-0" />
-                            <span>
+                            <span className={dep.cancelled ? "font-bold text-(--danger-text)" : ""}>
                               {dep.cancelled
-                                ? "odwołany"
+                                ? "kurs odwołany (PKP PLK)"
                                 : dep.delayMinutes === null
                                   ? "rozkładowo"
                                   : dep.delayMinutes > 0
