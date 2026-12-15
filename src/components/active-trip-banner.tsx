@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CalendarClock,
@@ -138,6 +138,20 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
   const [missedAlts, setMissedAlts] = useState<MissedAlternativesState | null>(null);
   const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(() => new Set());
   const notifiedKeysRef = useRef<Set<string>>(new Set());
+  const altsListRef = useRef<HTMLDivElement | null>(null);
+
+  // Po załadowaniu alternatyw ustaw scroll idealnie między ostatnim wcześniejszym a pierwszym nadchodzącym kursem,
+  // tak aby bez scrollowania było od razu widać 1 wcześniejszy + linię „Teraz” + najbliższe kolejne odjazdy!
+  useLayoutEffect(() => {
+    const container = altsListRef.current;
+    if (!container || !missedAlts || missedAlts.loading || missedAlts.journeys.length === 0) return;
+    const anchor = container.querySelector<HTMLElement>("[data-alt-anchor='last-past']");
+    if (anchor) {
+      container.scrollTop = Math.max(0, anchor.offsetTop - 4);
+    } else {
+      container.scrollTop = 0;
+    }
+  }, [missedAlts]);
 
   useEffect(() => {
     const sync = () => {
@@ -191,7 +205,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
   }, [prefs.useGpsTracking, shouldRunWatchers, trip]);
 
   const handleMissedConnection = useCallback(
-    async (forcedLegIdx?: number, lookbackMinutes = 10) => {
+    async (forcedLegIdx?: number, lookbackMinutes = 25) => {
       if (!trip) return;
       triggerHaptic("warning");
 
@@ -227,8 +241,8 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
       });
 
       try {
-        // Cofamy zapytanie o `lookbackMinutes` (domyślnie 10 min), żeby pokazać także
-        // wcześniejsze / właśnie odjeżdżające kursy (np. ten, na który użytkownik właśnie idzie)
+        // Cofamy zapytanie o `lookbackMinutes` (domyślnie 25 min — obejmuje też linie kursujące co 20–30 min),
+        // żeby na liście były zarówno wcześniejsze kursy (do przewinięcia w górę), jak i najbliższe nadchodzące.
         const queryClock = toWarsawDateAndHHMM(-lookbackMinutes);
         const res = await fetch("/api/plan/route", {
           method: "POST",
@@ -260,13 +274,12 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
         const allCandidates = (payload.journeys ?? []).filter(
           (j) => !j.legs.some((l) => cancelledSet.has(l.tripExternalId)),
         );
-        // Zachowaj chronologicznie do 6 opcji: 1–2 najbliższe wcześniejsze/bieżące + kolejne nadchodzące
-        const minKeepMs = currentNow - (lookbackMinutes + 2) * 60_000;
+        const minKeepMs = currentNow - (lookbackMinutes + 3) * 60_000;
         const recentAndUpcoming = allCandidates.filter((j) => {
           const depSec = j.legs[0]?.departureSeconds ?? j.totalDepartureSeconds;
           return computeJourneyEpochMs(j.serviceDate, depSec) >= minKeepMs;
         });
-        const finalList = (recentAndUpcoming.length > 0 ? recentAndUpcoming : allCandidates).slice(0, 6);
+        const finalList = (recentAndUpcoming.length > 0 ? recentAndUpcoming : allCandidates).slice(0, 10);
         setMissedAlts({
           loading: false,
           fromLabel: fromDisplay,
@@ -873,16 +886,16 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                   Alternatywy od: <span className="text-(--accent-text)">{missedAlts.fromLabel}</span>
                 </p>
                 <div className="flex items-center gap-1.5">
-                  {missedAlts.lookbackMinutes < 35 && (
+                  {missedAlts.lookbackMinutes < 60 && (
                     <button
                       type="button"
                       disabled={missedAlts.loading}
                       onClick={() =>
-                        void handleMissedConnection(missedAlts.forcedLegIdx, missedAlts.lookbackMinutes + 15)
+                        void handleMissedConnection(missedAlts.forcedLegIdx, missedAlts.lookbackMinutes + 20)
                       }
                       className="rounded-md border border-(--border-subtle) bg-(--bg-card) px-2 py-0.5 text-[10px] font-semibold text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground disabled:opacity-50"
                     >
-                      Wcześniejsze (-{missedAlts.lookbackMinutes + 15} min)
+                      Wcześniejsze (-{missedAlts.lookbackMinutes + 20} min)
                     </button>
                   )}
                   <button
@@ -899,117 +912,146 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               {missedAlts.loading ? (
                 <p className="flex items-center gap-1.5 py-1 text-(--text-secondary)">
                   <RefreshCw className="size-3.5 animate-spin" />
-                  <span>Dobieram najbliższe i wcześniejsze połączenia…</span>
+                  <span>Dobieram wcześniejsze i kolejne połączenia…</span>
                 </p>
               ) : missedAlts.error ? (
                 <p className="text-(--danger-text)">{missedAlts.error}</p>
               ) : missedAlts.journeys.length === 0 ? (
                 <p className="text-(--text-secondary)">Nie znaleziono alternatywnego połączenia w tym oknie.</p>
               ) : (
-                <div className="space-y-1.5">
-                  {missedAlts.journeys.map((alt, idx) => {
-                    const depSec = alt.legs[0]?.departureSeconds ?? alt.totalDepartureSeconds;
-                    const depEpoch = computeJourneyEpochMs(alt.serviceDate, depSec);
-                    const diffMin = nowMs > 0 ? Math.round((depEpoch - nowMs) / 60_000) : null;
-                    const isSameCurrent =
-                      alt.legs[0]?.tripExternalId === currentLeg.tripExternalId &&
-                      alt.legs.length === legs.length;
-                    const relLabel =
-                      diffMin === null
-                        ? null
-                        : diffMin === 0
-                          ? "teraz"
-                          : diffMin > 0
-                            ? `za ${diffMin} min`
-                            : `${Math.abs(diffMin)} min temu`;
+                (() => {
+                  let lastPastIdx = -1;
+                  if (nowMs > 0) {
+                    missedAlts.journeys.forEach((alt, i) => {
+                      const depSec = alt.legs[0]?.departureSeconds ?? alt.totalDepartureSeconds;
+                      if (computeJourneyEpochMs(alt.serviceDate, depSec) < nowMs) {
+                        lastPastIdx = i;
+                      }
+                    });
+                  }
+                  const hasUpcomingAfterPast = lastPastIdx >= 0 && lastPastIdx < missedAlts.journeys.length - 1;
+                  const nowClockStr = toWarsawDateAndHHMM(0).time;
 
-                    return (
-                      <div
-                        key={`missed-${idx}-${alt.totalDepartureSeconds}`}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-2"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-bold text-foreground tabular-nums">
-                              {toClock(depSec)} →{" "}
-                              {toClock(alt.legs[alt.legs.length - 1]?.arrivalSeconds ?? alt.totalArrivalSeconds)}
-                            </span>
-                            {relLabel && (
-                              <span
-                                className={`rounded px-1.5 py-px text-[10px] font-bold tabular-nums ${
-                                  diffMin !== null && diffMin < 0
-                                    ? "bg-(--warn-soft) text-(--warn-text)"
-                                    : diffMin !== null && diffMin <= 5
-                                      ? "bg-(--accent-soft) text-(--accent-text)"
-                                      : "bg-(--bg-elevated) text-(--text-secondary)"
-                                }`}
+                  return (
+                    <div
+                      ref={altsListRef}
+                      className="relative max-h-64 space-y-1.5 overflow-y-auto pr-0.5"
+                    >
+                      {missedAlts.journeys.map((alt, idx) => {
+                        const depSec = alt.legs[0]?.departureSeconds ?? alt.totalDepartureSeconds;
+                        const depEpoch = computeJourneyEpochMs(alt.serviceDate, depSec);
+                        const diffMin = nowMs > 0 ? Math.round((depEpoch - nowMs) / 60_000) : null;
+                        const isSameCurrent =
+                          alt.legs[0]?.tripExternalId === currentLeg.tripExternalId &&
+                          alt.legs.length === legs.length;
+                        const relLabel =
+                          diffMin === null
+                            ? null
+                            : diffMin === 0
+                              ? "teraz"
+                              : diffMin > 0
+                                ? `za ${diffMin} min`
+                                : `${Math.abs(diffMin)} min temu`;
+
+                        return (
+                          <div key={`missed-${idx}-${alt.totalDepartureSeconds}`} className="space-y-1.5">
+                            <div
+                              data-alt-anchor={idx === lastPastIdx ? "last-past" : undefined}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-bold text-foreground tabular-nums">
+                                    {toClock(depSec)} →{" "}
+                                    {toClock(alt.legs[alt.legs.length - 1]?.arrivalSeconds ?? alt.totalArrivalSeconds)}
+                                  </span>
+                                  {relLabel && (
+                                    <span
+                                      className={`rounded px-1.5 py-px text-[10px] font-bold tabular-nums ${
+                                        diffMin !== null && diffMin < 0
+                                          ? "bg-(--warn-soft) text-(--warn-text)"
+                                          : diffMin !== null && diffMin <= 5
+                                            ? "bg-(--accent-soft) text-(--accent-text)"
+                                            : "bg-(--bg-elevated) text-(--text-secondary)"
+                                      }`}
+                                    >
+                                      {relLabel}
+                                    </span>
+                                  )}
+                                  <span className="text-[11px] text-(--text-secondary) tabular-nums">
+                                    ({alt.totalDurationMinutes} min)
+                                  </span>
+                                  {isSameCurrent && (
+                                    <span className="rounded bg-(--bg-elevated) px-1.5 py-px text-[9px] font-bold text-(--text-muted)">
+                                      obecna
+                                    </span>
+                                  )}
+                                  {alt.legs.map((l, li) => {
+                                    const trainMeta =
+                                      l.mode === "TRAIN"
+                                        ? classifyRailTrain(
+                                            l.line,
+                                            l.direction,
+                                            l.stops?.map((s) => s.name),
+                                          )
+                                        : null;
+                                    return (
+                                      <span
+                                        key={`${l.tripExternalId}-${li}`}
+                                        style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
+                                        className={`rounded px-1.5 py-px text-[10px] font-bold ${
+                                          trainMeta ? "text-white" : lineSolidBadgeClass(l.line, l.mode, Boolean(l.onDemand))
+                                        }`}
+                                      >
+                                        {l.line}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                                {alt.legs[0] && (
+                                  <p className="mt-0.5 truncate text-[11px] text-(--text-secondary)">
+                                    Wsiądź na: <strong className="text-foreground">{alt.legs[0].board.name}</strong>
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const res = startActiveTrip({
+                                    originLabel: alt.legs[0]?.board.name ?? missedAlts.fromLabel,
+                                    destinationLabel: trip.destinationLabel,
+                                    originPoint: alt.legs[0]
+                                      ? { label: alt.legs[0].board.name, stopName: alt.legs[0].board.name }
+                                      : trip.originPoint,
+                                    destinationPoint: trip.destinationPoint,
+                                    mode: trip.mode,
+                                    journey: alt,
+                                  });
+                                  if (res.ok) {
+                                    triggerHaptic("success");
+                                    setMissedAlts(null);
+                                  }
+                                }}
+                                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-(--accent) px-2.5 text-[11px] font-bold text-white hover:bg-(--accent-hover)"
                               >
-                                {relLabel}
-                              </span>
+                                <Navigation className="size-3" strokeWidth={2.2} />
+                                <span>Jedź tą trasą</span>
+                              </button>
+                            </div>
+
+                            {hasUpcomingAfterPast && idx === lastPastIdx && (
+                              <div className="flex items-center gap-2 py-0.5 text-[10px] font-bold text-(--accent-text)">
+                                <span className="h-px flex-1 bg-(--accent-border)" />
+                                <span className="tabular-nums">Teraz · {nowClockStr}</span>
+                                <span className="h-px flex-1 bg-(--accent-border)" />
+                              </div>
                             )}
-                            <span className="text-[11px] text-(--text-secondary) tabular-nums">
-                              ({alt.totalDurationMinutes} min)
-                            </span>
-                            {isSameCurrent && (
-                              <span className="rounded bg-(--bg-elevated) px-1.5 py-px text-[9px] font-bold text-(--text-muted)">
-                                obecna
-                              </span>
-                            )}
-                            {alt.legs.map((l, li) => {
-                              const trainMeta =
-                                l.mode === "TRAIN"
-                                  ? classifyRailTrain(
-                                      l.line,
-                                      l.direction,
-                                      l.stops?.map((s) => s.name),
-                                    )
-                                  : null;
-                              return (
-                                <span
-                                  key={`${l.tripExternalId}-${li}`}
-                                  style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
-                                  className={`rounded px-1.5 py-px text-[10px] font-bold ${
-                                    trainMeta ? "text-white" : lineSolidBadgeClass(l.line, l.mode, Boolean(l.onDemand))
-                                  }`}
-                                >
-                                  {l.line}
-                                </span>
-                              );
-                            })}
                           </div>
-                          {alt.legs[0] && (
-                            <p className="mt-0.5 truncate text-[11px] text-(--text-secondary)">
-                              Wsiądź na: <strong className="text-foreground">{alt.legs[0].board.name}</strong>
-                            </p>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const res = startActiveTrip({
-                              originLabel: alt.legs[0]?.board.name ?? missedAlts.fromLabel,
-                              destinationLabel: trip.destinationLabel,
-                              originPoint: alt.legs[0]
-                                ? { label: alt.legs[0].board.name, stopName: alt.legs[0].board.name }
-                                : trip.originPoint,
-                              destinationPoint: trip.destinationPoint,
-                              mode: trip.mode,
-                              journey: alt,
-                            });
-                            if (res.ok) {
-                              triggerHaptic("success");
-                              setMissedAlts(null);
-                            }
-                          }}
-                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-(--accent) px-2.5 text-[11px] font-bold text-white hover:bg-(--accent-hover)"
-                        >
-                          <Navigation className="size-3" strokeWidth={2.2} />
-                          <span>Jedź tą trasą</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()
               )}
             </div>
           )}

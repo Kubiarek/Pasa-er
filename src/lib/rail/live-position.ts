@@ -1,3 +1,8 @@
+import {
+  computeKinematicSegmentState,
+  type TrainKinematicsProfile,
+  type TrainMotionPhase,
+} from "./kinematics";
 import type { RailShapeLatLng } from "./shapes";
 
 export type TimedTrainStop = {
@@ -25,6 +30,9 @@ export type ComputedTrainPosition = {
   activeDelaySec: number | null;
   status: "running" | "boarding";
   snappedToTrack: boolean;
+  speedKmh: number | null;
+  motionPhase: TrainMotionPhase;
+  tractionLabel: string | null;
 };
 
 export function sqDist(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -40,6 +48,10 @@ export function calcBearing(lat1: number, lon1: number, lat2: number, lon2: numb
   return Math.round(((Math.atan2(dLon, dLat) * 180) / Math.PI + 360) % 360);
 }
 
+function approxMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  return Math.sqrt(sqDist(lat1, lon1, lat2, lon2)) * 111_320;
+}
+
 /**
  * Interpoluje pozycję pociągu DOKŁADNIE wzdłuż rzeczywistej krzywej torów kolejowych (`RouteShape`),
  * z ochroną przed skokami po pętlach/odnogach (sprawdzanie stosunku długości krzywej do odcinka prostego).
@@ -51,13 +63,15 @@ export function interpolateAlongTrack(
   bLat: number,
   bLon: number,
   t: number,
-): { lat: number; lon: number; bearing: number | null; snapped: boolean } {
+): { lat: number; lon: number; bearing: number | null; snapped: boolean; segmentMeters: number } {
   const clamped = Math.max(0, Math.min(1, t));
+  const straightMeters = approxMeters(aLat, aLon, bLat, bLon);
   const linearFallback = () => ({
     lat: aLat + (bLat - aLat) * clamped,
     lon: aLon + (bLon - aLon) * clamped,
     bearing: calcBearing(aLat, aLon, bLat, bLon),
     snapped: false,
+    segmentMeters: Math.round(straightMeters * 1.12),
   });
 
   if (!shape || shape.length < 2) {
@@ -141,6 +155,7 @@ export function interpolateAlongTrack(
     return linearFallback();
   }
 
+  const segmentMeters = Math.round(totalLen * 111_320);
   const targetDist = clamped * totalLen;
   for (let i = 1; i < segment.length; i += 1) {
     if (cum[i] >= targetDist || i === segment.length - 1) {
@@ -153,28 +168,42 @@ export function interpolateAlongTrack(
         lon: p1Lon + (p2Lon - p1Lon) * localT,
         bearing: calcBearing(p1Lat, p1Lon, p2Lat, p2Lon),
         snapped: true,
+        segmentMeters,
       };
     }
   }
 
   const last = segment[segment.length - 1];
-  return { lat: last[0], lon: last[1], bearing: calcBearing(aLat, aLon, bLat, bLon), snapped: true };
+  return {
+    lat: last[0],
+    lon: last[1],
+    bearing: calcBearing(aLat, aLon, bLat, bLon),
+    snapped: true,
+    segmentMeters,
+  };
 }
 
 /**
  * Wyznacza spójną pozycję i status aktywnego pociągu na trasie (z pełną ochroną przed:
  * - teleportacją do stacji początkowej po przyjeździe na stację końcową,
  * - niespójnymi opóźnieniami RT łamiącymi monotoniczność czasów,
- * - pojedynczymi odwołanymi/pomijanymi postojami).
+ * - pojedynczymi odwołanymi/pomijanymi postojami,
+ * - oraz z realistyczną krzywą przyspieszania/hamowania dopasowaną do typu składu!).
  */
 export function computeTrainPosition(
   rawStops: TimedTrainStop[],
   evalSec: number,
   trackShape?: RailShapeLatLng[],
-  options?: { preDepartureGraceSec?: number; postArrivalGraceSec?: number },
+  options?: {
+    preDepartureGraceSec?: number;
+    postArrivalGraceSec?: number;
+    kinematicsProfile?: TrainKinematicsProfile;
+  },
 ): ComputedTrainPosition | null {
   const preGrace = options?.preDepartureGraceSec ?? 12 * 60;
   const postGrace = options?.postArrivalGraceSec ?? 2 * 60;
+  const profile = options?.kinematicsProfile;
+  const tractionLabel = profile?.label ?? null;
 
   // Odfiltruj indywidualnie pominięte (SKIPPED) postoje; jeśli cały kurs odwołany (< 2 postoje) -> brak pociągu na mapie
   const activeRaw = rawStops.filter((s) => !s.cancelled);
@@ -218,6 +247,9 @@ export function computeTrainPosition(
       activeDelaySec: first.delaySec ?? next.delaySec,
       status: "boarding",
       snappedToTrack: true,
+      speedKmh: 0,
+      motionPhase: "boarding",
+      tractionLabel,
     };
   }
 
@@ -239,6 +271,9 @@ export function computeTrainPosition(
       activeDelaySec: last.delaySec ?? prev.delaySec,
       status: "boarding",
       snappedToTrack: true,
+      speedKmh: 0,
+      motionPhase: "boarding",
+      tractionLabel,
     };
   }
 
@@ -249,8 +284,29 @@ export function computeTrainPosition(
 
     if (evalSec >= a.effDep && evalSec <= b.effArr) {
       const span = Math.max(1, b.effArr - a.effDep);
-      const t = Math.max(0, Math.min(1, (evalSec - a.effDep) / span));
-      const pos = interpolateAlongTrack(trackShape, a.lat, a.lon, b.lat, b.lon, t);
+      const elapsed = Math.max(0, Math.min(span, evalSec - a.effDep));
+      const linearT = elapsed / span;
+
+      // Pierwszy pomiar po torze daje dokładną długość odcinka w metrach, z której liczymy krzywą rozruchu/hamowania!
+      const probe = interpolateAlongTrack(trackShape, a.lat, a.lon, b.lat, b.lon, linearT);
+      let pos = probe;
+      let speedKmh: number | null = null;
+      let motionPhase: TrainMotionPhase = "cruising";
+
+      if (profile) {
+        const kin = computeKinematicSegmentState({
+          elapsedSec: elapsed,
+          durationSec: span,
+          distanceMeters: probe.segmentMeters,
+          profile,
+        });
+        speedKmh = kin.speedKmh;
+        motionPhase = kin.motionPhase;
+        if (Math.abs(kin.progress - linearT) > 0.001) {
+          pos = interpolateAlongTrack(trackShape, a.lat, a.lon, b.lat, b.lon, kin.progress);
+        }
+      }
+
       return {
         lat: Number(pos.lat.toFixed(5)),
         lon: Number(pos.lon.toFixed(5)),
@@ -266,6 +322,9 @@ export function computeTrainPosition(
         activeDelaySec: b.delaySec ?? a.delaySec,
         status: "running",
         snappedToTrack: pos.snapped,
+        speedKmh,
+        motionPhase,
+        tractionLabel,
       };
     }
 
@@ -287,6 +346,9 @@ export function computeTrainPosition(
         activeDelaySec: next.delaySec ?? b.delaySec,
         status: "boarding",
         snappedToTrack: true,
+        speedKmh: 0,
+        motionPhase: "boarding",
+        tractionLabel,
       };
     }
   }
@@ -308,5 +370,8 @@ export function computeTrainPosition(
     activeDelaySec: last.delaySec ?? prev.delaySec,
     status: "boarding",
     snappedToTrack: true,
+    speedKmh: 0,
+    motionPhase: "boarding",
+    tractionLabel,
   };
 }

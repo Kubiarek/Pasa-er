@@ -50,6 +50,9 @@ type EstimatedTrain = {
   delayMinutes: number | null;
   status: "running" | "boarding";
   snappedToTrack?: boolean;
+  speedKmh?: number | null;
+  motionPhase?: "boarding" | "accelerating" | "cruising" | "braking";
+  tractionLabel?: string | null;
 };
 
 type RailLiveResponse = {
@@ -446,6 +449,16 @@ export function RailMap({
       const safeDest = escapeHtml(train.destination || train.nextStop);
       const safeName = train.trainName ? ` · ${escapeHtml(train.trainName)}` : "";
       const safeNext = escapeHtml(train.nextStop);
+      const phaseLabel =
+        train.motionPhase === "boarding"
+          ? "Postój przy peronie"
+          : train.motionPhase === "accelerating"
+            ? "Rozpędza się"
+            : train.motionPhase === "braking"
+              ? "Hamuje przed stacją"
+              : "W trasie";
+      const speedText =
+        typeof train.speedKmh === "number" && train.speedKmh > 0 ? ` · ~${train.speedKmh} km/h` : "";
 
       L.marker([train.lat, train.lon], {
         zIndexOffset: isSelected ? 1000 : 700,
@@ -457,10 +470,11 @@ export function RailMap({
         }),
       })
         .bindTooltip(
-          `<div style="min-width:170px;">
+          `<div style="min-width:180px;">
             <div style="font-weight:800;font-size:12px;">${badgeLabel} → ${safeDest}${safeName}</div>
-            <div style="font-size:10px;opacity:0.78;">${escapeHtml(train.carrier)}</div>
+            <div style="font-size:10px;opacity:0.78;">${escapeHtml(train.tractionLabel || train.carrier)}</div>
             <div style="font-size:11px;margin-top:2px;">Następna: <strong>${safeNext}</strong> (${escapeHtml(train.nextArrivalTime)})</div>
+            <div style="font-size:10px;margin-top:1px;opacity:0.86;">${escapeHtml(phaseLabel)}${escapeHtml(speedText)}</div>
             <div style="font-size:11px;margin-top:2px;color:${delayColor};font-weight:700;">${escapeHtml(delayBadge)} · kliknij szczegóły</div>
           </div>`,
           { direction: "top", offset: [0, -14] },
@@ -539,8 +553,21 @@ export function RailMap({
 
           {(() => {
             const delay = selectedDetail?.delayMinutes ?? selectedTrainMeta?.delayMinutes ?? null;
+            const phase = selectedTrainMeta?.motionPhase;
+            const speed = selectedTrainMeta?.speedKmh;
+            const phasePill =
+              phase === "boarding"
+                ? "Postój przy peronie"
+                : phase === "accelerating"
+                  ? `Rozpędza się${typeof speed === "number" && speed > 0 ? ` · ~${speed} km/h` : ""}`
+                  : phase === "braking"
+                    ? `Hamuje przed stacją${typeof speed === "number" && speed > 0 ? ` · ~${speed} km/h` : ""}`
+                    : phase === "cruising" && typeof speed === "number" && speed > 0
+                      ? `W trasie · ~${speed} km/h`
+                      : null;
+
             return (
-              <div className="mt-1.5 flex items-center gap-2 text-[11px]">
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
                 <span
                   className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-bold tabular-nums ${
                     delay === null
@@ -563,6 +590,16 @@ export function RailMap({
                           : "Na czas (PKP PLK)"}
                   </span>
                 </span>
+                {phasePill && (
+                  <span className="rounded-md border border-(--border-subtle) bg-(--bg-card) px-1.5 py-0.5 font-semibold text-(--text-secondary) tabular-nums">
+                    {phasePill}
+                  </span>
+                )}
+                {selectedTrainMeta?.tractionLabel && (
+                  <span className="rounded-md bg-(--bg-card) px-1.5 py-0.5 text-[10px] font-medium text-(--text-muted)">
+                    {selectedTrainMeta.tractionLabel}
+                  </span>
+                )}
                 {selectedDetail && selectedDetail.stopsRemaining > 0 && (
                   <span className="text-(--text-muted) tabular-nums">
                     Pozostało {selectedDetail.stopsRemaining} stacji

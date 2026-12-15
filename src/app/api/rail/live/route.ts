@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { classifyRailTrain, parseRailHeadsign, type RailCategory } from "@/lib/rail/config";
+import { resolveTrainKinematicsProfile, type TrainMotionPhase } from "@/lib/rail/kinematics";
 import { computeTrainPosition } from "@/lib/rail/live-position";
 import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import {
@@ -73,6 +74,9 @@ type EstimatedTrain = {
   delayMinutes: number | null;
   status: "running" | "boarding";
   snappedToTrack: boolean;
+  speedKmh: number | null;
+  motionPhase: TrainMotionPhase;
+  tractionLabel: string | null;
 };
 
 type NextTrainInfo = {
@@ -424,14 +428,24 @@ async function collectActiveTrainsForDay(params: {
 
   for (const item of prepared) {
     const { sample, timed } = item;
-    const trackShape =
-      (item.roadKey ? roadByKey.get(item.roadKey) : undefined) ?? item.existingShape;
-    const computed = computeTrainPosition(timed, evalSec, trackShape);
-    if (!computed) continue;
-
     const parsedHead = parseRailHeadsign(sample.headsign);
     const stopNames = timed.map((s) => s.stopName);
     const cls = classifyRailTrain(sample.line, sample.headsign, stopNames);
+    const kinematicsProfile = resolveTrainKinematicsProfile({
+      line: sample.line,
+      category: cls.category,
+      headsign: sample.headsign,
+      trainCode: parsedHead.trainCode,
+      trainName: parsedHead.trainName,
+      isReplacementBus: cls.isReplacementBus,
+      isCrossBorderDe: cls.isCrossBorderDe,
+      stopsTotal: timed.length,
+    });
+
+    const trackShape =
+      (item.roadKey ? roadByKey.get(item.roadKey) : undefined) ?? item.existingShape;
+    const computed = computeTrainPosition(timed, evalSec, trackShape, { kinematicsProfile });
+    if (!computed) continue;
 
     seenTripIds.add(sample.tripExternalId);
     out.push({
@@ -462,6 +476,9 @@ async function collectActiveTrainsForDay(params: {
       delayMinutes: computed.activeDelaySec === null ? null : Math.round(computed.activeDelaySec / 60),
       status: computed.status,
       snappedToTrack: computed.snappedToTrack,
+      speedKmh: computed.speedKmh,
+      motionPhase: computed.motionPhase,
+      tractionLabel: computed.tractionLabel,
     });
   }
 
