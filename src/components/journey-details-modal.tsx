@@ -147,6 +147,7 @@ export function JourneyDetailsModal({
   destCoord,
   initialTab = "stops",
   mode,
+  cancelledTripIds,
   onClose,
 }: {
   journey: DetailJourney;
@@ -158,6 +159,7 @@ export function JourneyDetailsModal({
   destCoord?: [number, number] | null;
   initialTab?: "stops" | "map";
   mode: "optimal" | "rush" | "relaxed";
+  cancelledTripIds?: string[];
   onClose: () => void;
 }) {
   const [mapExpanded, setMapExpanded] = useState(initialTab === "map");
@@ -165,6 +167,7 @@ export function JourneyDetailsModal({
   const [isTrackingThis, setIsTrackingThis] = useState(false);
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
   const [isPlannedThis, setIsPlannedThis] = useState(false);
+  const [liveCancelledIds, setLiveCancelledIds] = useState<string[]>([]);
   const [startEligibility, setStartEligibility] = useState<
     { allowed: true; inProgress: boolean } | { allowed: false; reason: "too-early" | "expired"; minutesUntil: number }
   >({ allowed: true, inProgress: false });
@@ -189,6 +192,43 @@ export function JourneyDetailsModal({
       u2();
     };
   }, [journey]);
+
+  // Sprawdzamy na żywo w GTFS-RT, czy któryś z etapów tej konkretnej trasy został odwołany
+  useEffect(() => {
+    if (journey.legs.length === 0) return;
+    let active = true;
+    const controller = new AbortController();
+    fetch("/api/zditm/trip-status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        trips: journey.legs.map((l) => ({
+          tripId: l.tripExternalId,
+          mode: l.mode,
+          serviceDate: journey.serviceDate,
+        })),
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { statuses?: Record<string, { cancelled?: boolean }> } | null) => {
+        if (!active || !payload?.statuses) return;
+        const cancelled = Object.entries(payload.statuses)
+          .filter(([, st]) => Boolean(st?.cancelled))
+          .map(([id]) => id);
+        setLiveCancelledIds(cancelled);
+      })
+      .catch(() => {
+        // Ignoruj chwilowy brak sieci
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [journey.legs, journey.serviceDate]);
+
+  const cancelledTripSet = new Set<string>([...(cancelledTripIds ?? []), ...liveCancelledIds]);
+  const cancelledLegs = journey.legs.filter((l) => cancelledTripSet.has(l.tripExternalId));
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -267,9 +307,14 @@ export function JourneyDetailsModal({
                 <span className="rounded-lg border border-(--accent-border) bg-(--accent-soft) px-2 py-0.5 text-xs font-bold text-(--accent-text) tabular-nums">
                   {journey.totalDurationMinutes} min
                 </span>
+                {cancelledLegs.length > 0 && (
+                  <span className="rounded-lg border border-(--danger-border) bg-[#DC2626] px-2 py-0.5 text-xs font-extrabold uppercase tracking-wide text-white">
+                    Odwołany kurs
+                  </span>
+                )}
                 {typeof journey.arriveLateByMinutes === "number" && journey.arriveLateByMinutes > 0 && (
-                  <span className="rounded-lg border border-(--danger-border) bg-(--danger-soft) px-2 py-0.5 text-xs font-bold text-(--danger-text) tabular-nums">
-                    +{journey.arriveLateByMinutes} min po czasie
+                  <span className="rounded-lg border border-(--warn-border) bg-(--warn-soft) px-2 py-0.5 text-xs font-semibold text-(--warn-text) tabular-nums">
+                    +{journey.arriveLateByMinutes} min po zadanej godz.
                   </span>
                 )}
                 {typeof journey.arriveBeforeMinutes === "number" && (
@@ -333,7 +378,7 @@ export function JourneyDetailsModal({
                   title={
                     startEligibility.inProgress
                       ? "Kurs jest już w trasie — włącz śledzenie do końca podróży"
-                      : "Rozpocznij jazdę — pasek postępu, GPS, przesiadki i szybkie „Nie zdążyłem”"
+                      : "Rozpocznij jazdę — pasek postępu, GPS, przesiadki i szybka „Alternatywa”"
                   }
                   className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-(--accent-border) bg-(--accent-soft) px-3 text-xs font-bold text-(--accent-text) transition hover:bg-(--accent) hover:text-white"
                 >
@@ -456,6 +501,25 @@ export function JourneyDetailsModal({
                 </div>
               )}
 
+              {cancelledLegs.length > 0 && (
+                <div className="space-y-1.5 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3.5 py-3 text-xs text-(--danger-text)">
+                  <p className="flex items-center gap-1.5 font-extrabold uppercase tracking-wide">
+                    <AlertTriangle className="size-4 shrink-0" strokeWidth={2.2} />
+                    <span>Kurs w tej trasie został odwołany</span>
+                  </p>
+                  <ul className="space-y-1 pl-5 text-[11px] font-medium">
+                    {cancelledLegs.map((cl, idx) => (
+                      <li key={`${cl.tripExternalId}-${idx}`} className="list-disc">
+                        <strong className="font-bold">Linia {cl.line}</strong> (odjazd{" "}
+                        <span className="font-bold tabular-nums">{toClock(cl.scheduledDepartureSeconds)}</span> z{" "}
+                        {cl.board.name}
+                        {cl.direction ? ` → ${cl.direction}` : ""}) — <strong>ODWOŁANY</strong>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {journey.alerts.length > 0 && (
                 <div className="space-y-1.5 rounded-xl border border-(--warn-border) bg-(--warn-soft) px-3.5 py-3 text-xs text-(--warn-text)">
                   {journey.alerts.map((alert) => (
@@ -504,8 +568,10 @@ export function JourneyDetailsModal({
 
               {journey.legs.map((leg, legIndex) => {
                 const stops = leg.stops ?? [];
-                const accentHex =
-                  leg.mode === "TRAIN"
+                const isCancelledLeg = cancelledTripSet.has(leg.tripExternalId);
+                const accentHex = isCancelledLeg
+                  ? "#71717A"
+                  : leg.mode === "TRAIN"
                     ? classifyRailTrain(
                         leg.line,
                         leg.direction,
@@ -670,7 +736,13 @@ export function JourneyDetailsModal({
                       </div>
                     )}
 
-                    <section className="rounded-xl border border-(--border-subtle) bg-(--bg-elevated) p-3.5">
+                    <section
+                      className={`rounded-xl border p-3.5 ${
+                        isCancelledLeg
+                          ? "border-(--danger-border) bg-(--danger-soft)/45"
+                          : "border-(--border-subtle) bg-(--bg-elevated)"
+                      }`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           {leg.mode === "TRAIN" ? (
@@ -684,17 +756,27 @@ export function JourneyDetailsModal({
                               return (
                                 <>
                                   <span
-                                    style={{ backgroundColor: trainMeta.colorHex }}
-                                    className="rounded-lg px-2.5 py-0.5 text-sm font-bold text-white tabular-nums"
+                                    style={isCancelledLeg ? undefined : { backgroundColor: trainMeta.colorHex }}
+                                    className={`rounded-lg px-2.5 py-0.5 text-sm font-bold text-white tabular-nums ${
+                                      isCancelledLeg ? "bg-zinc-500/80 line-through opacity-75" : ""
+                                    }`}
                                   >
                                     {leg.line}
                                   </span>
                                   {parsedTrain.trainCode && (
-                                    <span className="rounded-md border border-(--border-strong) bg-(--bg-card) px-1.5 py-0.5 font-mono text-[11px] font-bold text-foreground tabular-nums">
+                                    <span
+                                      className={`rounded-md border border-(--border-strong) bg-(--bg-card) px-1.5 py-0.5 font-mono text-[11px] font-bold text-foreground tabular-nums ${
+                                        isCancelledLeg ? "line-through opacity-65" : ""
+                                      }`}
+                                    >
                                       {parsedTrain.trainCode}
                                     </span>
                                   )}
-                                  <span className="text-sm font-bold text-foreground">
+                                  <span
+                                    className={`text-sm font-bold text-foreground ${
+                                      isCancelledLeg ? "line-through opacity-65" : ""
+                                    }`}
+                                  >
                                     {parsedTrain.destination ?? "kierunek w aktualizacji"}
                                   </span>
                                   {parsedTrain.trainName && (
@@ -715,14 +797,27 @@ export function JourneyDetailsModal({
                               <Link
                                 href={`/linia/${encodeURIComponent(leg.line)}`}
                                 onClick={onClose}
-                                className={`rounded-lg px-2.5 py-0.5 text-sm font-bold tabular-nums transition ${lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))}`}
+                                className={`rounded-lg px-2.5 py-0.5 text-sm font-bold tabular-nums transition ${
+                                  isCancelledLeg
+                                    ? "bg-zinc-500/80 text-white line-through opacity-75"
+                                    : lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))
+                                }`}
                               >
                                 {leg.line}
                               </Link>
-                              <span className="text-sm font-bold text-foreground">
+                              <span
+                                className={`text-sm font-bold text-foreground ${
+                                  isCancelledLeg ? "line-through opacity-65" : ""
+                                }`}
+                              >
                                 {leg.direction ?? "kierunek w aktualizacji"}
                               </span>
                             </>
+                          )}
+                          {isCancelledLeg && (
+                            <span className="rounded-md bg-[#DC2626] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-white">
+                              ODWOŁANY
+                            </span>
                           )}
                         </div>
                         <span className="text-xs font-medium text-(--text-secondary) tabular-nums">

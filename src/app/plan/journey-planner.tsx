@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -213,6 +213,16 @@ type WalkingOption = {
   meters: number;
 };
 
+type CancelledTripInfo = {
+  tripExternalId: string;
+  line: string;
+  mode: string;
+  direction: string | null;
+  stopName: string;
+  departureTime: string;
+  departureSeconds: number;
+};
+
 type PlanResponse = {
   journeys: Journey[];
   walkingOption: WalkingOption | null;
@@ -235,6 +245,7 @@ type PlanResponse = {
   realtimeAvailable: boolean;
   realtimeFetchedAt: string | null;
   skippedCancelledCount: number;
+  cancelledTrips?: CancelledTripInfo[];
   origin: Place;
   destination: Place;
 };
@@ -929,6 +940,7 @@ export function JourneyPlanner() {
   const [noMoreEarlier, setNoMoreEarlier] = useState(false);
   const [noMoreLater, setNoMoreLater] = useState(false);
   const [listExpanded, setListExpanded] = useState(false);
+  const [showCancelledList, setShowCancelledList] = useState(false);
   const [nowSec, setNowSec] = useState<number | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [destMapPickerOpen, setDestMapPickerOpen] = useState(false);
@@ -943,6 +955,36 @@ export function JourneyPlanner() {
   const resultsRef = useRef<HTMLDivElement>(null);
   const filtersRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HistoryItem[]>([]);
+  const pendingTopAnchorRef = useRef<{ journeyKey: string; prevTop: number } | null>(null);
+
+  // Po dopisaniu „Wcześniejszych odjazdów” nad aktualną listą zachowujemy kotwicę widoku:
+  // nie przeskakujemy o godzinę na samą górę, tylko delikatnie odsłaniamy 1–2 najbliższe wcześniejsze kursy.
+  useLayoutEffect(() => {
+    const anchor = pendingTopAnchorRef.current;
+    if (!anchor) return;
+    pendingTopAnchorRef.current = null;
+    const container = resultsRef.current;
+    if (!container) return;
+    const cards = container.querySelectorAll<HTMLElement>("[data-journey-key]");
+    let matched: HTMLElement | null = null;
+    for (const el of cards) {
+      if (el.dataset.journeyKey === anchor.journeyKey) {
+        matched = el;
+        break;
+      }
+    }
+    if (!matched) return;
+    const newTop = matched.getBoundingClientRect().top;
+    const delta = newTop - anchor.prevTop;
+    if (delta > 16) {
+      // Odsłoń ok. 1–2 karty bezpośrednio nad poprzednio pierwszą kartą (bez cofania do samego szczytu listy)
+      const revealOffset = Math.min(delta, 185);
+      const scrollAdjust = Math.max(0, delta - revealOffset);
+      if (scrollAdjust > 0) {
+        window.scrollBy({ top: scrollAdjust, left: 0, behavior: "instant" });
+      }
+    }
+  }, [data?.journeys]);
 
   // Kliknięcie w logo „pasażer.” z dowolnego miejsca natychmiast czyści trasę i pokazuje czysty ekran startowy!
   useEffect(() => {
@@ -1121,6 +1163,7 @@ export function JourneyPlanner() {
           setNoMoreEarlier(false);
           setNoMoreLater(false);
           setListExpanded(false);
+          setShowCancelledList(false);
           syncUrlParams({
             origin: start,
             destination: end,
@@ -1616,16 +1659,41 @@ export function JourneyPlanner() {
         return;
       }
 
+      if (isTopEdge && resultsRef.current) {
+        const cards = resultsRef.current.querySelectorAll<HTMLElement>("[data-journey-key]");
+        for (const el of cards) {
+          if (el.dataset.journeyKey === anchor.journeyKey) {
+            pendingTopAnchorRef.current = {
+              journeyKey: anchor.journeyKey,
+              prevTop: el.getBoundingClientRect().top,
+            };
+            break;
+          }
+        }
+      }
+
       setListExpanded(true);
+      if (isTopEdge) {
+        setSelectedDesktopIdx((idx) => idx + fresh.length);
+      }
       setData((prev) => {
         if (!prev) return prev;
         const prevKeys = new Set(prev.journeys.map((j) => j.journeyKey));
         const uniqueFresh = fresh.filter((j) => !prevKeys.has(j.journeyKey));
         if (uniqueFresh.length === 0) return prev;
         const orderedFresh = isArriveDesc ? [...uniqueFresh].reverse() : uniqueFresh;
+        const mergedCancelledMap = new Map<string, CancelledTripInfo>();
+        for (const ct of [...(prev.cancelledTrips ?? []), ...(payload.cancelledTrips ?? [])]) {
+          mergedCancelledMap.set(ct.tripExternalId, ct);
+        }
+        const mergedCancelled = [...mergedCancelledMap.values()].sort(
+          (a, b) => a.departureSeconds - b.departureSeconds,
+        );
         return {
           ...prev,
           realtimeFetchedAt: payload.realtimeFetchedAt ?? prev.realtimeFetchedAt,
+          skippedCancelledCount: Math.max(prev.skippedCancelledCount, mergedCancelled.length),
+          cancelledTrips: mergedCancelled,
           journeys: isTopEdge ? [...orderedFresh, ...prev.journeys] : [...prev.journeys, ...orderedFresh],
         };
       });
@@ -2157,9 +2225,20 @@ export function JourneyPlanner() {
 
             <div className="flex shrink-0 items-center gap-1">
               {data.skippedCancelledCount > 0 && (
-                <span className="rounded-lg border border-(--danger-border) bg-(--danger-soft) px-2 py-1 text-[10px] font-semibold text-(--danger-text)">
-                  Pominięto odwołane
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    setShowCancelledList((prev) => !prev);
+                  }}
+                  title="Kliknij, aby zobaczyć, które kursy zostały odwołane"
+                  className="inline-flex items-center gap-1 rounded-lg border border-(--danger-border) bg-(--danger-soft) px-2 py-1 text-[10px] font-bold text-(--danger-text) transition hover:brightness-110"
+                >
+                  <AlertTriangle className="size-3 shrink-0" strokeWidth={2.2} />
+                  <span>
+                    Pominięto odwołane ({data.cancelledTrips?.length || data.skippedCancelledCount})
+                  </span>
+                </button>
               )}
               {canSaveCurrentRoute && (
                 <button
@@ -2195,6 +2274,54 @@ export function JourneyPlanner() {
               </button>
             </div>
           </div>
+
+          {/* Rozwijana lista konkretnych odwołanych kursów pominiętych w wynikach */}
+          {showCancelledList && data.skippedCancelledCount > 0 && (
+            <div className="space-y-1.5 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2.5 text-xs text-(--danger-text)">
+              <div className="flex items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 font-bold">
+                  <AlertTriangle className="size-3.5 shrink-0" strokeWidth={2.2} />
+                  <span>Odwołane kursy pominięte w tym oknie (GTFS-RT):</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowCancelledList(false)}
+                  aria-label="Zamknij listę odwołanych kursów"
+                  className="rounded p-0.5 hover:bg-black/10"
+                >
+                  <X className="size-3.5" strokeWidth={2} />
+                </button>
+              </div>
+              {data.cancelledTrips && data.cancelledTrips.length > 0 ? (
+                <ul className="space-y-1">
+                  {data.cancelledTrips.map((ct) => (
+                    <li
+                      key={ct.tripExternalId}
+                      className="flex flex-wrap items-center gap-1.5 rounded-lg border border-(--danger-border)/50 bg-(--bg-card)/85 px-2.5 py-1.5 text-[11px] text-foreground"
+                    >
+                      <span className="rounded bg-zinc-500/80 px-1.5 py-px font-bold text-white line-through">
+                        {ct.line}
+                      </span>
+                      <span className="font-bold tabular-nums line-through opacity-75">{ct.departureTime}</span>
+                      {ct.stopName && (
+                        <span className="text-(--text-secondary)">z {ct.stopName}</span>
+                      )}
+                      {ct.direction && (
+                        <span className="truncate text-(--text-secondary)">→ {ct.direction}</span>
+                      )}
+                      <span className="ml-auto rounded bg-[#DC2626] px-1.5 py-px text-[9px] font-extrabold uppercase text-white">
+                        ODWOŁANY
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-[11px] opacity-90">
+                  Pominięto {data.skippedCancelledCount} odwołany kurs z komunikatu na żywo ZDiTM / PKP PLK.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Baner „Przyjazd na”: nie zdążysz + najszybsze możliwe po czasie */}
           {data.arriveMissed && data.journeys.length > 0 && (
@@ -2350,6 +2477,7 @@ export function JourneyPlanner() {
                   return (
                     <article
                       key={journeyKey}
+                      data-journey-key={journey.journeyKey}
                       role="button"
                       tabIndex={0}
                       onClick={() => {

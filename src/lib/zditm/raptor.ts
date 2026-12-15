@@ -627,6 +627,16 @@ type RaptorParent = {
   realtimeApplied: boolean;
 };
 
+export type CancelledTripSummary = {
+  tripExternalId: string;
+  line: string;
+  mode: string;
+  direction: string | null;
+  stopName: string;
+  departureTime: string;
+  departureSeconds: number;
+};
+
 export async function planRaptorJourneys(params: {
   feedId: string;
   extraFeedIds?: string[];
@@ -656,6 +666,7 @@ export async function planRaptorJourneys(params: {
   journeys: PlannedJourney[];
   walkingOption: WalkingOption | null;
   skippedCancelledCount: number;
+  cancelledTrips: CancelledTripSummary[];
   originStopsCount: number;
   destinationStopsCount: number;
 }> {
@@ -833,6 +844,7 @@ export async function planRaptorJourneys(params: {
       journeys: [],
       walkingOption: null,
       skippedCancelledCount: 0,
+      cancelledTrips: [],
       originStopsCount: originMap.size,
       destinationStopsCount: destMap.size,
     };
@@ -882,6 +894,7 @@ export async function planRaptorJourneys(params: {
       journeys: [],
       walkingOption: { meters: Math.max(0, directWalkMeters), minutes: Math.max(1, Math.round(directWalkMeters / profile.walkSpeedMpm)) },
       skippedCancelledCount: 0,
+      cancelledTrips: [],
       originStopsCount: originMap.size,
       destinationStopsCount: destMap.size,
     };
@@ -902,7 +915,25 @@ export async function planRaptorJourneys(params: {
   // Szybki resolver realtime z cache w obrębie jednego zapytania
   let skippedCancelledCount = 0;
   const countedCancelledTrips = new Set<string>();
+  const cancelledTrips: CancelledTripSummary[] = [];
   const rtCache = new Map<string, { cancelled: boolean; delaySec: number | null }>();
+
+  const recordCancelledTrip = (trip: CompactTrip, pos: number) => {
+    if (countedCancelledTrips.has(trip.externalId)) return;
+    countedCancelledTrips.add(trip.externalId);
+    skippedCancelledCount += 1;
+    const stopIdx = trip.stopIndices[pos];
+    const depSec = trip.depSec[pos] ?? trip.arrSec[pos] ?? 0;
+    cancelledTrips.push({
+      tripExternalId: trip.externalId,
+      line: trip.line,
+      mode: trip.mode,
+      direction: trip.headsign,
+      stopName: tt.stops[stopIdx]?.name ?? "",
+      departureTime: formatGtfsTime(depSec),
+      departureSeconds: depSec,
+    });
+  };
 
   const getStopRealtime = (trip: CompactTrip, pos: number, eventKind: "departure" | "arrival" = "departure") => {
     const key = `${trip.tripIdx}:${pos}:${eventKind}`;
@@ -921,10 +952,7 @@ export async function planRaptorJourneys(params: {
       if (railResolved.cancelled) {
         const val = { cancelled: true, delaySec: null as number | null };
         rtCache.set(key, val);
-        if (!countedCancelledTrips.has(trip.externalId)) {
-          countedCancelledTrips.add(trip.externalId);
-          skippedCancelledCount += 1;
-        }
+        recordCancelledTrip(trip, pos);
         return val;
       }
       const val = { cancelled: false, delaySec: railResolved.delaySeconds };
@@ -939,10 +967,7 @@ export async function planRaptorJourneys(params: {
     if (resolved.cancelled) {
       const val = { cancelled: true, delaySec: null as number | null };
       rtCache.set(key, val);
-      if (!countedCancelledTrips.has(trip.externalId)) {
-        countedCancelledTrips.add(trip.externalId);
-        skippedCancelledCount += 1;
-      }
+      recordCancelledTrip(trip, pos);
       return val;
     }
 
@@ -2150,10 +2175,13 @@ export async function planRaptorJourneys(params: {
     };
   });
 
+  cancelledTrips.sort((a, b) => a.departureSeconds - b.departureSeconds);
+
   return {
     journeys,
     walkingOption,
     skippedCancelledCount,
+    cancelledTrips: cancelledTrips.slice(0, 20),
     originStopsCount: originMap.size,
     destinationStopsCount: destMap.size,
   };

@@ -43,12 +43,16 @@ type EmergencyIncident = {
   title: string;
   detail: string;
   transferLegIndex?: number;
+  plannedTrip?: PlannedTrip;
+  cancelledTripIds?: string[];
 };
 
 type MissedAlternativesState = {
   loading: boolean;
   fromLabel: string;
   journeys: DetailJourney[];
+  lookbackMinutes: number;
+  forcedLegIdx?: number;
   error?: string;
 };
 
@@ -57,21 +61,22 @@ const toClock = (seconds: number) => {
   return `${String(Math.floor(norm / 3600)).padStart(2, "0")}:${String(Math.floor((norm % 3600) / 60)).padStart(2, "0")}`;
 };
 
-const toTodayWarsaw = () =>
-  new Intl.DateTimeFormat("en-CA", {
+const toWarsawDateAndHHMM = (offsetMinutes = 0) => {
+  const target = new Date(Date.now() + offsetMinutes * 60_000);
+  const date = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Europe/Warsaw",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(new Date());
-
-const toNowWarsawHHMM = () =>
-  new Intl.DateTimeFormat("en-GB", {
+  }).format(target);
+  const time = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/Warsaw",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).format(new Date());
+  }).format(target);
+  return { date, time };
+};
 
 function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6_371_000;
@@ -122,10 +127,12 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
   const [prefs, setPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFS);
   const [nowMs, setNowMs] = useState<number>(0);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [plannedModal, setPlannedModal] = useState<{ trip: PlannedTrip; cancelledTripIds: string[] } | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
 
   const [userGps, setUserGps] = useState<{ lat: number; lon: number; accuracy: number } | null>(null);
   const [liveDelayByTripId, setLiveDelayByTripId] = useState<Record<string, number | null>>({});
+  const [cancelledTripIds, setCancelledTripIds] = useState<string[]>([]);
   const [incidents, setIncidents] = useState<EmergencyIncident[]>([]);
   const [plannedWarnings, setPlannedWarnings] = useState<EmergencyIncident[]>([]);
   const [missedAlts, setMissedAlts] = useState<MissedAlternativesState | null>(null);
@@ -145,6 +152,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
       setMissedAlts(null);
       setIncidents([]);
       setLiveDelayByTripId({});
+      setCancelledTripIds([]);
       setConfirmStop(false);
     });
     const u2 = subscribePlannedTrips(() => setPlannedTrips(readPlannedTrips()));
@@ -183,7 +191,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
   }, [prefs.useGpsTracking, shouldRunWatchers, trip]);
 
   const handleMissedConnection = useCallback(
-    async (forcedLegIdx?: number) => {
+    async (forcedLegIdx?: number, lookbackMinutes = 10) => {
       if (!trip) return;
       triggerHaptic("warning");
 
@@ -210,19 +218,29 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
         ? `Twoja pozycja GPS (etap ${activeIdx + 1}/${legs.length})`
         : `${activeLeg.board.name} (etap ${activeIdx + 1}/${legs.length})`;
 
-      setMissedAlts({ loading: true, fromLabel: fromDisplay, journeys: [] });
+      setMissedAlts({
+        loading: true,
+        fromLabel: fromDisplay,
+        journeys: [],
+        lookbackMinutes,
+        forcedLegIdx,
+      });
 
       try {
+        // Cofamy zapytanie o `lookbackMinutes` (domyślnie 10 min), żeby pokazać także
+        // wcześniejsze / właśnie odjeżdżające kursy (np. ten, na który użytkownik właśnie idzie)
+        const queryClock = toWarsawDateAndHHMM(-lookbackMinutes);
         const res = await fetch("/api/plan/route", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             origin: originPoint,
             destination: trip.destinationPoint ?? { label: trip.destinationLabel },
-            date: toTodayWarsaw(),
-            time: toNowWarsawHHMM(),
+            date: queryClock.date,
+            time: queryClock.time,
             timeType: "depart",
             mode: trip.mode,
+            showMore: true,
             filters: { includeTrains: legs.some((l) => l.mode === "TRAIN") },
           }),
         });
@@ -232,27 +250,42 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
             loading: false,
             fromLabel: fromDisplay,
             journeys: [],
+            lookbackMinutes,
+            forcedLegIdx,
             error: payload.error ?? "Nie udało się dobrać alternatywy.",
           });
           return;
         }
-        const missedTripId = activeLeg.tripExternalId;
-        const fresh = (payload.journeys ?? []).filter((j) => j.legs[0]?.tripExternalId !== missedTripId).slice(0, 4);
+        const cancelledSet = new Set(cancelledTripIds);
+        const allCandidates = (payload.journeys ?? []).filter(
+          (j) => !j.legs.some((l) => cancelledSet.has(l.tripExternalId)),
+        );
+        // Zachowaj chronologicznie do 6 opcji: 1–2 najbliższe wcześniejsze/bieżące + kolejne nadchodzące
+        const minKeepMs = currentNow - (lookbackMinutes + 2) * 60_000;
+        const recentAndUpcoming = allCandidates.filter((j) => {
+          const depSec = j.legs[0]?.departureSeconds ?? j.totalDepartureSeconds;
+          return computeJourneyEpochMs(j.serviceDate, depSec) >= minKeepMs;
+        });
+        const finalList = (recentAndUpcoming.length > 0 ? recentAndUpcoming : allCandidates).slice(0, 6);
         setMissedAlts({
           loading: false,
           fromLabel: fromDisplay,
-          journeys: fresh.length > 0 ? fresh : (payload.journeys ?? []).slice(0, 4),
+          journeys: finalList,
+          lookbackMinutes,
+          forcedLegIdx,
         });
       } catch {
         setMissedAlts({
           loading: false,
           fromLabel: fromDisplay,
           journeys: [],
+          lookbackMinutes,
+          forcedLegIdx,
           error: "Brak połączenia z serwerem planera.",
         });
       }
     },
-    [liveDelayByTripId, trip, userGps],
+    [cancelledTripIds, liveDelayByTripId, trip, userGps],
   );
 
   // Jeśli użytkownik kliknął powiadomienie z telefonu (URL ?active=1 lub ?missed=1) -> otwórz od razu trasę / alternatywę!
@@ -275,7 +308,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
     }
   }, [handleMissedConnection, shouldRunWatchers, trip]);
 
-  // Słuchaj kliknięć w akcje przypiętego powiadomienia Service Workera („Nie zdążyłem” / „Zakończ” / otwórz trasę)
+  // Słuchaj kliknięć w akcje przypiętego powiadomienia Service Workera („Alternatywa” / „Zakończ” / otwórz trasę)
   useEffect(() => {
     if (!shouldRunWatchers || typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
     const onMessage = (event: MessageEvent) => {
@@ -292,7 +325,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
     return () => navigator.serviceWorker.removeEventListener("message", onMessage);
   }, [handleMissedConnection, shouldRunWatchers]);
 
-  // 1. Monitoring aktywnie śledzonego przejazdu (co 35 s — alerty ZDiTM + opóźnienia GPS pojazdów)
+  // 1. Monitoring aktywnie śledzonego przejazdu (co 35 s — dokładny status odwołań GTFS-RT + alerty + opóźnienia GPS)
   useEffect(() => {
     if (!shouldRunWatchers || !trip) return;
     let active = true;
@@ -306,7 +339,19 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
       const hasTrainLeg = trip.journey.legs.some((l) => l.mode === "TRAIN");
 
       try {
-        const [alertsRes, vehiclesRes, railLiveRes] = await Promise.all([
+        const [statusRes, alertsRes, vehiclesRes, railLiveRes] = await Promise.all([
+          fetch("/api/zditm/trip-status", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            cache: "no-store",
+            body: JSON.stringify({
+              trips: trip.journey.legs.map((l) => ({
+                tripId: l.tripExternalId,
+                mode: l.mode,
+                serviceDate: trip.journey.serviceDate,
+              })),
+            }),
+          }).catch(() => null),
           prefs.warnOnDisruptions && hasNonTrainLeg
             ? fetch("/api/zditm/alerts", { cache: "no-store" }).catch(() => null)
             : Promise.resolve(null),
@@ -319,6 +364,35 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
         ]);
 
         if (!active) return;
+
+        // Dokładna weryfikacja odwołania KONKRETNYCH etapów aktywnej podróży
+        const nextCancelledIds: string[] = [];
+        if (statusRes?.ok) {
+          const sp = (await statusRes.json()) as {
+            statuses?: Record<string, { cancelled?: boolean; delaySeconds?: number | null }>;
+          };
+          trip.journey.legs.forEach((leg, legIdx) => {
+            const st = sp.statuses?.[leg.tripExternalId];
+            if (st?.cancelled) {
+              nextCancelledIds.push(leg.tripExternalId);
+              if (prefs.warnOnCancelled) {
+                const depClock = toClock(leg.scheduledDepartureSeconds);
+                const key = `active-cancel:${leg.tripExternalId}`;
+                const title = `Linia ${leg.line} (${depClock}) — kurs odwołany!`;
+                const detail = `Odwołany odjazd linii ${leg.line} z ${leg.board.name}${leg.direction ? ` → ${leg.direction}` : ""}. Wybierz alternatywę poniżej.`;
+                nextIncidents.push({
+                  key,
+                  kind: "cancelled",
+                  title,
+                  detail,
+                  transferLegIndex: legIdx,
+                });
+                sendSystemNotificationOnce(key, title, detail, prefs, notifiedKeysRef);
+              }
+            }
+          });
+        }
+        setCancelledTripIds(nextCancelledIds);
 
         if (alertsRes?.ok) {
           const ap = (await alertsRes.json()) as {
@@ -410,7 +484,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
     };
   }, [prefs, shouldRunWatchers, trip]);
 
-  // 2. Strażnik zaplanowanych podróży (uruchamiany tylko w `banner`, żeby nie dublować zapytań)
+  // 2. Strażnik zaplanowanych podróży — sprawdza DOKŁADNE `tripExternalId` z GTFS-RT (zero fałszywych alarmów z innych linii!)
   useEffect(() => {
     if (variant !== "banner" || plannedTrips.length === 0) return;
     let active = true;
@@ -437,44 +511,85 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
           notifiedKeysRef,
           "light",
         );
+      }
 
-        if (prefs.warnOnCancelled || prefs.warnOnDisruptions) {
-          try {
-            const hasRailLeg = p.journey.legs.some((l) => l.mode === "TRAIN");
-            const res = await fetch("/api/plan/route", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                origin: p.originPoint ?? { label: p.originLabel },
-                destination: p.destinationPoint ?? { label: p.destinationLabel },
-                date: p.journey.serviceDate ?? toTodayWarsaw(),
-                time: depClock,
-                timeType: "depart",
-                mode: p.mode,
-                ...(hasRailLeg ? { filters: { includeTrains: true } } : {}),
-              }),
-            });
-            if (!res.ok || !active) continue;
-            const payload = (await res.json()) as {
-              skippedCancelledCount?: number;
-              journeys?: { alerts?: { id: string; header: string }[] }[];
-            };
-            if (prefs.warnOnCancelled && (payload.skippedCancelledCount ?? 0) > 0) {
-              const key = `planned-cancel:${p.id}`;
-              const title = `Odwołany kurs w zaplanowanej podróży (${depClock})`;
-              const detail = `Sprawdź alternatywny odjazd na trasie ${p.originLabel} → ${p.destinationLabel}.`;
-              foundWarnings.push({ key, kind: "planned-warning", title, detail });
+      if (inWindow.length > 0 && (prefs.warnOnCancelled || prefs.warnOnDisruptions)) {
+        try {
+          const allLegQueries = inWindow.flatMap((p) =>
+            p.journey.legs.map((l) => ({
+              tripId: l.tripExternalId,
+              mode: l.mode,
+              serviceDate: p.journey.serviceDate,
+            })),
+          );
+          const needsAlerts =
+            prefs.warnOnDisruptions && inWindow.some((p) => p.journey.legs.some((l) => l.mode !== "TRAIN"));
+
+          const [statusRes, alertsRes] = await Promise.all([
+            prefs.warnOnCancelled && allLegQueries.length > 0
+              ? fetch("/api/zditm/trip-status", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  cache: "no-store",
+                  body: JSON.stringify({ trips: allLegQueries }),
+                }).catch(() => null)
+              : Promise.resolve(null),
+            needsAlerts ? fetch("/api/zditm/alerts", { cache: "no-store" }).catch(() => null) : Promise.resolve(null),
+          ]);
+
+          if (!active) return;
+
+          const statuses = statusRes?.ok
+            ? ((await statusRes.json()) as { statuses?: Record<string, { cancelled?: boolean }> }).statuses ?? {}
+            : {};
+          const alertsList = alertsRes?.ok
+            ? ((await alertsRes.json()) as { alerts?: { id: string; header: string; lines?: string[] }[] }).alerts ?? []
+            : [];
+
+          for (const p of inWindow) {
+            const cancelledLegs = p.journey.legs.filter((l) => Boolean(statuses[l.tripExternalId]?.cancelled));
+            if (prefs.warnOnCancelled && cancelledLegs.length > 0) {
+              const summary = cancelledLegs
+                .map((l) => `linia ${l.line} (${toClock(l.scheduledDepartureSeconds)} z ${l.board.name})`)
+                .join(", ");
+              const key = `planned-cancel:${p.id}:${cancelledLegs.map((l) => l.tripExternalId).join(",")}`;
+              const title =
+                cancelledLegs.length === 1
+                  ? `Linia ${cancelledLegs[0].line} (${toClock(cancelledLegs[0].scheduledDepartureSeconds)}) — kurs odwołany!`
+                  : `Odwołane kursy w zaplanowanej trasie (${cancelledLegs.map((l) => l.line).join(", ")})`;
+              const detail = `Odwołany odjazd: ${summary} · ${p.originLabel} → ${p.destinationLabel}. Kliknij, aby zobaczyć trasę.`;
+              foundWarnings.push({
+                key,
+                kind: "planned-warning",
+                title,
+                detail,
+                plannedTrip: p,
+                cancelledTripIds: cancelledLegs.map((l) => l.tripExternalId),
+              });
               sendSystemNotificationOnce(key, title, detail, prefs, notifiedKeysRef);
-            } else if (prefs.warnOnDisruptions && payload.journeys?.[0]?.alerts?.length) {
-              const al = payload.journeys[0].alerts[0];
-              const key = `planned-alert:${p.id}:${al.id}`;
-              const title = `Utrudnienie na zaplanowanej trasie (${linesLabel})`;
-              foundWarnings.push({ key, kind: "planned-warning", title, detail: al.header });
-              sendSystemNotificationOnce(key, title, al.header, prefs, notifiedKeysRef);
+              continue;
             }
-          } catch {
-            // Ignoruj
+
+            if (prefs.warnOnDisruptions && alertsList.length > 0) {
+              const pLines = new Set(p.journey.legs.map((l) => l.line.toUpperCase()));
+              const matchedAlert = alertsList.find((a) => (a.lines ?? []).some((ln) => pLines.has(ln.toUpperCase())));
+              if (matchedAlert) {
+                const matchedLine = (matchedAlert.lines ?? []).find((ln) => pLines.has(ln.toUpperCase())) ?? "";
+                const key = `planned-alert:${p.id}:${matchedAlert.id}`;
+                const title = `Utrudnienie na linii ${matchedLine} (zaplanowana trasa)`;
+                foundWarnings.push({
+                  key,
+                  kind: "planned-warning",
+                  title,
+                  detail: matchedAlert.header,
+                  plannedTrip: p,
+                });
+                sendSystemNotificationOnce(key, title, matchedAlert.header, prefs, notifiedKeysRef);
+              }
+            }
           }
+        } catch {
+          // Ignoruj chwilowy błąd sieci
         }
       }
 
@@ -482,7 +597,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
     }
 
     void checkPlannedTrips();
-    const timer = window.setInterval(() => void checkPlannedTrips(), 90_000);
+    const timer = window.setInterval(() => void checkPlannedTrips(), 60_000);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -597,6 +712,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
                   {(() => {
+                    const isCurrentCancelled = cancelledTripIds.includes(currentLeg.tripExternalId);
                     const trainMeta =
                       currentLeg.mode === "TRAIN"
                         ? classifyRailTrain(
@@ -606,16 +722,25 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                           )
                         : null;
                     return (
-                      <span
-                        style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
-                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                          trainMeta
-                            ? "text-white"
-                            : lineSolidBadgeClass(currentLeg.line, currentLeg.mode, Boolean(currentLeg.onDemand))
-                        }`}
-                      >
-                        {currentLeg.line}
-                      </span>
+                      <>
+                        <span
+                          style={isCurrentCancelled || !trainMeta ? undefined : { backgroundColor: trainMeta.colorHex }}
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            isCurrentCancelled
+                              ? "bg-zinc-500/80 text-white line-through opacity-75"
+                              : trainMeta
+                                ? "text-white"
+                                : lineSolidBadgeClass(currentLeg.line, currentLeg.mode, Boolean(currentLeg.onDemand))
+                          }`}
+                        >
+                          {currentLeg.line}
+                        </span>
+                        {cancelledTripIds.length > 0 && (
+                          <span className="shrink-0 rounded bg-[#DC2626] px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide text-white">
+                            ODWOŁANY
+                          </span>
+                        )}
+                      </>
                     );
                   })()}
                   <span className="truncate">{trip.destinationLabel}</span>
@@ -685,7 +810,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
             </div>
           )}
 
-          {/* Wiersz 2: Czytelny status GPS/etapu + przycisk „Nie zdążyłem” z pełną szerokością */}
+          {/* Wiersz 2: Czytelny status GPS/etapu + przycisk „Alternatywa” */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-(--text-secondary) tabular-nums">
               {userGps && <LocateFixed className="size-3.5 shrink-0 text-(--accent)" strokeWidth={2} />}
@@ -695,11 +820,11 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               type="button"
               disabled={missedAlts?.loading}
               onClick={() => void handleMissedConnection()}
-              title="Dobierz alternatywne połączenie od Twojego aktualnego miejsca / przesiadki"
+              title="Pokaż wcześniejsze i kolejne alternatywne odjazdy z Twojego miejsca / przesiadki"
               className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-(--warn-border) bg-(--warn-soft) px-2.5 text-[11px] font-bold text-(--warn-text) transition hover:brightness-110 disabled:opacity-50"
             >
               <RotateCcw className={`size-3 ${missedAlts?.loading ? "animate-spin" : ""}`} strokeWidth={2.2} />
-              <span>Nie zdążyłem</span>
+              <span>Alternatywa</span>
             </button>
           </div>
 
@@ -710,8 +835,10 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               const legEndMs = computeJourneyEpochMs(trip.journey.serviceDate, leg.arrivalSeconds);
               const segStartPct = Math.max(0, Math.min(96, ((legStartMs - prog.departureEpochMs) / totalSpanMs) * 100));
               const segEndPct = Math.max(segStartPct + 4, Math.min(100, ((legEndMs - prog.departureEpochMs) / totalSpanMs) * 100));
-              const hex =
-                leg.mode === "TRAIN"
+              const isLegCancelled = cancelledTripIds.includes(leg.tripExternalId);
+              const hex = isLegCancelled
+                ? "#71717A"
+                : leg.mode === "TRAIN"
                   ? classifyRailTrain(
                       leg.line,
                       leg.direction,
@@ -728,7 +855,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                     backgroundColor: hex,
                   }}
                   className="h-full rounded-full opacity-90"
-                  title={`${leg.line}: ${toClock(leg.departureSeconds)} → ${toClock(leg.arrivalSeconds)}`}
+                  title={`${leg.line}: ${toClock(leg.departureSeconds)} → ${toClock(leg.arrivalSeconds)}${isLegCancelled ? " (ODWOŁANY)" : ""}`}
                 />
               );
             })}
@@ -738,101 +865,150 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
             />
           </div>
 
-          {/* Alternatywy po „Nie zdążyłem” */}
+          {/* Lista alternatywnych połączeń (w tym 1–2 wcześniejsze / właśnie odjeżdżające) */}
           {missedAlts && (
             <div className="space-y-1.5 rounded-xl border border-(--border-strong) bg-(--bg-elevated) p-2.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-bold text-foreground">
-                  Alternatywa od: <span className="text-(--accent-text)">{missedAlts.fromLabel}</span>
+                  Alternatywy od: <span className="text-(--accent-text)">{missedAlts.fromLabel}</span>
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setMissedAlts(null)}
-                  aria-label="Zamknij alternatywy"
-                  className="rounded p-0.5 text-(--text-muted) hover:text-foreground"
-                >
-                  <X className="size-3.5" strokeWidth={2} />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {missedAlts.lookbackMinutes < 35 && (
+                    <button
+                      type="button"
+                      disabled={missedAlts.loading}
+                      onClick={() =>
+                        void handleMissedConnection(missedAlts.forcedLegIdx, missedAlts.lookbackMinutes + 15)
+                      }
+                      className="rounded-md border border-(--border-subtle) bg-(--bg-card) px-2 py-0.5 text-[10px] font-semibold text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground disabled:opacity-50"
+                    >
+                      Wcześniejsze (-{missedAlts.lookbackMinutes + 15} min)
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMissedAlts(null)}
+                    aria-label="Zamknij alternatywy"
+                    className="rounded p-0.5 text-(--text-muted) hover:text-foreground"
+                  >
+                    <X className="size-3.5" strokeWidth={2} />
+                  </button>
+                </div>
               </div>
 
               {missedAlts.loading ? (
                 <p className="flex items-center gap-1.5 py-1 text-(--text-secondary)">
                   <RefreshCw className="size-3.5 animate-spin" />
-                  <span>Dobieram najbliższe połączenia z Twojego miejsca…</span>
+                  <span>Dobieram najbliższe i wcześniejsze połączenia…</span>
                 </p>
               ) : missedAlts.error ? (
                 <p className="text-(--danger-text)">{missedAlts.error}</p>
               ) : missedAlts.journeys.length === 0 ? (
-                <p className="text-(--text-secondary)">Nie znaleziono szybszego połączenia w tej chwili.</p>
+                <p className="text-(--text-secondary)">Nie znaleziono alternatywnego połączenia w tym oknie.</p>
               ) : (
                 <div className="space-y-1.5">
-                  {missedAlts.journeys.map((alt, idx) => (
-                    <div
-                      key={`missed-${idx}-${alt.totalDepartureSeconds}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-bold text-foreground tabular-nums">
-                            {toClock(alt.legs[0]?.departureSeconds ?? alt.totalDepartureSeconds)} →{" "}
-                            {toClock(alt.legs[alt.legs.length - 1]?.arrivalSeconds ?? alt.totalArrivalSeconds)}
-                          </span>
-                          <span className="text-[11px] text-(--text-secondary) tabular-nums">
-                            ({alt.totalDurationMinutes} min)
-                          </span>
-                          {alt.legs.map((l, li) => {
-                            const trainMeta =
-                              l.mode === "TRAIN"
-                                ? classifyRailTrain(
-                                    l.line,
-                                    l.direction,
-                                    l.stops?.map((s) => s.name),
-                                  )
-                                : null;
-                            return (
+                  {missedAlts.journeys.map((alt, idx) => {
+                    const depSec = alt.legs[0]?.departureSeconds ?? alt.totalDepartureSeconds;
+                    const depEpoch = computeJourneyEpochMs(alt.serviceDate, depSec);
+                    const diffMin = nowMs > 0 ? Math.round((depEpoch - nowMs) / 60_000) : null;
+                    const isSameCurrent =
+                      alt.legs[0]?.tripExternalId === currentLeg.tripExternalId &&
+                      alt.legs.length === legs.length;
+                    const relLabel =
+                      diffMin === null
+                        ? null
+                        : diffMin === 0
+                          ? "teraz"
+                          : diffMin > 0
+                            ? `za ${diffMin} min`
+                            : `${Math.abs(diffMin)} min temu`;
+
+                    return (
+                      <div
+                        key={`missed-${idx}-${alt.totalDepartureSeconds}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-foreground tabular-nums">
+                              {toClock(depSec)} →{" "}
+                              {toClock(alt.legs[alt.legs.length - 1]?.arrivalSeconds ?? alt.totalArrivalSeconds)}
+                            </span>
+                            {relLabel && (
                               <span
-                                key={`${l.tripExternalId}-${li}`}
-                                style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
-                                className={`rounded px-1.5 py-px text-[10px] font-bold ${
-                                  trainMeta ? "text-white" : lineSolidBadgeClass(l.line, l.mode, Boolean(l.onDemand))
+                                className={`rounded px-1.5 py-px text-[10px] font-bold tabular-nums ${
+                                  diffMin !== null && diffMin < 0
+                                    ? "bg-(--warn-soft) text-(--warn-text)"
+                                    : diffMin !== null && diffMin <= 5
+                                      ? "bg-(--accent-soft) text-(--accent-text)"
+                                      : "bg-(--bg-elevated) text-(--text-secondary)"
                                 }`}
                               >
-                                {l.line}
+                                {relLabel}
                               </span>
-                            );
-                          })}
+                            )}
+                            <span className="text-[11px] text-(--text-secondary) tabular-nums">
+                              ({alt.totalDurationMinutes} min)
+                            </span>
+                            {isSameCurrent && (
+                              <span className="rounded bg-(--bg-elevated) px-1.5 py-px text-[9px] font-bold text-(--text-muted)">
+                                obecna
+                              </span>
+                            )}
+                            {alt.legs.map((l, li) => {
+                              const trainMeta =
+                                l.mode === "TRAIN"
+                                  ? classifyRailTrain(
+                                      l.line,
+                                      l.direction,
+                                      l.stops?.map((s) => s.name),
+                                    )
+                                  : null;
+                              return (
+                                <span
+                                  key={`${l.tripExternalId}-${li}`}
+                                  style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
+                                  className={`rounded px-1.5 py-px text-[10px] font-bold ${
+                                    trainMeta ? "text-white" : lineSolidBadgeClass(l.line, l.mode, Boolean(l.onDemand))
+                                  }`}
+                                >
+                                  {l.line}
+                                </span>
+                              );
+                            })}
+                          </div>
+                          {alt.legs[0] && (
+                            <p className="mt-0.5 truncate text-[11px] text-(--text-secondary)">
+                              Wsiądź na: <strong className="text-foreground">{alt.legs[0].board.name}</strong>
+                            </p>
+                          )}
                         </div>
-                        {alt.legs[0] && (
-                          <p className="mt-0.5 truncate text-[11px] text-(--text-secondary)">
-                            Wsiądź na: <strong className="text-foreground">{alt.legs[0].board.name}</strong>
-                          </p>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = startActiveTrip({
+                              originLabel: alt.legs[0]?.board.name ?? missedAlts.fromLabel,
+                              destinationLabel: trip.destinationLabel,
+                              originPoint: alt.legs[0]
+                                ? { label: alt.legs[0].board.name, stopName: alt.legs[0].board.name }
+                                : trip.originPoint,
+                              destinationPoint: trip.destinationPoint,
+                              mode: trip.mode,
+                              journey: alt,
+                            });
+                            if (res.ok) {
+                              triggerHaptic("success");
+                              setMissedAlts(null);
+                            }
+                          }}
+                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-(--accent) px-2.5 text-[11px] font-bold text-white hover:bg-(--accent-hover)"
+                        >
+                          <Navigation className="size-3" strokeWidth={2.2} />
+                          <span>Jedź tą trasą</span>
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const res = startActiveTrip({
-                            originLabel: alt.legs[0]?.board.name ?? missedAlts.fromLabel,
-                            destinationLabel: trip.destinationLabel,
-                            originPoint: alt.legs[0]
-                              ? { label: alt.legs[0].board.name, stopName: alt.legs[0].board.name }
-                              : trip.originPoint,
-                            destinationPoint: trip.destinationPoint,
-                            mode: trip.mode,
-                            journey: alt,
-                          });
-                          if (res.ok) {
-                            triggerHaptic("success");
-                            setMissedAlts(null);
-                          }
-                        }}
-                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-(--accent) px-2.5 text-[11px] font-bold text-white hover:bg-(--accent-hover)"
-                      >
-                        <Navigation className="size-3" strokeWidth={2.2} />
-                        <span>Jedź tą trasą</span>
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -844,7 +1020,11 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               key={inc.key}
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2 text-xs text-(--danger-text)"
             >
-              <div className="flex min-w-0 items-start gap-2">
+              <button
+                type="button"
+                onClick={() => setDetailOpen(true)}
+                className="flex min-w-0 flex-1 items-start gap-2 text-left"
+              >
                 {inc.kind === "transfer-risk" ? (
                   <ShieldAlert className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
                 ) : (
@@ -854,7 +1034,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                   <p className="font-bold">{inc.title}</p>
                   <p className="text-[11px] opacity-90">{inc.detail}</p>
                 </div>
-              </div>
+              </button>
               <div className="flex items-center gap-1.5">
                 {inc.transferLegIndex !== undefined && (
                   <button
@@ -931,29 +1111,49 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
         </div>
       )}
 
-      {/* Awaryjne ostrzeżenia dla zaplanowanych podróży */}
-      {visiblePlannedWarnings.map((warn) => (
-        <div
-          key={warn.key}
-          className="flex items-center justify-between gap-2 rounded-xl border border-(--warn-border) bg-(--warn-soft) px-3 py-2 text-xs text-(--warn-text)"
-        >
-          <div className="flex min-w-0 items-start gap-2">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
-            <div className="min-w-0">
-              <p className="font-bold">{warn.title}</p>
-              <p className="text-[11px] opacity-90">{warn.detail}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setDismissedKeys((prev) => new Set(prev).add(warn.key))}
-            aria-label="Zamknij alert"
-            className="rounded p-1 hover:bg-black/10"
+      {/* Awaryjne ostrzeżenia dla zaplanowanych podróży (klikalne -> otwiera trasę z przekreślonym odwołanym etapem!) */}
+      {visiblePlannedWarnings.map((warn) => {
+        const isCancelledWarn = Boolean(warn.cancelledTripIds && warn.cancelledTripIds.length > 0);
+        return (
+          <div
+            key={warn.key}
+            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+              isCancelledWarn
+                ? "border-(--danger-border) bg-(--danger-soft) text-(--danger-text)"
+                : "border-(--warn-border) bg-(--warn-soft) text-(--warn-text)"
+            }`}
           >
-            <X className="size-3.5" strokeWidth={2} />
-          </button>
-        </div>
-      ))}
+            <button
+              type="button"
+              disabled={!warn.plannedTrip}
+              onClick={() => {
+                if (warn.plannedTrip) {
+                  triggerHaptic("light");
+                  setPlannedModal({
+                    trip: warn.plannedTrip,
+                    cancelledTripIds: warn.cancelledTripIds ?? [],
+                  });
+                }
+              }}
+              className="flex min-w-0 flex-1 items-start gap-2 text-left"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
+              <div className="min-w-0">
+                <p className="font-bold">{warn.title}</p>
+                <p className="text-[11px] opacity-90">{warn.detail}</p>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissedKeys((prev) => new Set(prev).add(warn.key))}
+              aria-label="Zamknij alert"
+              className="rounded p-1 hover:bg-black/10"
+            >
+              <X className="size-3.5" strokeWidth={2} />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 
@@ -976,7 +1176,31 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
             : null
         }
         mode={trip.mode}
+        cancelledTripIds={cancelledTripIds}
         onClose={() => setDetailOpen(false)}
+      />
+    ) : plannedModal ? (
+      <JourneyDetailsModal
+        journey={plannedModal.trip.journey}
+        originLabel={plannedModal.trip.originLabel}
+        destinationLabel={plannedModal.trip.destinationLabel}
+        originPoint={plannedModal.trip.originPoint}
+        destinationPoint={plannedModal.trip.destinationPoint}
+        originCoord={
+          typeof plannedModal.trip.originPoint?.latitude === "number" &&
+          typeof plannedModal.trip.originPoint?.longitude === "number"
+            ? [plannedModal.trip.originPoint.latitude, plannedModal.trip.originPoint.longitude]
+            : null
+        }
+        destCoord={
+          typeof plannedModal.trip.destinationPoint?.latitude === "number" &&
+          typeof plannedModal.trip.destinationPoint?.longitude === "number"
+            ? [plannedModal.trip.destinationPoint.latitude, plannedModal.trip.destinationPoint.longitude]
+            : null
+        }
+        mode={plannedModal.trip.mode}
+        cancelledTripIds={plannedModal.cancelledTripIds}
+        onClose={() => setPlannedModal(null)}
       />
     ) : null;
 

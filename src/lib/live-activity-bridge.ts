@@ -166,7 +166,7 @@ export async function syncLiveTripNotification(
           requireInteraction: payload.status !== "arrived",
           data: { url: "/zaplanowane", tripId: payload.tripId },
           actions: [
-            { action: "missed", title: "Nie zdążyłem" },
+            { action: "missed", title: "Alternatywa" },
             { action: "stop", title: "Zakończ" },
           ],
         } as NotificationOptions);

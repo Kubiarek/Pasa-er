@@ -88,6 +88,7 @@ export function PlannedTripsHub() {
   const [prefs, setPrefs] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFS);
   const [nowMs, setNowMs] = useState<number>(0);
   const [detailTrip, setDetailTrip] = useState<PlannedTrip | null>(null);
+  const [cancelledTripIds, setCancelledTripIds] = useState<string[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [permState, setPermState] = useState<"granted" | "denied" | "default" | "unsupported">("default");
@@ -117,6 +118,46 @@ export function PlannedTripsHub() {
       window.clearInterval(clock);
     };
   }, []);
+
+  // Sprawdzaj na żywo w GTFS-RT, czy którykolwiek kurs z zapisanych podróży został odwołany
+  useEffect(() => {
+    if (trips.length === 0) return;
+    let active = true;
+    const queries = trips.flatMap((t) =>
+      t.journey.legs.map((l) => ({
+        tripId: l.tripExternalId,
+        mode: l.mode,
+        serviceDate: t.journey.serviceDate,
+      })),
+    );
+    if (queries.length === 0) return;
+
+    const checkStatuses = async () => {
+      try {
+        const res = await fetch("/api/zditm/trip-status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({ trips: queries }),
+        });
+        if (!res.ok || !active) return;
+        const payload = (await res.json()) as { statuses?: Record<string, { cancelled?: boolean }> };
+        const cancelled = Object.entries(payload.statuses ?? {})
+          .filter(([, st]) => Boolean(st?.cancelled))
+          .map(([id]) => id);
+        if (active) setCancelledTripIds(cancelled);
+      } catch {
+        // Ignoruj chwilowy brak sieci
+      }
+    };
+
+    void checkStatuses();
+    const timer = window.setInterval(() => void checkStatuses(), 45_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [trips]);
 
   const updatePref = <K extends keyof NotificationPreferences>(key: K, value: NotificationPreferences[K]) => {
     triggerHaptic("selection");
@@ -233,11 +274,17 @@ export function PlannedTripsHub() {
                 const rel = nowMs > 0 ? formatRelativeUntil(item.departureEpochMs, nowMs) : null;
                 const canStart = nowMs > 0 ? canStartActiveTripNow(item.journey, nowMs) : { allowed: false as const, reason: "too-early" as const, minutesUntil: 999 };
                 const isConfirmingDelete = confirmDeleteId === item.id;
+                const itemCancelledLegs = item.journey.legs.filter((l) => cancelledTripIds.includes(l.tripExternalId));
+                const hasCancelledLeg = itemCancelledLegs.length > 0;
 
                 return (
                   <article
                     key={item.id}
-                    className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3.5 transition hover:border-(--border-strong)"
+                    className={`rounded-2xl border p-3.5 transition ${
+                      hasCancelledLeg
+                        ? "border-(--danger-border) bg-(--danger-soft)/35 hover:border-(--danger-border)"
+                        : "border-(--border-subtle) bg-(--bg-card) hover:border-(--border-strong)"
+                    }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2.5">
                       <button
@@ -255,6 +302,11 @@ export function PlannedTripsHub() {
                           <span className="text-xs text-(--text-secondary) tabular-nums">
                             {item.journey.totalDurationMinutes} min
                           </span>
+                          {hasCancelledLeg && (
+                            <span className="rounded-md bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-white">
+                              ODWOŁANY
+                            </span>
+                          )}
                           {rel && (
                             <span
                               className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
@@ -276,6 +328,7 @@ export function PlannedTripsHub() {
 
                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
                           {item.journey.legs.map((leg, idx) => {
+                            const isLegCancelled = cancelledTripIds.includes(leg.tripExternalId);
                             const trainMeta =
                               leg.mode === "TRAIN"
                                 ? classifyRailTrain(
@@ -288,11 +341,13 @@ export function PlannedTripsHub() {
                               <span key={`${leg.tripExternalId}-${idx}`} className="inline-flex items-center gap-1">
                                 {idx > 0 && <span className="text-(--text-muted)">›</span>}
                                 <span
-                                  style={trainMeta ? { backgroundColor: trainMeta.colorHex } : undefined}
+                                  style={isLegCancelled || !trainMeta ? undefined : { backgroundColor: trainMeta.colorHex }}
                                   className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                                    trainMeta
-                                      ? "text-white"
-                                      : lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))
+                                    isLegCancelled
+                                      ? "bg-zinc-500/80 text-white line-through opacity-75"
+                                      : trainMeta
+                                        ? "text-white"
+                                        : lineSolidBadgeClass(leg.line, leg.mode, Boolean(leg.onDemand))
                                   }`}
                                 >
                                   {leg.line}
@@ -300,10 +355,16 @@ export function PlannedTripsHub() {
                               </span>
                             );
                           })}
-                          <span className="ml-1 inline-flex items-center gap-1 text-[11px] text-(--text-muted)">
-                            <Bell className="size-3" strokeWidth={2} />
-                            <span>Przypomnienie {prefs.reminderLeadMinutes} min przed</span>
-                          </span>
+                          {hasCancelledLeg ? (
+                            <span className="ml-1 text-[11px] font-semibold text-(--danger-text)">
+                              Odwołana linia: {itemCancelledLegs.map((l) => `${l.line} (${toClock(l.scheduledDepartureSeconds)})`).join(", ")}
+                            </span>
+                          ) : (
+                            <span className="ml-1 inline-flex items-center gap-1 text-[11px] text-(--text-muted)">
+                              <Bell className="size-3" strokeWidth={2} />
+                              <span>Przypomnienie {prefs.reminderLeadMinutes} min przed</span>
+                            </span>
+                          )}
                         </div>
                       </button>
 
@@ -476,12 +537,12 @@ export function PlannedTripsHub() {
                 {
                   key: "liveProgressUpdates",
                   title: "Przypięte powiadomienie w trakcie „Jedź”",
-                  desc: "Jedno ciche, aktywne powiadomienie z aktualną linią, czasem i przyciskiem „Nie zdążyłem” (automatycznie znika po przyjeździe).",
+                  desc: "Jedno ciche, aktywne powiadomienie z aktualną linią, czasem i przyciskiem „Alternatywa” (automatycznie znika po przyjeździe).",
                 },
                 {
                   key: "useGpsTracking",
                   title: "Lokalizacja GPS w trakcie podróży",
-                  desc: "Pokazuje odległość do przystanku i automatycznie dobiera alternatywę w „Nie zdążyłem” z Twojej pozycji.",
+                  desc: "Pokazuje odległość do przystanku i automatycznie dobiera połączenia w „Alternatywa” z Twojej pozycji.",
                 },
               ] as const
             ).map((row) => {
@@ -522,6 +583,7 @@ export function PlannedTripsHub() {
           originPoint={detailTrip.originPoint}
           destinationPoint={detailTrip.destinationPoint}
           mode={detailTrip.mode}
+          cancelledTripIds={cancelledTripIds}
           onClose={() => setDetailTrip(null)}
         />
       )}

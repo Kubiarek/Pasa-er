@@ -42,7 +42,7 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Obsługa kliknięcia w aktywne powiadomienie przejazdu (styl Bolt: „Nie zdążyłem” / „Zakończ” / otwórz trasę)
+// Obsługa kliknięcia w aktywne powiadomienie przejazdu (styl Bolt: „Alternatywa” / „Zakończ” / otwórz trasę)
 self.addEventListener("notificationclick", (event) => {
   const action = event.action;
   const isOngoingTrip = event.notification.tag === "pasazer-active-trip";
