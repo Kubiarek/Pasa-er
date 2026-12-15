@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { classifyRailTrain, parseRailHeadsign } from "@/lib/rail/config";
 import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
+import { isStraightFallbackShape, routeRoadGeometry } from "@/lib/rail/road-geometry";
 import { getRailFeedIdCached, getRailTripShapePoints } from "@/lib/rail/shapes";
 import { resolveStopRealtime } from "@/lib/zditm/realtime";
 import { formatGtfsTime, parseDateKey, shiftDateKey, warsawClock, warsawMidnightUnix } from "@/lib/zditm/service-date";
@@ -135,6 +136,12 @@ export async function GET(request: NextRequest, context: { params: Promise<{ tri
     const currentDelay =
       (nextIdx >= 0 ? stops[nextIdx]?.delayMinutes : stops[stops.length - 1]?.delayMinutes) ?? null;
 
+    const stopCoords = stops.map((s) => [s.lat, s.lon] as [number, number]);
+    const resolvedTrack =
+      shapePoints && !isStraightFallbackShape(shapePoints)
+        ? shapePoints
+        : (await routeRoadGeometry(stopCoords)) ?? shapePoints ?? stopCoords;
+
     return NextResponse.json(
       {
         tripId: cleanTripId,
@@ -159,7 +166,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ tri
         stopsRemaining: nextIdx >= 0 ? stops.slice(nextIdx).filter((s) => !s.cancelled).length : 0,
         delayMinutes: currentDelay,
         realtimeAvailable: rtSnapshot !== null,
-        track: shapePoints ?? stops.map((s) => [s.lat, s.lon] as [number, number]),
+        track: resolvedTrack,
         nextStopIndex: nextIdx,
         stops: stops.map((s, idx) => ({
           sequence: s.sequence,

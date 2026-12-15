@@ -19,6 +19,7 @@ export type RailStationSummary = {
 type RailCorridor = {
   points: [number, number][];
   isCrossBorderDe: boolean;
+  isReplacementBus?: boolean;
 };
 
 type EstimatedTrain = {
@@ -325,12 +326,13 @@ export function RailMap({
     for (const cor of corridorsList ?? []) {
       const pts = Array.isArray(cor) ? (cor as unknown as [number, number][]) : cor.points;
       const isDe = !Array.isArray(cor) && cor.isCrossBorderDe;
+      const isBus = !Array.isArray(cor) && Boolean(cor.isReplacementBus);
       if (!pts || pts.length < 2) continue;
       L.polyline(pts, {
-        color: isDe ? "#E11D48" : "#EA580C",
-        weight: isDe ? 2.6 : 2.4,
-        opacity: hasSelectedDetail ? 0.2 : isDe ? 0.6 : 0.48,
-        dashArray: isDe ? "6 4" : undefined,
+        color: isBus ? "#6366F1" : isDe ? "#E11D48" : "#EA580C",
+        weight: isBus || isDe ? 2.6 : 2.4,
+        opacity: hasSelectedDetail ? 0.2 : isBus ? 0.68 : isDe ? 0.6 : 0.48,
+        dashArray: isBus ? "6 5" : isDe ? "6 4" : undefined,
       }).addTo(corridors);
     }
 

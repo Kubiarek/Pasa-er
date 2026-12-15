@@ -5,6 +5,14 @@ import { db } from "@/lib/db";
 import { classifyRailTrain, parseRailHeadsign, type RailCategory } from "@/lib/rail/config";
 import { computeTrainPosition } from "@/lib/rail/live-position";
 import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
+import {
+  canonicalWaypointsKey,
+  dedupeWaypoints,
+  filterRedundantStraightCorridors,
+  isStraightFallbackShape,
+  routeRoadGeometry,
+  undirectedWaypointsKey,
+} from "@/lib/rail/road-geometry";
 import { getRailFeedIdCached, type RailShapeLatLng } from "@/lib/rail/shapes";
 import { resolveStopRealtime } from "@/lib/zditm/realtime";
 import { getActiveServiceIds } from "@/lib/zditm/schedule";
@@ -15,9 +23,10 @@ export const dynamic = "force-dynamic";
 type RailCorridor = {
   points: [number, number][];
   isCrossBorderDe: boolean;
+  isReplacementBus?: boolean;
 };
 
-type CorridorCache = { savedAt: number; corridors: RailCorridor[] };
+type CorridorCache = { savedAt: number; ttlMs: number; corridors: RailCorridor[] };
 const globalForRailLive = globalThis as unknown as { __pasazerRailCorridorsV2?: CorridorCache };
 
 type ActiveTrainRow = {
@@ -77,10 +86,11 @@ type NextTrainInfo = {
  * Buduje kompletną sieć wszystkich korytarzy torów z bazy regionu (wszystkie 413 kształtów -> deduplikowane,
  * dzięki czemu na mapie od razu widać CAŁĄ sieć Zachodniopomorskiego ORAZ korytarze transgraniczne do Niemiec:
  * Pasewalk / Löcknitz / Tantow / Angermünde, a także odnogę na lotnisko w Goleniowie!).
+ * Dla autobusów zastępczych ZKA bez `shape_id` wyznacza rzeczywisty przebieg drogowy przez OSRM (zero prostych kresek).
  */
 async function getAllRegionalCorridors(feedId: string): Promise<RailCorridor[]> {
   const cached = globalForRailLive.__pasazerRailCorridorsV2;
-  if (cached && Date.now() - cached.savedAt < 30 * 60_000) {
+  if (cached && Date.now() - cached.savedAt < cached.ttlMs) {
     return cached.corridors;
   }
 
@@ -89,13 +99,35 @@ async function getAllRegionalCorridors(feedId: string): Promise<RailCorridor[]> 
     select: { pointsJson: true },
   });
 
-  const parsedAll: { pts: [number, number][]; isCrossBorderDe: boolean }[] = [];
+  type ParsedCorridor = {
+    pts: [number, number][];
+    isCrossBorderDe: boolean;
+    isReplacementBus: boolean;
+    routed: boolean;
+  };
+
+  const parsedAll: ParsedCorridor[] = [];
+  const toRoadRoute = new Map<
+    string,
+    { pts: [number, number][]; isCrossBorderDe: boolean; isReplacementBus: boolean }
+  >();
+
   for (const row of shapes) {
     try {
       const pts = JSON.parse(row.pointsJson) as [number, number][];
       if (Array.isArray(pts) && pts.length >= 2) {
         const isCrossBorderDe = pts.some((p) => p[1] < 14.36 && p[0] < 53.65);
-        parsedAll.push({ pts, isCrossBorderDe });
+        if (isCrossBorderDe && isStraightFallbackShape(pts)) {
+          const clean = dedupeWaypoints(pts);
+          if (clean.length >= 2) {
+            const uKey = undirectedWaypointsKey(clean);
+            if (!toRoadRoute.has(uKey)) {
+              toRoadRoute.set(uKey, { pts: clean, isCrossBorderDe: true, isReplacementBus: false });
+            }
+          }
+        } else {
+          parsedAll.push({ pts, isCrossBorderDe, isReplacementBus: false, routed: true });
+        }
       }
     } catch {
       // Pomijamy uszkodzony kształt
@@ -116,33 +148,69 @@ async function getAllRegionalCorridors(feedId: string): Promise<RailCorridor[]> 
       },
       select: {
         id: true,
+        route: { select: { shortName: true } },
         stopTimes: {
           orderBy: { sequence: "asc" },
           select: { stop: { select: { latitude: true, longitude: true } } },
         },
       },
-      take: 30,
+      take: 120,
     });
     for (const t of shapelessDeTrips) {
-      const pts: [number, number][] = [];
-      for (const st of t.stopTimes) {
-        const lat = Number(st.stop.latitude);
-        const lon = Number(st.stop.longitude);
-        const prev = pts[pts.length - 1];
-        if (!prev || prev[0] !== lat || prev[1] !== lon) {
-          pts.push([lat, lon]);
-        }
-      }
-      if (pts.length >= 2) {
-        parsedAll.push({ pts, isCrossBorderDe: true });
+      const rawPts: [number, number][] = t.stopTimes.map((st) => [
+        Number(st.stop.latitude),
+        Number(st.stop.longitude),
+      ]);
+      const clean = dedupeWaypoints(rawPts);
+      if (clean.length < 2) continue;
+      const upperShort = t.route.shortName.trim().toUpperCase();
+      const isBus = upperShort.startsWith("ZKA") || upperShort.startsWith("BUS");
+      const uKey = undirectedWaypointsKey(clean);
+      const existing = toRoadRoute.get(uKey);
+      if (!existing || (isBus && !existing.isReplacementBus)) {
+        toRoadRoute.set(uKey, { pts: clean, isCrossBorderDe: true, isReplacementBus: isBus });
       }
     }
+  }
+
+  // Wyznacz prawdziwy przebieg drogowy (OSRM driving) dla unikalnych korytarzy ZKA / bez shape_id
+  let hadRoutingFallback = false;
+  if (toRoadRoute.size > 0) {
+    const uniqueCandidates = [...toRoadRoute.values()]
+      .sort((a, b) => b.pts.length - a.pts.length)
+      .slice(0, 8);
+
+    const routedEntries = await Promise.all(
+      uniqueCandidates.map(async (cand) => {
+        const roadPts = await routeRoadGeometry(cand.pts);
+        if (roadPts && roadPts.length >= 2) {
+          return {
+            pts: roadPts,
+            isCrossBorderDe: cand.isCrossBorderDe,
+            isReplacementBus: cand.isReplacementBus,
+            routed: true,
+          };
+        }
+        hadRoutingFallback = true;
+        return {
+          pts: cand.pts,
+          isCrossBorderDe: cand.isCrossBorderDe,
+          isReplacementBus: cand.isReplacementBus,
+          routed: false,
+        };
+      }),
+    );
+
+    // Gdyby OSRM był chwilowo niedostępny, nie dubluj 2-punktowego „skrótu po prostej” nad pełniejszym korytarzem
+    const cleanedEntries = filterRedundantStraightCorridors(routedEntries);
+    parsedAll.push(...cleanedEntries);
   }
 
   // Priorytet: najpierw korytarze transgraniczne PL↔DE (żeby nigdy nie zostały ucięte przez limit),
   // następnie od najdłuższych kształtów polskich!
   parsedAll.sort((a, b) => {
     if (a.isCrossBorderDe !== b.isCrossBorderDe) return a.isCrossBorderDe ? -1 : 1;
+    if (a.routed !== b.routed) return a.routed ? -1 : 1;
     return b.pts.length - a.pts.length;
   });
 
@@ -159,18 +227,26 @@ async function getAllRegionalCorridors(feedId: string): Promise<RailCorridor[]> 
     // Klucz niezależny od kierunku jazdy (A->B == B->A), więc nie rysujemy tej samej linii 20 razy
     const fwd = `${quant(p0[0])},${quant(p0[1])}-${quant(p1[0])},${quant(p1[1])}-${quant(p2[0])},${quant(p2[1])}-${quant(p3[0])},${quant(p3[1])}`;
     const rev = `${quant(p3[0])},${quant(p3[1])}-${quant(p2[0])},${quant(p2[1])}-${quant(p1[0])},${quant(p1[1])}-${quant(p0[0])},${quant(p0[1])}`;
-    const canon = fwd < rev ? fwd : rev;
+    const canon = `${entry.isReplacementBus ? "bus" : "rail"}:${fwd < rev ? fwd : rev}`;
     if (seenKey.has(canon)) continue;
     seenKey.add(canon);
 
-    const step = pts.length > 80 ? 3 : pts.length > 30 ? 2 : 1;
+    const step = pts.length > 120 ? 3 : pts.length > 45 ? 2 : 1;
     const light = pts.filter((_, i) => i === 0 || i === pts.length - 1 || i % step === 0);
 
-    corridors.push({ points: light, isCrossBorderDe: entry.isCrossBorderDe });
+    corridors.push({
+      points: light,
+      isCrossBorderDe: entry.isCrossBorderDe,
+      ...(entry.isReplacementBus ? { isReplacementBus: true } : {}),
+    });
     if (corridors.length >= 95) break;
   }
 
-  globalForRailLive.__pasazerRailCorridorsV2 = { savedAt: Date.now(), corridors };
+  globalForRailLive.__pasazerRailCorridorsV2 = {
+    savedAt: Date.now(),
+    ttlMs: hadRoutingFallback ? 60_000 : 30 * 60_000,
+    corridors,
+  };
   return corridors;
 }
 
@@ -259,7 +335,24 @@ async function collectActiveTrainsForDay(params: {
     }
   }
 
-  const out: EstimatedTrain[] = [];
+  type PreparedTrip = {
+    sample: ActiveTrainRow;
+    timed: {
+      stopName: string;
+      lat: number;
+      lon: number;
+      cancelled: boolean;
+      delaySec: number | null;
+      effArr: number;
+      effDep: number;
+    }[];
+    existingShape: RailShapeLatLng[] | undefined;
+    roadKey: string | null;
+    roadWaypoints: RailShapeLatLng[] | null;
+  };
+
+  const prepared: PreparedTrip[] = [];
+  const roadLookups = new Map<string, RailShapeLatLng[]>();
 
   for (const stops of byTrip.values()) {
     if (stops.length < 2) continue;
@@ -286,7 +379,53 @@ async function collectActiveTrainsForDay(params: {
       };
     });
 
-    const trackShape = sample.shapeExternalId ? shapeByExtId.get(sample.shapeExternalId) : undefined;
+    const activeStops = timed.filter((s) => !s.cancelled);
+    if (activeStops.length < 2) continue;
+    const firstDep = activeStops[0].effDep;
+    const lastArr = activeStops[activeStops.length - 1].effArr;
+    // Wstępne sito czasu, żeby nie pytać OSRM dla nieaktywnych kursów
+    if (evalSec < firstDep - 15 * 60 || evalSec > lastArr + 5 * 60) continue;
+
+    const existingShape = sample.shapeExternalId ? shapeByExtId.get(sample.shapeExternalId) : undefined;
+    const needsRoadGeometry = !existingShape || isStraightFallbackShape(existingShape);
+
+    let roadKey: string | null = null;
+    let roadWaypoints: RailShapeLatLng[] | null = null;
+    if (needsRoadGeometry) {
+      const cleanPts = dedupeWaypoints(activeStops.map((s) => [s.lat, s.lon] as RailShapeLatLng));
+      if (cleanPts.length >= 2) {
+        roadKey = canonicalWaypointsKey(cleanPts);
+        roadWaypoints = cleanPts;
+        if (!roadLookups.has(roadKey) && roadLookups.size < 10) {
+          roadLookups.set(roadKey, cleanPts);
+        }
+      }
+    }
+
+    prepared.push({ sample, timed, existingShape, roadKey, roadWaypoints });
+  }
+
+  const roadByKey = new Map<string, RailShapeLatLng[]>();
+  if (roadLookups.size > 0) {
+    const resolved = await Promise.all(
+      [...roadLookups.entries()].map(async ([key, pts]) => ({
+        key,
+        road: await routeRoadGeometry(pts),
+      })),
+    );
+    for (const item of resolved) {
+      if (item.road && item.road.length >= 2) {
+        roadByKey.set(item.key, item.road);
+      }
+    }
+  }
+
+  const out: EstimatedTrain[] = [];
+
+  for (const item of prepared) {
+    const { sample, timed } = item;
+    const trackShape =
+      (item.roadKey ? roadByKey.get(item.roadKey) : undefined) ?? item.existingShape;
     const computed = computeTrainPosition(timed, evalSec, trackShape);
     if (!computed) continue;
 
