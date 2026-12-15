@@ -8,9 +8,9 @@ import { getRailFeedIdCached } from "./shapes";
 const TRIP_CANCELED = GtfsRealtimeBindings.transit_realtime.TripDescriptor.ScheduleRelationship.CANCELED;
 const STOP_SKIPPED = GtfsRealtimeBindings.transit_realtime.TripUpdate.StopTimeUpdate.ScheduleRelationship.SKIPPED;
 
-const CACHE_TTL_MS = 60_000;
+const CACHE_TTL_MS = 30_000;
 const STALE_TTL_MS = 5 * 60_000;
-const FAIL_BACKOFF_MS = 45_000;
+const FAIL_BACKOFF_MS = 30_000;
 const FETCH_TIMEOUT_MS = 6_500;
 const TRIP_IDS_TTL_MS = 10 * 60_000;
 
@@ -95,12 +95,15 @@ async function fetchRailRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
 
     for (const stopUpdate of tripUpdate.stopTimeUpdate ?? []) {
       if (stopUpdate.stopSequence === null || stopUpdate.stopSequence === undefined) continue;
-      const delaySeconds =
-        typeof stopUpdate.departure?.delay === "number"
+      const departureDelaySeconds =
+        typeof stopUpdate.departure?.delay === "number" && Number.isFinite(stopUpdate.departure.delay)
           ? stopUpdate.departure.delay
-          : typeof stopUpdate.arrival?.delay === "number"
-            ? stopUpdate.arrival.delay
-            : tripDelaySeconds;
+          : null;
+      const arrivalDelaySeconds =
+        typeof stopUpdate.arrival?.delay === "number" && Number.isFinite(stopUpdate.arrival.delay)
+          ? stopUpdate.arrival.delay
+          : null;
+      const delaySeconds = departureDelaySeconds ?? arrivalDelaySeconds ?? tripDelaySeconds;
 
       const actualDepartureUnix = toUnixNumber(stopUpdate.departure?.time);
       const actualArrivalUnix = toUnixNumber(stopUpdate.arrival?.time);
@@ -108,6 +111,8 @@ async function fetchRailRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
       const entry: StopUpdate = {
         sequence: stopUpdate.stopSequence,
         delaySeconds,
+        arrivalDelaySeconds,
+        departureDelaySeconds,
         actualDepartureUnix,
         actualArrivalUnix,
         cancelled: stopUpdate.scheduleRelationship === STOP_SKIPPED,

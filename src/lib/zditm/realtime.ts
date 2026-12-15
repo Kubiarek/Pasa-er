@@ -8,6 +8,8 @@ const STOP_SKIPPED = GtfsRealtimeBindings.transit_realtime.TripUpdate.StopTimeUp
 export type StopUpdate = {
   sequence: number;
   delaySeconds: number | null;
+  arrivalDelaySeconds?: number | null;
+  departureDelaySeconds?: number | null;
   actualDepartureUnix?: number | null;
   actualArrivalUnix?: number | null;
   cancelled: boolean;
@@ -67,16 +69,21 @@ async function fetchRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
 
     for (const stopUpdate of tripUpdate.stopTimeUpdate ?? []) {
       if (stopUpdate.stopSequence === null || stopUpdate.stopSequence === undefined) continue;
-      const delaySeconds =
-        typeof stopUpdate.departure?.delay === "number"
+      const departureDelaySeconds =
+        typeof stopUpdate.departure?.delay === "number" && Number.isFinite(stopUpdate.departure.delay)
           ? stopUpdate.departure.delay
-          : typeof stopUpdate.arrival?.delay === "number"
-            ? stopUpdate.arrival.delay
-            : tripDelaySeconds;
+          : null;
+      const arrivalDelaySeconds =
+        typeof stopUpdate.arrival?.delay === "number" && Number.isFinite(stopUpdate.arrival.delay)
+          ? stopUpdate.arrival.delay
+          : null;
+      const delaySeconds = departureDelaySeconds ?? arrivalDelaySeconds ?? tripDelaySeconds;
 
       const entry: StopUpdate = {
         sequence: stopUpdate.stopSequence,
         delaySeconds,
+        arrivalDelaySeconds,
+        departureDelaySeconds,
         cancelled: stopUpdate.scheduleRelationship === STOP_SKIPPED,
       };
       stopsBySequence.set(stopUpdate.stopSequence, entry);
@@ -105,7 +112,7 @@ export async function getRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
 
   if (state.failedAt && now - state.failedAt < FAIL_BACKOFF_MS) {
     if (state.cached && now - state.cached.savedAt < STALE_TTL_MS) return state.cached.data;
-    throw new Error("GTFS-Realtime chwilowo niedostępny (backoff).");
+    throw new Error("GTFS-Realtime ZDiTM chwilowo niedostępny (backoff).");
   }
 
   if (!state.inFlight) {
@@ -132,9 +139,8 @@ export async function getRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
 
 /**
  * Wyznacza status realtime dla konkretnego przystanku na kursie.
- * Zgodnie ze specyfikacją GTFS-Realtime, jeśli przewoźnik nie podał wpisu
- * dokładnie dla tej sekwencji, propaguje opóźnienie z najbliższego wcześniejszego
- * przystanku (lub ogólnego opóźnienia kursu).
+ * Łączy wszystkie dostępne sygnały (dokładny timestamp rzeczywistego odjazdu/przyjazdu z SEPE2/PLK,
+ * oddzielne opóźnienie przyjazdu i odjazdu oraz propagację opóźnienia z ostatniej miniętej stacji).
  */
 export function resolveStopRealtime(
   tripUpdate: RealtimeTripUpdate | undefined,
@@ -145,19 +151,40 @@ export function resolveStopRealtime(
   if (!tripUpdate) return { delaySeconds: null, cancelled: false };
   if (tripUpdate.cancelled) return { delaySeconds: null, cancelled: true };
 
-  const computeDelay = (stop: StopUpdate): number | null => {
-    if (stop.delaySeconds !== null) return stop.delaySeconds;
-    if (scheduledUnixSeconds != null && Number.isFinite(scheduledUnixSeconds)) {
-      const actualUnix =
-        eventKind === "arrival"
-          ? (stop.actualArrivalUnix ?? stop.actualDepartureUnix ?? null)
-          : (stop.actualDepartureUnix ?? stop.actualArrivalUnix ?? null);
-      if (actualUnix != null && Number.isFinite(actualUnix)) {
-        const diff = actualUnix - scheduledUnixSeconds;
-        // Ochrona przed błędnymi przesunięciami między dobami (> 6 h)
-        if (Math.abs(diff) <= 6 * 3600) return diff;
-      }
+  const diffFromUnix = (unixSec: number | null | undefined): number | null => {
+    if (
+      scheduledUnixSeconds != null &&
+      Number.isFinite(scheduledUnixSeconds) &&
+      unixSec != null &&
+      Number.isFinite(unixSec)
+    ) {
+      const diff = unixSec - scheduledUnixSeconds;
+      // Ochrona przed błędnymi przesunięciami między dobami (> 6 h)
+      if (Math.abs(diff) <= 6 * 3600) return diff;
     }
+    return null;
+  };
+
+  const computeDelay = (stop: StopUpdate): number | null => {
+    // 1. Najwyższa dokładność: dokładny czas rzeczywisty/prognozowany z GTFS-RT (np. rzeczywisty odjazd ze stacji wg SEPE2)
+    if (eventKind === "arrival") {
+      const exactArr = diffFromUnix(stop.actualArrivalUnix);
+      if (exactArr !== null) return exactArr;
+      if (typeof stop.arrivalDelaySeconds === "number") return stop.arrivalDelaySeconds;
+      if (typeof stop.delaySeconds === "number") return stop.delaySeconds;
+      const fallbackDep = diffFromUnix(stop.actualDepartureUnix);
+      if (fallbackDep !== null) return fallbackDep;
+      if (typeof stop.departureDelaySeconds === "number") return stop.departureDelaySeconds;
+      return null;
+    }
+
+    const exactDep = diffFromUnix(stop.actualDepartureUnix);
+    if (exactDep !== null) return exactDep;
+    if (typeof stop.departureDelaySeconds === "number") return stop.departureDelaySeconds;
+    if (typeof stop.delaySeconds === "number") return stop.delaySeconds;
+    const fallbackArr = diffFromUnix(stop.actualArrivalUnix);
+    if (fallbackArr !== null) return fallbackArr;
+    if (typeof stop.arrivalDelaySeconds === "number") return stop.arrivalDelaySeconds;
     return null;
   };
 
@@ -166,12 +193,13 @@ export function resolveStopRealtime(
     return { delaySeconds: computeDelay(exact), cancelled: exact.cancelled };
   }
 
-  // Propagacja opóźnienia z ostatniego wcześniejszego przystanku
+  // Propagacja opóźnienia z ostatniego wcześniejszego przystanku (preferuj opóźnienie odjazdu ze stacji!)
   let propagatedDelay: number | null = tripUpdate.tripDelaySeconds;
   for (const stop of tripUpdate.sortedStops) {
     if (stop.sequence > sequence) break;
-    if (stop.delaySeconds !== null) {
-      propagatedDelay = stop.delaySeconds;
+    const stepDelay = stop.departureDelaySeconds ?? stop.delaySeconds ?? stop.arrivalDelaySeconds ?? null;
+    if (stepDelay !== null) {
+      propagatedDelay = stepDelay;
     }
   }
 

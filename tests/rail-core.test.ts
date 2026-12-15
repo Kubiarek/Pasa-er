@@ -216,6 +216,27 @@ describe("getRailTripRealtimeUpdate & resolveStopRealtime", () => {
     assert.equal(arr.delaySeconds, 120);
     assert.equal(dep.delaySeconds, 300);
   });
+
+  it("keeps separate arrivalDelaySeconds vs departureDelaySeconds and propagates departure delay downstream", () => {
+    const stop1 = {
+      sequence: 1,
+      delaySeconds: 240,
+      arrivalDelaySeconds: 480,
+      departureDelaySeconds: 240,
+      cancelled: false,
+    };
+    const update: RealtimeTripUpdate = {
+      cancelled: false,
+      tripDelaySeconds: 600,
+      startDate: "20261215",
+      stopsBySequence: new Map([[1, stop1]]),
+      sortedStops: [stop1],
+    };
+    assert.equal(resolveStopRealtime(update, 1, undefined, "arrival").delaySeconds, 480);
+    assert.equal(resolveStopRealtime(update, 1, undefined, "departure").delaySeconds, 240);
+    // Downstream station without its own StopTimeUpdate inherits the actual departure delay (240s, not tripDelay 600s)
+    assert.equal(resolveStopRealtime(update, 3, undefined, "arrival").delaySeconds, 240);
+  });
 });
 
 describe("warsawMidnightUnix & DST handling", () => {
