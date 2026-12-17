@@ -4,9 +4,13 @@ import { isRailStopId } from "@/lib/rail/config";
 import { getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import type { TransitAlert } from "./alerts";
 import { matchServiceAlerts } from "./alerts";
-import { filterRelevantCancelledTrips, type EncounteredCancelledTrip } from "./cancelled-filter";
+import {
+  filterRelevantCancelledTrips,
+  type CancelledTripSummary,
+  type EncounteredCancelledTrip,
+} from "./cancelled-filter";
 import { getOnDemandInfo, type LineMeta } from "./lines-meta";
-import { resolveStopRealtime, type RealtimeTripUpdate } from "./realtime";
+import { isTripFullyCancelled, resolveStopRealtime, type RealtimeTripUpdate } from "./realtime";
 import { getActiveServiceIds } from "./schedule";
 import { formatGtfsTime, shiftDateKey, warsawMidnightUnix, type Weekday } from "./service-date";
 import type { LiveVehicleSummary } from "./vehicles";
@@ -628,15 +632,7 @@ type RaptorParent = {
   realtimeApplied: boolean;
 };
 
-export type CancelledTripSummary = {
-  tripExternalId: string;
-  line: string;
-  mode: string;
-  direction: string | null;
-  stopName: string;
-  departureTime: string;
-  departureSeconds: number;
-};
+export type { CancelledTripSummary };
 
 export async function planRaptorJourneys(params: {
   feedId: string;
@@ -914,14 +910,24 @@ export async function planRaptorJourneys(params: {
     : new Set([...destMap.keys()].map((idx) => tt.stops[idx].normalizedName));
 
   // Szybki resolver realtime z cache w obrębie jednego zapytania
-  const encounteredCancelledTrips = new Map<string, CompactTrip>();
-  const round1ReachedStops = new Map<number, number>();
+  const encounteredCancelledTrips = new Map<
+    string,
+    { trip: CompactTrip; fullyCancelled: boolean; skippedSequences: Set<number> }
+  >();
+  // Do kilku unikalnych czasów dotarcia na przystanek po 1. rundzie (reguła 3 filtra odwołań)
+  const MAX_ARRIVALS_PER_STOP = 6;
+  const round1ReachedStops = new Map<number, number[]>();
   const rtCache = new Map<string, { cancelled: boolean; delaySec: number | null }>();
 
-  const recordCancelledTrip = (trip: CompactTrip) => {
-    if (!encounteredCancelledTrips.has(trip.externalId)) {
-      encounteredCancelledTrips.set(trip.externalId, trip);
-    }
+  const recordCancelledTrip = (trip: CompactTrip, update: RealtimeTripUpdate | undefined) => {
+    if (encounteredCancelledTrips.has(trip.externalId)) return;
+    encounteredCancelledTrips.set(trip.externalId, {
+      trip,
+      fullyCancelled: isTripFullyCancelled(update),
+      skippedSequences: new Set(
+        (update?.sortedStops ?? []).filter((st) => st.cancelled).map((st) => st.sequence),
+      ),
+    });
   };
 
   const getStopRealtime = (trip: CompactTrip, pos: number, eventKind: "departure" | "arrival" = "departure") => {
@@ -941,7 +947,7 @@ export async function planRaptorJourneys(params: {
       if (railResolved.cancelled) {
         const val = { cancelled: true, delaySec: null as number | null };
         rtCache.set(key, val);
-        recordCancelledTrip(trip);
+        recordCancelledTrip(trip, railUpdate);
         return val;
       }
       const val = { cancelled: false, delaySec: railResolved.delaySeconds };
@@ -956,7 +962,7 @@ export async function planRaptorJourneys(params: {
     if (resolved.cancelled) {
       const val = { cancelled: true, delaySec: null as number | null };
       rtCache.set(key, val);
-      recordCancelledTrip(trip);
+      recordCancelledTrip(trip, update);
       return val;
     }
 
@@ -1504,9 +1510,13 @@ export async function planRaptorJourneys(params: {
       }
       if (round === 1) {
         for (const [targetStopIdx, entry] of nextReady) {
-          const prevBest = round1ReachedStops.get(targetStopIdx);
-          if (prevBest === undefined || entry.arrSec < prevBest) {
-            round1ReachedStops.set(targetStopIdx, entry.arrSec);
+          const arrivals = round1ReachedStops.get(targetStopIdx);
+          if (!arrivals) {
+            round1ReachedStops.set(targetStopIdx, [entry.arrSec]);
+          } else if (!arrivals.includes(entry.arrSec)) {
+            arrivals.push(entry.arrSec);
+            arrivals.sort((a, b) => a - b);
+            if (arrivals.length > MAX_ARRIVALS_PER_STOP) arrivals.length = MAX_ARRIVALS_PER_STOP;
           }
         }
       }
@@ -2172,7 +2182,8 @@ export async function planRaptorJourneys(params: {
     };
   });
 
-  const encounteredList: EncounteredCancelledTrip[] = [...encounteredCancelledTrips.values()].map((trip) => ({
+  const encounteredList: EncounteredCancelledTrip[] = [...encounteredCancelledTrips.values()].map(({ trip, fullyCancelled, skippedSequences }) => ({
+    fullyCancelled,
     tripExternalId: trip.externalId,
     routeExternalId: trip.routeExternalId,
     line: trip.line,
@@ -2188,6 +2199,7 @@ export async function planRaptorJourneys(params: {
         arrSec: trip.arrSec[p] ?? trip.depSec[p] ?? 0,
         pickup: trip.pickup[p],
         dropOff: trip.dropOff[p],
+        skipped: skippedSequences.has(trip.sequences[p]),
       };
     }),
   }));
@@ -2211,6 +2223,7 @@ export async function planRaptorJourneys(params: {
     originStopIndices: new Set(originMap.keys()),
     destStopIndices: new Set(destMap.keys()),
     round1ReachedStops,
+    excludeTripIds: new Set(journeys.flatMap((j) => j.legs.map((l) => l.tripExternalId))),
     windowStartSec: mainWindowStart,
     windowEndSec: mainWindowEnd,
     limit: 20,

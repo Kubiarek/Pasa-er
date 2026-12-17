@@ -370,7 +370,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
             }),
           }).catch(() => null),
           prefs.warnOnDisruptions && hasNonTrainLeg
-            ? fetch("/api/zditm/alerts", { cache: "no-store" }).catch(() => null)
+            ? fetch("/api/zditm/alerts?includeCancelled=0", { cache: "no-store" }).catch(() => null)
             : Promise.resolve(null),
           hasNonTrainLeg
             ? fetch("/api/zditm/vehicles", { cache: "no-store" }).catch(() => null)
@@ -551,7 +551,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
                   body: JSON.stringify({ trips: allLegQueries }),
                 }).catch(() => null)
               : Promise.resolve(null),
-            needsAlerts ? fetch("/api/zditm/alerts", { cache: "no-store" }).catch(() => null) : Promise.resolve(null),
+            needsAlerts ? fetch("/api/zditm/alerts?includeCancelled=0", { cache: "no-store" }).catch(() => null) : Promise.resolve(null),
           ]);
 
           if (!active) return;

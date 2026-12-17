@@ -1,6 +1,6 @@
 import { formatGtfsTime } from "./service-date";
 
-export type FilteredCancelledTripSummary = {
+export type CancelledTripSummary = {
   tripExternalId: string;
   line: string;
   mode: string;
@@ -10,6 +10,9 @@ export type FilteredCancelledTripSummary = {
   departureSeconds: number;
 };
 
+/** @deprecated alias zachowany dla zgodności — używaj CancelledTripSummary. */
+export type FilteredCancelledTripSummary = CancelledTripSummary;
+
 export type EncounteredCancelledTripStop = {
   stopIdx: number;
   stopName: string;
@@ -18,6 +21,8 @@ export type EncounteredCancelledTripStop = {
   arrSec: number;
   pickup: boolean;
   dropOff: boolean;
+  /** Przystanek pominięty (SKIPPED) w GTFS-RT — objazd/skrócenie trasy. */
+  skipped?: boolean;
 };
 
 export type EncounteredCancelledTrip = {
@@ -26,8 +31,12 @@ export type EncounteredCancelledTrip = {
   line: string;
   mode: string;
   direction: string | null;
+  /** true = kurs odwołany w całości; false/undefined = tylko pominięte przystanki (objazd). */
+  fullyCancelled?: boolean;
   stops: EncounteredCancelledTripStop[];
 };
+
+export type ArrivalTimes = number | number[];
 
 export type RelevantJourneyLegRef = {
   line: string;
@@ -55,6 +64,15 @@ type LegSignature = {
   minDepSec: number;
   maxDepSec: number;
 };
+
+function isSegmentAffected(
+  trip: EncounteredCancelledTrip,
+  seg: { boardPos: number; alightPos: number } | null,
+): boolean {
+  if (!seg) return false;
+  if (trip.fullyCancelled !== false) return true;
+  return Boolean(trip.stops[seg.boardPos]?.skipped || trip.stops[seg.alightPos]?.skipped);
+}
 
 function findDirectSegment(
   stops: EncounteredCancelledTripStop[],
@@ -112,7 +130,9 @@ export function filterRelevantCancelledTrips(params: {
   journeys: RelevantJourneyRef[];
   originStopIndices: Set<number>;
   destStopIndices: Set<number>;
-  round1ReachedStops?: Map<number, number>;
+  round1ReachedStops?: Map<number, ArrivalTimes>;
+  /** Kursy obecne w zwróconych podróżach — nie są „pominięte”. */
+  excludeTripIds?: Set<string>;
   windowStartSec: number;
   windowEndSec: number;
   limit?: number;
@@ -123,6 +143,7 @@ export function filterRelevantCancelledTrips(params: {
     originStopIndices,
     destStopIndices,
     round1ReachedStops,
+    excludeTripIds,
     windowStartSec,
     windowEndSec,
     limit = 20,
@@ -171,12 +192,13 @@ export function filterRelevantCancelledTrips(params: {
 
   for (const trip of encountered) {
     if (seenTripIds.has(trip.tripExternalId) || trip.stops.length < 2) continue;
+    if (excludeTripIds?.has(trip.tripExternalId)) continue;
 
     let matchedBoardPos: number | null = null;
 
     // Reguła 1: Bezpośredni kurs start -> cel
     const directSeg = findDirectSegment(trip.stops, originStopIndices, destStopIndices);
-    if (directSeg) {
+    if (directSeg && isSegmentAffected(trip, directSeg)) {
       const depSec = trip.stops[directSeg.boardPos].depSec;
       if (depSec >= windowStartSec - 20 * 60 && depSec <= windowEndSec + 25 * 60) {
         matchedBoardPos = directSeg.boardPos;
@@ -196,7 +218,7 @@ export function filterRelevantCancelledTrips(params: {
           continue;
         }
         const seg = findNamedSegment(trip.stops, sig.boardNorm, sig.alightNorm);
-        if (!seg) continue;
+        if (!seg || !isSegmentAffected(trip, seg)) continue;
         const depSec = trip.stops[seg.boardPos].depSec;
         const winLow = Math.min(windowStartSec - 20 * 60, sig.minDepSec - 25 * 60);
         const winHigh = Math.max(windowEndSec + 25 * 60, sig.maxDepSec + 25 * 60);
@@ -229,12 +251,16 @@ export function filterRelevantCancelledTrips(params: {
           for (let i = 0; i < destPos; i += 1) {
             const st = trip.stops[i];
             if (!st.pickup) continue;
-            const reachedAt = round1ReachedStops.get(st.stopIdx);
-            if (reachedAt === undefined) continue;
-            const waitSec = st.depSec - reachedAt;
+            if (trip.fullyCancelled === false && !st.skipped && !trip.stops[destPos].skipped) continue;
+            const reachedRaw = round1ReachedStops.get(st.stopIdx);
+            if (reachedRaw === undefined) continue;
+            const reachedList = Array.isArray(reachedRaw) ? reachedRaw : [reachedRaw];
+            const hasMatchingArrival = reachedList.some((reachedAt) => {
+              const waitSec = st.depSec - reachedAt;
+              return waitSec >= 60 && waitSec <= 25 * 60;
+            });
             if (
-              waitSec >= 60 &&
-              waitSec <= 25 * 60 &&
+              hasMatchingArrival &&
               st.depSec >= windowStartSec - 20 * 60 &&
               st.depSec <= windowEndSec + 45 * 60
             ) {

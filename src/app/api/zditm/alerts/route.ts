@@ -1,16 +1,28 @@
 import { NextResponse } from "next/server";
 
 import { getServiceAlerts } from "@/lib/zditm/alerts";
-import { getActiveCancelledTripsOverview } from "@/lib/zditm/cancelled-overview";
+import { getActiveCancelledTripsOverview, peekCancelledTripsOverviewCache } from "@/lib/zditm/cancelled-overview";
 import { zditm } from "@/lib/zditm/config";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+const CANCELLED_OVERVIEW_TIMEOUT_MS = 2500;
+
+/** Nie blokuje odpowiedzi alertów: po timeoucie zwraca ostatni cache albo pustą listę. */
+async function getCancelledWithTimeout() {
+  const timeout = new Promise<null>((resolve) => {
+    setTimeout(() => resolve(null), CANCELLED_OVERVIEW_TIMEOUT_MS);
+  });
+  const result = await Promise.race([getActiveCancelledTripsOverview().catch(() => []), timeout]);
+  return result ?? peekCancelledTripsOverviewCache() ?? [];
+}
+
+export async function GET(request: Request) {
+  const includeCancelled = new URL(request.url).searchParams.get("includeCancelled") !== "0";
   try {
     const [snapshot, cancelledTrips] = await Promise.all([
       getServiceAlerts(),
-      getActiveCancelledTripsOverview().catch(() => []),
+      includeCancelled ? getCancelledWithTimeout() : Promise.resolve([]),
     ]);
     return NextResponse.json(
       {

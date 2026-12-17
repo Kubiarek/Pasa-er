@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bell,
@@ -70,12 +70,21 @@ export function SiteHeader() {
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Alerts bell drawer state
-  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alertsOpen, setAlertsOpenRaw] = useState(false);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [cancelledTrips, setCancelledTrips] = useState<CancelledOverviewItem[]>([]);
   const [cancelledExpanded, setCancelledExpanded] = useState(false);
   const [cancelledSourceFilter, setCancelledSourceFilter] = useState<"all" | "zditm" | "rail">("all");
   const [cancelledQuery, setCancelledQuery] = useState("");
+  // Zamknięcie panelu czyści wyszukiwarkę i filtry odwołanych kursów
+  const setAlertsOpen = useCallback((next: boolean) => {
+    setAlertsOpenRaw(next);
+    if (!next) {
+      setCancelledQuery("");
+      setCancelledSourceFilter("all");
+      setCancelledExpanded(false);
+    }
+  }, []);
   const [plannedCount, setPlannedCount] = useState(0);
 
   useEffect(() => {
@@ -132,7 +141,7 @@ export function SiteHeader() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [setAlertsOpen]);
 
   useEffect(() => {
     if (searchOpen) {
@@ -315,7 +324,7 @@ export function SiteHeader() {
               type="button"
               onClick={() => {
                 setSearchOpen(false);
-                setAlertsOpen((prev) => !prev);
+                setAlertsOpen(!alertsOpen);
               }}
               aria-label={`Powiadomienia (${alerts.length} komunikatów, ${cancelledTrips.length} odwołanych)`}
               title="Komunikaty i odwołane kursy (ZDiTM i kolej)"
@@ -508,7 +517,7 @@ export function SiteHeader() {
               <div className="flex items-center gap-2">
                 <Bell className="size-4 text-(--warn-text)" strokeWidth={1.9} />
                 <h2 className="text-sm font-bold text-foreground">
-                  Powiadomienia ({alerts.length})
+                  Powiadomienia ({alerts.length + cancelledTrips.length})
                 </h2>
               </div>
               <button
@@ -610,7 +619,7 @@ export function SiteHeader() {
                               ))}
                             </div>
 
-                            {cancelledTrips.length > 5 && (
+                            {(cancelledTrips.length > 5 || cancelledQuery.length > 0) && (
                               <input
                                 type="text"
                                 value={cancelledQuery}
@@ -664,7 +673,7 @@ export function SiteHeader() {
                                         {ct.originStop ? `z ${ct.originStop}` : ""}
                                         {destLabel ? ` → ${destLabel}` : ""}
                                       </p>
-                                      {ct.partial && ct.skippedStopsCount && ct.totalStopsCount && (
+                                      {ct.partial && (ct.skippedStopsCount ?? 0) > 0 && (ct.totalStopsCount ?? 0) > 0 && (
                                         <p className="mt-0.5 text-[10px] text-(--warn-text)">
                                           Odwołany na odcinku ({ct.skippedStopsCount}/{ct.totalStopsCount} przystanków)
                                         </p>

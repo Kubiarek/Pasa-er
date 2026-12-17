@@ -274,3 +274,115 @@ test("dla pociągów pokazuje odwołany pociąg w tej samej relacji, a odrzuca i
   assert.equal(filtered[0].stopName, "Szczecin Główny");
   assert.equal(filtered[0].departureTime, "16:12");
 });
+
+function directJourneyB(): RelevantJourneyRef[] {
+  return [
+    {
+      isDirect: true,
+      totalDepartureSeconds: 16 * 3600,
+      totalArrivalSeconds: 16 * 3600 + 17 * 60,
+      legs: [
+        {
+          line: "B",
+          routeExternalId: "r-B",
+          mode: "BUS",
+          boardNormalizedName: "a",
+          alightNormalizedName: "c",
+          departureSeconds: 16 * 3600,
+          arrivalSeconds: 16 * 3600 + 17 * 60,
+        },
+      ],
+    },
+  ];
+}
+
+function tripWithSkip(opts: { fullyCancelled: boolean; skipped: number[] }): EncounteredCancelledTrip {
+  const stops = [makeStop(1, "A", 16 * 60 + 5), makeStop(2, "B", 16 * 60 + 10), makeStop(3, "C", 16 * 60 + 20)];
+  return {
+    tripExternalId: "t-skip",
+    routeExternalId: "r-B",
+    line: "B",
+    mode: "BUS",
+    direction: "C",
+    fullyCancelled: opts.fullyCancelled,
+    stops: stops.map((s) => ({ ...s, skipped: opts.skipped.includes(s.stopIdx) })),
+  };
+}
+
+const baseParams = {
+  originStopIndices: new Set([1]),
+  destStopIndices: new Set([3]),
+  windowStartSec: 16 * 3600,
+  windowEndSec: 17 * 3600,
+};
+
+test("objazd: pominięty tylko przystanek pośredni NIE jest odwołaniem", () => {
+  const result = filterRelevantCancelledTrips({
+    ...baseParams,
+    encountered: [tripWithSkip({ fullyCancelled: false, skipped: [2] })],
+    journeys: directJourneyB(),
+  });
+  assert.equal(result.length, 0);
+});
+
+test("objazd: pominięty przystanek wsiadania/wysiadania jest odwołaniem", () => {
+  for (const skipped of [[1], [3]]) {
+    const result = filterRelevantCancelledTrips({
+      ...baseParams,
+      encountered: [tripWithSkip({ fullyCancelled: false, skipped })],
+      journeys: directJourneyB(),
+    });
+    assert.equal(result.length, 1, `skipped=${skipped}`);
+  }
+});
+
+test("pełne odwołanie zawsze jest pokazywane", () => {
+  const result = filterRelevantCancelledTrips({
+    ...baseParams,
+    encountered: [tripWithSkip({ fullyCancelled: true, skipped: [] })],
+    journeys: directJourneyB(),
+  });
+  assert.equal(result.length, 1);
+});
+
+test("wyklucza kursy, które są w zwróconych wynikach", () => {
+  const result = filterRelevantCancelledTrips({
+    ...baseParams,
+    encountered: [tripWithSkip({ fullyCancelled: true, skipped: [] })],
+    journeys: directJourneyB(),
+    excludeTripIds: new Set(["t-skip"]),
+  });
+  assert.equal(result.length, 0);
+});
+
+test("reguła 3: dopasowuje dowolny z kilku czasów dotarcia (nie tylko najwcześniejszy)", () => {
+  const trip: EncounteredCancelledTrip = {
+    tripExternalId: "t-73",
+    routeExternalId: "r-73",
+    line: "73",
+    mode: "BUS",
+    direction: "Cel",
+    fullyCancelled: true,
+    stops: [makeStop(20, "Przesiadka", 16 * 60 + 40), makeStop(3, "Cel", 16 * 60 + 55)],
+  };
+  const common = {
+    encountered: [trip],
+    journeys: [] as RelevantJourneyRef[],
+    originStopIndices: new Set([1]),
+    destStopIndices: new Set([3]),
+    windowStartSec: 16 * 3600,
+    windowEndSec: 17 * 3600,
+  };
+  // Najwcześniejsze dotarcie (16:00) to 40 min przed odjazdem — poza oknem 1–25 min
+  const onlyEarliest = filterRelevantCancelledTrips({
+    ...common,
+    round1ReachedStops: new Map([[20, 16 * 3600]]),
+  });
+  assert.equal(onlyEarliest.length, 0);
+  // Drugie dotarcie (16:30) mieści się w oknie
+  const multi = filterRelevantCancelledTrips({
+    ...common,
+    round1ReachedStops: new Map([[20, [16 * 3600, 16 * 3600 + 30 * 60]]]),
+  });
+  assert.equal(multi.length, 1);
+});

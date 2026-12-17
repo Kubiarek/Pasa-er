@@ -138,6 +138,16 @@ export async function getRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
 }
 
 /**
+ * Pełne odwołanie kursu: flaga CANCELED albo pominięte (SKIPPED) wszystkie przystanki.
+ * Pojedyncze pominięcia to objazd/skrócenie — kurs nadal jedzie. Spójne z /api/zditm/trip-status.
+ */
+export function isTripFullyCancelled(tripUpdate: RealtimeTripUpdate | undefined | null): boolean {
+  if (!tripUpdate) return false;
+  if (tripUpdate.cancelled) return true;
+  return tripUpdate.sortedStops.length > 0 && tripUpdate.sortedStops.every((s) => s.cancelled);
+}
+
+/**
  * Wyznacza status realtime dla konkretnego przystanku na kursie.
  * Łączy wszystkie dostępne sygnały (dokładny timestamp rzeczywistego odjazdu/przyjazdu z SEPE2/PLK,
  * oddzielne opóźnienie przyjazdu i odjazdu oraz propagację opóźnienia z ostatniej miniętej stacji).

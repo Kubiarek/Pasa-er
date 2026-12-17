@@ -3,6 +3,13 @@ import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
 import { getRailFeedIdCached } from "@/lib/rail/shapes";
 import { zditm } from "./config";
 import { getRealtimeTripUpdates, type RealtimeTripUpdate } from "./realtime";
+import {
+  capCancelledIds,
+  createOverviewResolver,
+  isTripStillRelevant,
+  railDayShift,
+  sortAndLimitOverview,
+} from "./cancelled-overview-core";
 import { formatGtfsTime, shiftDateKey, warsawClock } from "./service-date";
 
 export type CancelledOverviewItem = {
@@ -20,33 +27,26 @@ export type CancelledOverviewItem = {
   totalStopsCount?: number;
 };
 
-type CachedState = {
-  cached: { data: CancelledOverviewItem[]; savedAt: number } | null;
-  inFlight: Promise<CancelledOverviewItem[]> | null;
-  zditmFeedId: { id: string | null; savedAt: number } | null;
-};
+type FeedIdCache = { id: string | null; savedAt: number } | null;
 
-const CACHE_TTL_MS = 30_000;
 const FEED_ID_TTL_MS = 10 * 60_000;
-const MAX_IDS_PER_SOURCE = 60;
 
-const globalForOverview = globalThis as unknown as { __pasazerCancelledOverviewCache?: CachedState };
-const state: CachedState = (globalForOverview.__pasazerCancelledOverviewCache ??= {
-  cached: null,
-  inFlight: null,
-  zditmFeedId: null,
-});
+const globalForOverview = globalThis as unknown as {
+  __pasazerCancelledOverviewFeedId?: { value: FeedIdCache };
+  __pasazerCancelledOverviewResolver?: ReturnType<typeof createOverviewResolver<CancelledOverviewItem>>;
+};
+const feedIdState = (globalForOverview.__pasazerCancelledOverviewFeedId ??= { value: null });
 
 async function getZditmFeedIdCached(): Promise<string | null> {
-  if (state.zditmFeedId && Date.now() - state.zditmFeedId.savedAt < FEED_ID_TTL_MS) {
-    return state.zditmFeedId.id;
+  if (feedIdState.value && Date.now() - feedIdState.value.savedAt < FEED_ID_TTL_MS) {
+    return feedIdState.value.id;
   }
   const feed = await db.transitFeed.findUnique({
     where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
     select: { id: true },
   });
   const id = feed?.id ?? null;
-  state.zditmFeedId = { id, savedAt: Date.now() };
+  feedIdState.value = { id, savedAt: Date.now() };
   return id;
 }
 
@@ -78,17 +78,18 @@ async function buildCancelledOverview(): Promise<CancelledOverviewItem[]> {
     getRailRealtimeTripUpdates().catch(() => null),
   ]);
 
-  const zditmCancelled = new Map<string, { partial: boolean; skippedCount: number }>();
+  type CancelMeta = { partial: boolean; skippedCount: number; startDate?: string | null };
+  const zditmCandidates: Array<[string, CancelMeta]> = [];
   if (zditmRt) {
     for (const [tripId, update] of zditmRt.updates) {
       const cls = classifyCancellation(update);
       if (cls.kind === "none") continue;
-      zditmCancelled.set(tripId, { partial: cls.kind === "partial", skippedCount: cls.skippedCount });
-      if (zditmCancelled.size >= MAX_IDS_PER_SOURCE) break;
+      zditmCandidates.push([tripId, { partial: cls.kind === "partial", skippedCount: cls.skippedCount }]);
     }
   }
+  const zditmCancelled = capCancelledIds(zditmCandidates);
 
-  const railCancelled = new Map<string, { partial: boolean; skippedCount: number }>();
+  const railCandidates = new Map<string, CancelMeta>();
   if (railRt) {
     for (const [key, update] of railRt.updates) {
       if (update.startDate && !allowedRailDates.has(update.startDate)) continue;
@@ -97,14 +98,18 @@ async function buildCancelledOverview(): Promise<CancelledOverviewItem[]> {
       const tripId = update.startDate && key.endsWith(`:${update.startDate}`)
         ? key.slice(0, -(update.startDate.length + 1))
         : key;
-      const existing = railCancelled.get(tripId);
+      const existing = railCandidates.get(tripId);
       // Prefer full cancellation over partial if duplicated
       if (!existing || (existing.partial && cls.kind === "full")) {
-        railCancelled.set(tripId, { partial: cls.kind === "partial", skippedCount: cls.skippedCount });
+        railCandidates.set(tripId, {
+          partial: cls.kind === "partial",
+          skippedCount: cls.skippedCount,
+          startDate: update.startDate,
+        });
       }
-      if (railCancelled.size >= MAX_IDS_PER_SOURCE) break;
     }
   }
+  const railCancelled = capCancelledIds([...railCandidates.entries()]);
 
   if (zditmCancelled.size === 0 && railCancelled.size === 0) {
     return [];
@@ -117,7 +122,7 @@ async function buildCancelledOverview(): Promise<CancelledOverviewItem[]> {
 
   const fetchTripsForSource = async (
     feedId: string | null,
-    cancelledMap: Map<string, { partial: boolean; skippedCount: number }>,
+    cancelledMap: Map<string, CancelMeta>,
     source: "zditm" | "rail",
   ): Promise<CancelledOverviewItem[]> => {
     if (!feedId || cancelledMap.size === 0) return [];
@@ -140,7 +145,6 @@ async function buildCancelledOverview(): Promise<CancelledOverviewItem[]> {
     });
 
     const items: CancelledOverviewItem[] = [];
-    const minActiveSec = clock.secondsSinceMidnight - 45 * 60;
 
     for (const row of rows) {
       const meta = cancelledMap.get(row.externalId);
@@ -149,8 +153,17 @@ async function buildCancelledOverview(): Promise<CancelledOverviewItem[]> {
       const last = row.stopTimes[row.stopTimes.length - 1];
       const firstDepSec = first?.departureSeconds ?? first?.arrivalSeconds ?? 0;
       const lastArrSec = last?.arrivalSeconds ?? last?.departureSeconds ?? firstDepSec;
-      // Pomijamy kursy zakończone ponad 45 min temu, żeby lista była aktualna
-      if (lastArrSec < minActiveSec) continue;
+      // Pomijamy kursy zakończone ponad 45 min temu (dla wczorajszych kursów kolejowych przesuwamy „teraz” o dobę)
+      const dayShift = source === "rail" ? railDayShift(meta.startDate, todayCompact) : 0;
+      if (
+        !isTripStillRelevant({
+          lastArrivalSeconds: lastArrSec,
+          nowSecondsSinceMidnight: clock.secondsSinceMidnight,
+          dayShift,
+        })
+      ) {
+        continue;
+      }
 
       const originStop = first?.stop.name ?? "";
       const destinationStop = last?.stop.name ?? null;
@@ -177,8 +190,7 @@ async function buildCancelledOverview(): Promise<CancelledOverviewItem[]> {
     fetchTripsForSource(railFeedId, railCancelled, "rail"),
   ]);
 
-  const combined = [...zditmItems, ...railItems].sort((a, b) => a.departureSeconds - b.departureSeconds);
-  return combined.slice(0, 60);
+  return sortAndLimitOverview([...zditmItems, ...railItems]);
 }
 
 /**
@@ -186,20 +198,14 @@ async function buildCancelledOverview(): Promise<CancelledOverviewItem[]> {
  * do zakładki Powiadomienia (cache 30 s + deduplikacja równoległych żądań).
  */
 export async function getActiveCancelledTripsOverview(): Promise<CancelledOverviewItem[]> {
-  const now = Date.now();
-  if (state.cached && now - state.cached.savedAt < CACHE_TTL_MS) {
-    return state.cached.data;
-  }
-  if (!state.inFlight) {
-    state.inFlight = buildCancelledOverview()
-      .then((data) => {
-        state.cached = { data, savedAt: Date.now() };
-        return data;
-      })
-      .catch(() => state.cached?.data ?? [])
-      .finally(() => {
-        state.inFlight = null;
-      });
-  }
-  return state.inFlight;
+  return getResolver().get();
+}
+
+/** Ostatni zapamiętany wynik (bez wywoływania feedów) — do odpowiedzi awaryjnych po timeoucie. */
+export function peekCancelledTripsOverviewCache(): CancelledOverviewItem[] | null {
+  return getResolver().peek();
+}
+
+function getResolver() {
+  return (globalForOverview.__pasazerCancelledOverviewResolver ??= createOverviewResolver(buildCancelledOverview));
 }
