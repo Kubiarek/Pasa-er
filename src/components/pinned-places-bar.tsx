@@ -87,8 +87,8 @@ export function AddPinnedPlaceModal({
         ]);
         if (controller.signal.aborted) return;
 
-        const next: SuggestionItem[] = [...localPois];
-        const seen = new Set(localPois.map((p) => p.label.toLowerCase()));
+        const next: SuggestionItem[] = [];
+        const seen = new Set<string>();
         if (stopsRes?.ok) {
           const sp = (await stopsRes.json()) as {
             results?: { label: string; subtitle?: string; stopName: string; isRail?: boolean; latitude?: number; longitude?: number }[];
@@ -110,6 +110,10 @@ export function AddPinnedPlaceModal({
               },
             });
           }
+        }
+        for (const p of localPois) {
+          seen.add(p.label.toLowerCase());
+          next.push(p);
         }
         if (geoRes?.ok) {
           const gp = (await geoRes.json()) as {

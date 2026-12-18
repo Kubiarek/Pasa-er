@@ -95,7 +95,8 @@ function QuickPlaceSelector({
           fetch(`/api/plan/geocode?q=${encodeURIComponent(trimmed)}`, { signal: controller.signal }).catch(() => null),
         ]);
         if (controller.signal.aborted) return;
-        const merged: RecentPlaceItem[] = [...localPois];
+        const merged: RecentPlaceItem[] = [];
+        const seenPlaceLabels = new Set<string>();
         if (stopsRes?.ok) {
           const sp = (await stopsRes.json()) as {
             results?: { label: string; subtitle?: string; stopName: string; isRail?: boolean; latitude?: number; longitude?: number }[];
@@ -112,11 +113,17 @@ function QuickPlaceSelector({
             });
           }
         }
+        for (const p of localPois) {
+          seenPlaceLabels.add(p.label.toLowerCase());
+          merged.push(p);
+        }
         if (geoRes?.ok) {
           const gp = (await geoRes.json()) as {
             results?: { label: string; subtitle: string; latitude: number; longitude: number }[];
           };
           for (const g of gp.results ?? []) {
+            if (seenPlaceLabels.has(g.label.toLowerCase())) continue;
+            seenPlaceLabels.add(g.label.toLowerCase());
             merged.push({
               label: g.label,
               subtitle: g.subtitle,

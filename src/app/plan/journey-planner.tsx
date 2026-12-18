@@ -536,33 +536,9 @@ function PlaceField({
   const instantPois = !isQuickMode ? searchSzczecinPois(trimmed) : [];
   const poiLabelSet = new Set(instantPois.map((p) => p.label.toLowerCase()));
 
-  // Zunifikowana dwuliniowa lista: 0 ms POI Szczecina + przystanki ZDiTM/PKP + adresy/sklepy Photon
+  // Zunifikowana dwuliniowa lista: przystanki ZDiTM/PKP zawsze na górze, potem popularne miejsca Szczecina i firmy/adresy
   const searchItems: DropdownItem[] = !isQuickMode
     ? [
-        ...instantPois.map((poi) => {
-          const placeObj: Place = {
-            label: poi.label,
-            subtitle: poi.subtitle,
-            latitude: poi.latitude,
-            longitude: poi.longitude,
-            kind: "place",
-          };
-          return {
-            key: `poi:${poi.id}`,
-            kind: "poi" as const,
-            label: poi.label,
-            subtitle: poi.subtitle,
-            placeObj,
-            onPick: () => {
-              onChange(placeObj);
-              setQuery("");
-              setStopSuggestions([]);
-              setAddressSuggestions([]);
-              setStatusMessage("");
-              setOpen(false);
-            },
-          };
-        }),
         ...stopSuggestions.map((item) => {
           const placeObj: Place = {
             label: item.label,
@@ -578,6 +554,30 @@ function PlaceField({
             kind: item.isRail ? ("rail" as const) : ("stop" as const),
             label: item.label,
             subtitle: item.subtitle ?? (item.isRail ? "Stacja kolejowa · Polregio / SKM / PKP IC" : "Szczecin · przystanek ZDiTM"),
+            placeObj,
+            onPick: () => {
+              onChange(placeObj);
+              setQuery("");
+              setStopSuggestions([]);
+              setAddressSuggestions([]);
+              setStatusMessage("");
+              setOpen(false);
+            },
+          };
+        }),
+        ...instantPois.map((poi) => {
+          const placeObj: Place = {
+            label: poi.label,
+            subtitle: poi.subtitle,
+            latitude: poi.latitude,
+            longitude: poi.longitude,
+            kind: "place",
+          };
+          return {
+            key: `poi:${poi.id}`,
+            kind: "poi" as const,
+            label: poi.label,
+            subtitle: poi.subtitle,
             placeObj,
             onPick: () => {
               onChange(placeObj);
