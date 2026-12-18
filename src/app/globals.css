@@ -175,3 +175,75 @@ body {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* Marker bieżącej lokalizacji użytkownika + obracana strzałka/stożek kompasu na mapie trasy */
+.user-loc-marker {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  pointer-events: none;
+}
+
+.user-loc-cone {
+  position: absolute;
+  inset: 0;
+  transform-origin: 36px 36px;
+  transition: transform 90ms linear, opacity 180ms ease;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.user-loc-pulse {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  margin-top: -12px;
+  margin-left: -12px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.35);
+  animation: pasazer-user-pulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  pointer-events: none;
+}
+
+.user-loc-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 16px;
+  height: 16px;
+  margin-top: -8px;
+  margin-left: -8px;
+  border-radius: 999px;
+  background: #2563eb;
+  border: 3px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.55), 0 1px 3px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+}
+
+@keyframes pasazer-user-pulse {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.85;
+  }
+  70% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .user-loc-pulse {
+    animation: none;
+    opacity: 0.35;
+  }
+  .user-loc-cone {
+    transition: none;
+  }
+}
+

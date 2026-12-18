@@ -1,10 +1,20 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { LayerGroup, Map as LeafletMap } from "leaflet";
+import type { Circle, LayerGroup, Map as LeafletMap, Marker } from "leaflet";
+import { Compass, LocateFixed } from "lucide-react";
 
 import { escapeHtml, formatTransitMode } from "@/lib/format";
+import {
+  buildUserLocationMarkerHtml,
+  extractCompassHeading,
+  extractGpsMovementHeading,
+  shortestAngleDelta,
+  smoothHeading,
+  unwrapAngle,
+  type OrientationLikeEvent,
+} from "@/lib/geo-heading";
 import { addDirectionArrows, routeColorForMode, type LatLngTuple } from "@/lib/map-arrows";
 import { classifyRailTrain, parseRailHeadsign } from "@/lib/rail/config";
 import type { DetailJourney } from "./journey-details-modal";
@@ -55,7 +65,18 @@ export function JourneyRouteMap({
     routes: LayerGroup;
     stops: LayerGroup;
     vehicles: LayerGroup;
+    userLocation: LayerGroup;
   } | null>(null);
+  const userMarkerRef = useRef<Marker | null>(null);
+  const userAccuracyCircleRef = useRef<Circle | null>(null);
+  const userPosRef = useRef<{ lat: number; lon: number; accuracy: number } | null>(null);
+  const smoothedHeadingRef = useRef<number | null>(null);
+  const continuousHeadingRef = useRef<number | null>(null);
+  const coneVisibleRef = useRef(false);
+  const compassActiveRef = useRef(false);
+  const receivedAbsoluteCompassRef = useRef(false);
+  const headingRafRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
   const lastBoundsPtsRef = useRef<LatLngTuple[]>([]);
   const fittedWhileVisibleRef = useRef(false);
   const onNavigateRef = useRef(onNavigate);
@@ -81,6 +102,9 @@ export function JourneyRouteMap({
     hasGtfs: false,
     hasOsrmWalk: false,
   });
+  const [userLocStatus, setUserLocStatus] = useState<"idle" | "locating" | "active" | "denied" | "unavailable">("idle");
+  const [compassStatus, setCompassStatus] = useState<"idle" | "needs-permission" | "active" | "denied">("idle");
+  const [locNotice, setLocNotice] = useState<string | null>(null);
 
   // 1. Jednorazowa inicjalizacja mapy + ResizeObserver (zero szarych kafelków przy zmianie zakładki lub obrotu tabletu!)
   useEffect(() => {
@@ -113,6 +137,7 @@ export function JourneyRouteMap({
         routes: L.layerGroup().addTo(map),
         stops: L.layerGroup().addTo(map),
         vehicles: L.layerGroup().addTo(map),
+        userLocation: L.layerGroup().addTo(map),
       };
 
       observer = new ResizeObserver((entries) => {
@@ -139,7 +164,11 @@ export function JourneyRouteMap({
     return () => {
       active = false;
       if (rafId !== null) cancelAnimationFrame(rafId);
+      if (headingRafRef.current !== null) cancelAnimationFrame(headingRafRef.current);
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       observer?.disconnect();
+      userMarkerRef.current = null;
+      userAccuracyCircleRef.current = null;
       mapRef.current?.remove();
       mapRef.current = null;
       layersRef.current = null;
@@ -535,6 +564,276 @@ export function JourneyRouteMap({
     };
   }, [journeySignature, ready, router]);
 
+  const showTempNotice = useCallback((message: string) => {
+    setLocNotice(message);
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setLocNotice(null);
+      noticeTimerRef.current = null;
+    }, 4_000);
+  }, []);
+
+  const applyHeadingToMarker = useCallback((rawHeadingDeg: number) => {
+    const prevSmoothed = smoothedHeadingRef.current;
+    const nextSmoothed = smoothHeading(prevSmoothed, rawHeadingDeg, 0.28);
+    const delta = prevSmoothed === null ? 999 : Math.abs(shortestAngleDelta(prevSmoothed, nextSmoothed));
+    if (coneVisibleRef.current && delta < 1.2) return;
+
+    smoothedHeadingRef.current = nextSmoothed;
+    const continuous = unwrapAngle(continuousHeadingRef.current, nextSmoothed);
+    continuousHeadingRef.current = continuous;
+
+    if (headingRafRef.current !== null) cancelAnimationFrame(headingRafRef.current);
+    headingRafRef.current = requestAnimationFrame(() => {
+      headingRafRef.current = null;
+      const el = userMarkerRef.current?.getElement();
+      const cone = el?.querySelector<HTMLElement>("[data-user-heading-cone]");
+      if (cone) {
+        cone.style.transform = `rotate(${continuous.toFixed(1)}deg)`;
+        cone.style.opacity = "1";
+        coneVisibleRef.current = true;
+      }
+    });
+  }, []);
+
+  const renderUserPosition = useCallback(
+    (lat: number, lon: number, accuracy: number) => {
+      const layerState = layersRef.current;
+      if (!layerState) return;
+      const { L, userLocation } = layerState;
+      const clampedAcc = Number.isFinite(accuracy) ? Math.min(Math.max(accuracy, 8), 250) : 25;
+      const accLabel = Number.isFinite(accuracy) ? ` (±${Math.round(accuracy)} m)` : "";
+
+      if (userAccuracyCircleRef.current) {
+        userAccuracyCircleRef.current.setLatLng([lat, lon]).setRadius(clampedAcc);
+      } else {
+        userAccuracyCircleRef.current = L.circle([lat, lon], {
+          radius: clampedAcc,
+          color: "#3b82f6",
+          weight: 1.5,
+          opacity: 0.38,
+          fillColor: "#3b82f6",
+          fillOpacity: 0.14,
+          interactive: false,
+        }).addTo(userLocation);
+      }
+
+      if (userMarkerRef.current) {
+        userMarkerRef.current.setLatLng([lat, lon]);
+        userMarkerRef.current.setTooltipContent(`<strong>Twoja lokalizacja</strong>${escapeHtml(accLabel)}`);
+      } else {
+        const initialHeading = continuousHeadingRef.current ?? smoothedHeadingRef.current;
+        coneVisibleRef.current = initialHeading !== null;
+        userMarkerRef.current = L.marker([lat, lon], {
+          zIndexOffset: 1000,
+          icon: L.divIcon({
+            className: "",
+            html: buildUserLocationMarkerHtml(initialHeading),
+            iconSize: [72, 72],
+            iconAnchor: [36, 36],
+          }),
+        })
+          .bindTooltip(`<strong>Twoja lokalizacja</strong>${escapeHtml(accLabel)}`, {
+            direction: "top",
+            offset: [0, -14],
+          })
+          .addTo(userLocation);
+      }
+    },
+    [],
+  );
+
+  // 4. Bieżąca lokalizacja użytkownika (niebieska kropka + okrąg dokładności; nigdy nie resetuje widoku trasy)
+  useEffect(() => {
+    if (!ready) return;
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      const t = window.setTimeout(() => setUserLocStatus("unavailable"), 0);
+      return () => window.clearTimeout(t);
+    }
+
+    let active = true;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (!active) return;
+        const { latitude, longitude, accuracy, heading, speed } = pos.coords;
+        userPosRef.current = { lat: latitude, lon: longitude, accuracy };
+        setUserLocStatus("active");
+        renderUserPosition(latitude, longitude, accuracy);
+
+        // Gdy nie mamy aktywnego kompasu z czujnika telefonu, użyj kierunku marszu/jazdy z GPS
+        if (!compassActiveRef.current) {
+          const gpsHeading = extractGpsMovementHeading({ heading, speed });
+          if (gpsHeading !== null) {
+            applyHeadingToMarker(gpsHeading);
+          }
+        }
+      },
+      (err) => {
+        if (!active) return;
+        if (err.code === err.PERMISSION_DENIED) {
+          setUserLocStatus("denied");
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 5_000, timeout: 12_000 },
+    );
+
+    return () => {
+      active = false;
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [applyHeadingToMarker, ready, renderUserPosition]);
+
+  // 5. Kompas / kierunek patrzenia telefonu (iOS webkitCompassHeading + Android deviceorientationabsolute)
+  const attachCompassListeners = useCallback(() => {
+    if (typeof window === "undefined") return () => {};
+
+    const getScreenAngle = (): number => {
+      const angle = window.screen?.orientation?.angle;
+      if (typeof angle === "number" && Number.isFinite(angle)) return angle;
+      const legacy = (window as Window & { orientation?: number }).orientation;
+      return typeof legacy === "number" && Number.isFinite(legacy) ? legacy : 0;
+    };
+
+    const handleOrientation = (rawEvent: Event) => {
+      const evt = rawEvent as DeviceOrientationEvent & OrientationLikeEvent;
+      const isAbsoluteEvent = rawEvent.type === "deviceorientationabsolute";
+      if (isAbsoluteEvent) {
+        receivedAbsoluteCompassRef.current = true;
+      } else if (receivedAbsoluteCompassRef.current && typeof evt.webkitCompassHeading !== "number") {
+        // Unikaj podwójnego odczytu na Androidzie, gdy deviceorientationabsolute już działa
+        return;
+      }
+
+      const heading = extractCompassHeading(
+        {
+          webkitCompassHeading: evt.webkitCompassHeading,
+          webkitCompassAccuracy: evt.webkitCompassAccuracy,
+          alpha: evt.alpha,
+          absolute: isAbsoluteEvent ? true : evt.absolute,
+        },
+        getScreenAngle(),
+      );
+      if (heading === null) return;
+
+      if (!compassActiveRef.current) {
+        compassActiveRef.current = true;
+        setCompassStatus("active");
+      }
+      applyHeadingToMarker(heading);
+    };
+
+    window.addEventListener("deviceorientationabsolute", handleOrientation, true);
+    window.addEventListener("deviceorientation", handleOrientation, true);
+    return () => {
+      window.removeEventListener("deviceorientationabsolute", handleOrientation, true);
+      window.removeEventListener("deviceorientation", handleOrientation, true);
+    };
+  }, [applyHeadingToMarker]);
+
+  const compassCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (!ready || typeof window === "undefined") return;
+    const OrientationCtor = (
+      window as Window & {
+        DeviceOrientationEvent?: typeof DeviceOrientationEvent & {
+          requestPermission?: () => Promise<"granted" | "denied">;
+        };
+      }
+    ).DeviceOrientationEvent;
+
+    if (!OrientationCtor) return;
+
+    if (typeof OrientationCtor.requestPermission === "function") {
+      // iOS 13+: zgoda na kompas wymaga kliknięcia użytkownika — pokazujemy kompaktowy przycisk „Kompas”
+      const t = window.setTimeout(() => setCompassStatus("needs-permission"), 0);
+      return () => {
+        window.clearTimeout(t);
+        compassCleanupRef.current?.();
+        compassCleanupRef.current = null;
+      };
+    }
+
+    const detach = attachCompassListeners();
+    compassCleanupRef.current = detach;
+    return () => {
+      detach();
+      compassCleanupRef.current = null;
+    };
+  }, [attachCompassListeners, ready]);
+
+  const requestCompassPermission = useCallback(async () => {
+    if (typeof window === "undefined") return;
+    const OrientationCtor = (
+      window as Window & {
+        DeviceOrientationEvent?: typeof DeviceOrientationEvent & {
+          requestPermission?: () => Promise<"granted" | "denied">;
+        };
+      }
+    ).DeviceOrientationEvent;
+
+    if (!OrientationCtor || typeof OrientationCtor.requestPermission !== "function") return;
+    try {
+      const result = await OrientationCtor.requestPermission();
+      if (result === "granted") {
+        compassCleanupRef.current?.();
+        compassCleanupRef.current = attachCompassListeners();
+        setCompassStatus("active");
+      } else {
+        setCompassStatus("denied");
+        showTempNotice("Brak zgody na kompas (czujnik orientacji).");
+      }
+    } catch {
+      showTempNotice("Nie udało się włączyć kompasu.");
+    }
+  }, [attachCompassListeners, showTempNotice]);
+
+  const handleLocateMe = useCallback(() => {
+    // Na iPhone jedno kliknięcie „Moja lokalizacja” od razu prosi też o kompas (wymagany gest użytkownika)
+    if (compassStatus === "needs-permission") {
+      void requestCompassPermission();
+    }
+
+    const map = mapRef.current;
+    if (userPosRef.current && map) {
+      map.flyTo([userPosRef.current.lat, userPosRef.current.lon], Math.max(map.getZoom(), 16), {
+        duration: 0.55,
+      });
+      return;
+    }
+
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setUserLocStatus("unavailable");
+      showTempNotice("Przeglądarka nie obsługuje geolokalizacji.");
+      return;
+    }
+
+    setUserLocStatus("locating");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude, accuracy } = pos.coords;
+        userPosRef.current = { lat: latitude, lon: longitude, accuracy };
+        setUserLocStatus("active");
+        renderUserPosition(latitude, longitude, accuracy);
+        if (mapRef.current) {
+          mapRef.current.flyTo([latitude, longitude], Math.max(mapRef.current.getZoom(), 16), {
+            duration: 0.55,
+          });
+        }
+      },
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          setUserLocStatus("denied");
+          showTempNotice("Brak zgody na lokalizację GPS w przeglądarce.");
+        } else {
+          setUserLocStatus("idle");
+          showTempNotice("Nie udało się ustalić Twojej pozycji GPS.");
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 5_000 },
+    );
+  }, [compassStatus, renderUserPosition, requestCompassPermission, showTempNotice]);
+
   const hasTransfers = journey.legs.length > 1;
   const hasBus = journey.legs.some((l) => !l.onDemand && l.mode !== "TRAM" && l.mode !== "TRAIN");
   const hasTram = journey.legs.some((l) => l.mode === "TRAM");
@@ -582,10 +881,56 @@ export function JourneyRouteMap({
                 : "Trasa po przystankach"}
           </span>
         </div>
+
+        {/* Przyciski lokalizacji użytkownika i kompasu (lewy dolny róg — bez kolizji z „Pełna mapa” i zoomem) */}
+        <div className="absolute bottom-3 left-3 z-400 flex flex-col items-start gap-1.5">
+          {locNotice && (
+            <span className="rounded-lg border border-(--warn-border) bg-(--bg-card)/95 px-2.5 py-1 text-[11px] font-medium text-(--warn-text) shadow-md backdrop-blur-xs">
+              {locNotice}
+            </span>
+          )}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleLocateMe}
+              aria-label="Wycentruj mapę na mojej lokalizacji"
+              title="Pokaż moją lokalizację na mapie"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-bold shadow-md backdrop-blur-xs transition ${
+                userLocStatus === "active"
+                  ? "border-[#3B82F6]/45 bg-(--bg-card)/95 text-[#60A5FA] light:text-[#1D4ED8] hover:border-[#3B82F6]"
+                  : "border-(--border-strong) bg-(--bg-card)/95 text-foreground hover:border-(--accent-border)"
+              }`}
+            >
+              <LocateFixed
+                className={`size-3.5 ${userLocStatus === "locating" ? "animate-pulse" : ""}`}
+                strokeWidth={2.1}
+              />
+              <span>{userLocStatus === "locating" ? "Szukam…" : "Gdzie jestem"}</span>
+            </button>
+            {compassStatus === "needs-permission" && (
+              <button
+                type="button"
+                onClick={() => void requestCompassPermission()}
+                aria-label="Włącz strzałkę kierunku kompasu"
+                title="Włącz strzałkę pokazującą kierunek, w który patrzysz"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-(--border-strong) bg-(--bg-card)/95 px-2.5 text-[11px] font-bold text-foreground shadow-md backdrop-blur-xs transition hover:border-[#3B82F6]"
+              >
+                <Compass className="size-3.5 text-[#60A5FA] light:text-[#1D4ED8]" strokeWidth={2.1} />
+                <span>Kompas</span>
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Zwięzła, czytelna legenda kolorów i przesiadek */}
       <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 px-1 text-[11px] text-(--text-secondary)">
+        {userLocStatus === "active" && (
+          <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+            <span className="inline-block size-2.5 rounded-full border-2 border-white bg-[#2563EB] shadow-xs" />
+            Ty{compassStatus === "active" ? " (kompas)" : ""}
+          </span>
+        )}
         {hasBus && (
           <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
             <span className="inline-block h-2 w-4 rounded-full bg-[#059669]" />

@@ -97,6 +97,7 @@ type Place = {
   latitude?: number;
   longitude?: number;
   isRail?: boolean;
+  isPoi?: boolean;
   kind: "stop" | "place" | "location";
 };
 
@@ -325,6 +326,7 @@ function PlaceField({
   favoriteStops,
   recentPlaces,
   onClearRecent,
+  biasCoord,
   disabled = false,
 }: {
   id: string;
@@ -338,6 +340,7 @@ function PlaceField({
   favoriteStops: FavoriteStopItem[];
   recentPlaces: RecentPlaceItem[];
   onClearRecent: () => void;
+  biasCoord?: [number, number] | null;
   disabled?: boolean;
 }) {
   const [query, setQuery] = useState("");
@@ -357,6 +360,8 @@ function PlaceField({
   const inputRef = useRef<HTMLInputElement>(null);
 
   const trimmed = query.trim();
+  const biasLat = biasCoord?.[0] ?? null;
+  const biasLon = biasCoord?.[1] ?? null;
   const coordKey =
     value && typeof value.latitude === "number" && typeof value.longitude === "number"
       ? `${value.latitude.toFixed(5)},${value.longitude.toFixed(5)}`
@@ -422,19 +427,23 @@ function PlaceField({
     };
   }, [trimmed]);
 
-  // Zdebouncowany geokoder Photon dla całej aglomeracji ZDiTM (280 ms + AbortController!)
+  // Zdebouncowany geokoder miejsc (firmy/POI + adresy) dla całej aglomeracji ZDiTM (280 ms + AbortController!)
   useEffect(() => {
     if (trimmed.length < 2) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setSearchingAddress(true);
       try {
-        const response = await fetch(`/api/plan/geocode?q=${encodeURIComponent(trimmed)}`, {
+        const biasQs =
+          biasLat !== null && biasLon !== null
+            ? `&lat=${biasLat.toFixed(5)}&lon=${biasLon.toFixed(5)}`
+            : "";
+        const response = await fetch(`/api/plan/geocode?q=${encodeURIComponent(trimmed)}${biasQs}`, {
           signal: controller.signal,
         });
         if (response.ok && !controller.signal.aborted) {
           const payload = (await response.json()) as {
-            results?: { label: string; subtitle: string; latitude: number; longitude: number }[];
+            results?: { label: string; subtitle: string; latitude: number; longitude: number; isPoi?: boolean }[];
           };
           setAddressSuggestions(
             (payload.results ?? []).map((item) => ({
@@ -442,6 +451,7 @@ function PlaceField({
               subtitle: item.subtitle,
               latitude: item.latitude,
               longitude: item.longitude,
+              isPoi: Boolean(item.isPoi) || undefined,
               kind: "place" as const,
             })),
           );
@@ -457,7 +467,7 @@ function PlaceField({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [trimmed]);
+  }, [biasLat, biasLon, trimmed]);
 
   const isQuickMode = trimmed.length < 2;
 
@@ -583,7 +593,7 @@ function PlaceField({
           .filter((place) => !poiLabelSet.has(place.label.toLowerCase()))
           .map((place, index) => ({
             key: `addr:${place.label}:${place.subtitle}:${index}`,
-            kind: "place" as const,
+            kind: place.isPoi ? ("poi" as const) : ("place" as const),
             label: place.label,
             subtitle: place.subtitle ?? "Aglomeracja Szczecin",
             placeObj: place,
@@ -1843,7 +1853,7 @@ export function JourneyPlanner() {
           <PlaceField
             id="planner-destination"
             roleKind="destination"
-            placeholder="Dokąd? Przystanek, ulica lub punkt…"
+            placeholder="Dokąd? Przystanek, adres, firma lub miejsce…"
             value={destination}
             onChange={handleSelectDestination}
             onPinPlace={(p) => setPinningPlace(p)}
@@ -1852,6 +1862,11 @@ export function JourneyPlanner() {
             favoriteStops={favoriteStops}
             recentPlaces={recentPlaces}
             onClearRecent={handleClearRecent}
+            biasCoord={
+              origin && typeof origin.latitude === "number" && typeof origin.longitude === "number"
+                ? [origin.latitude, origin.longitude]
+                : null
+            }
             disabled={planning}
           />
         </div>
