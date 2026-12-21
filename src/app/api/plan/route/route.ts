@@ -2,16 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
 import { isRailStopId } from "@/lib/rail/config";
-import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
+import { getRailRealtimeTripUpdates, peekRailRealtimeTripUpdatesCache } from "@/lib/rail/realtime";
 import { getRailFeedIdCached } from "@/lib/rail/shapes";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { getServiceAlerts } from "@/lib/zditm/alerts";
+import { getServiceAlerts, peekServiceAlertsCache } from "@/lib/zditm/alerts";
 import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
 import { zditm } from "@/lib/zditm/config";
 import { prewarmGtfsShapes } from "@/lib/zditm/gtfs";
-import { getLinesMeta } from "@/lib/zditm/lines-meta";
+import { getLinesMeta, peekLinesMetaCache } from "@/lib/zditm/lines-meta";
 import {
   planRaptorJourneys,
+  preloadDayTimetable,
   type PlanCursor,
   type PlannedJourney,
   type PlannerPoint,
@@ -19,12 +20,49 @@ import {
   type TimeType,
   type TravelStyle,
 } from "@/lib/zditm/raptor";
-import { getRealtimeTripUpdates } from "@/lib/zditm/realtime";
-import { formatGtfsTime, parseClockTime, parseDateKey, shiftDateKey, warsawClock, type WarsawClock } from "@/lib/zditm/service-date";
-import { getLiveVehicles, indexVehiclesByTripId } from "@/lib/zditm/vehicles";
+import { isNightHourSeconds, raceWithBudget } from "@/lib/zditm/raptor-slice";
+import { getRealtimeTripUpdates, peekRealtimeTripUpdatesCache } from "@/lib/zditm/realtime";
+import {
+  formatGtfsTime,
+  parseClockTime,
+  parseDateKey,
+  shiftDateKey,
+  warsawClock,
+  type WarsawClock,
+} from "@/lib/zditm/service-date";
+import { getLiveVehicles, indexVehiclesByTripId, peekLiveVehiclesCache } from "@/lib/zditm/vehicles";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
+
+type ZditmFeedMeta = { id: string; validUntil: Date | null };
+const FEED_CACHE_TTL_MS = 10 * 60_000;
+const globalForRouteFeed = globalThis as unknown as {
+  __pasazerZditmFeedMeta?: { data: ZditmFeedMeta | null; savedAt: number };
+};
+
+async function getZditmFeedCached(): Promise<ZditmFeedMeta | null> {
+  const cached = globalForRouteFeed.__pasazerZditmFeedMeta;
+  if (cached && cached.data && Date.now() - cached.savedAt < FEED_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  const feed = await db.transitFeed.findUnique({
+    where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
+    select: { id: true, validUntil: true },
+  });
+  if (feed) {
+    globalForRouteFeed.__pasazerZditmFeedMeta = { data: feed, savedAt: Date.now() };
+  }
+  return feed;
+}
+
+// Budżety czasu dla zewnętrznych API na trasie krytycznej planera (gdy ZDiTM/PKP przytnie,
+// używamy ostatniego cache zamiast zawieszać wyszukiwanie na 3–6,5 s).
+const RT_BUDGET_MS = 1_600;
+const RAIL_RT_BUDGET_MS = 2_000;
+const VEHICLES_BUDGET_MS = 1_600;
+const ALERTS_BUDGET_MS = 800;
+const LINES_META_BUDGET_MS = 800;
 
 type CursorBody = {
   kind: PlanCursor["kind"];
@@ -66,7 +104,56 @@ function computeNowRelative(targetDate: Date, clock: WarsawClock): number | null
   return null;
 }
 
+/**
+ * Ciche rozgrzewanie funkcji serverless, puli Postgresa, bieżącego wycinka rozkładu
+ * oraz feedów realtime, gdy użytkownik otwiera planer i wpisuje przystanki.
+ */
+export async function GET(request: NextRequest) {
+  const rl = checkRateLimit(request, "plan-route-warmup", 12, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json({ ok: false }, { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } });
+  }
+
+  const t0 = Date.now();
+  try {
+    const clock = warsawClock();
+    const feed = await getZditmFeedCached();
+    if (!feed) {
+      return NextResponse.json({ ok: false, warmed: false }, { headers: { "Cache-Control": "no-store" } });
+    }
+
+    const nowSec = clock.secondsSinceMidnight;
+    await Promise.all([
+      raceWithBudget(
+        preloadDayTimetable({
+          feedId: feed.id,
+          serviceDate: clock.date,
+          dateKey: clock.dateKey,
+          weekday: clock.weekday,
+          anchorSec: nowSec,
+          reqMinSec: nowSec - 60 * 60,
+          reqMaxSec: nowSec + 4 * 3600,
+        }),
+        4_500,
+        null,
+      ),
+      raceWithBudget(getRealtimeTripUpdates(), RT_BUDGET_MS, peekRealtimeTripUpdatesCache()),
+      raceWithBudget(getLiveVehicles(), VEHICLES_BUDGET_MS, peekLiveVehiclesCache()),
+      raceWithBudget(getServiceAlerts(), ALERTS_BUDGET_MS, peekServiceAlertsCache()),
+      raceWithBudget(getLinesMeta(), LINES_META_BUDGET_MS, peekLinesMetaCache() ?? new Map()),
+    ]);
+
+    return NextResponse.json(
+      { ok: true, warmed: true, ms: Date.now() - t0 },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch {
+    return NextResponse.json({ ok: false, warmed: false }, { headers: { "Cache-Control": "no-store" } });
+  }
+}
+
 export async function POST(request: NextRequest) {
+  const reqStartedAt = Date.now();
   const rl = checkRateLimit(request, "plan-route", 60, 60_000);
   if (!rl.allowed) {
     return NextResponse.json(
@@ -160,10 +247,7 @@ export async function POST(request: NextRequest) {
     prewarmGtfsShapes();
 
     const [feed, railFeedId] = await Promise.all([
-      db.transitFeed.findUnique({
-        where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
-        select: { id: true, validUntil: true },
-      }),
+      getZditmFeedCached(),
       effectiveIncludeTrains ? getRailFeedIdCached() : Promise.resolve(null),
     ]);
     const extraFeedIds = railFeedId ? [railFeedId] : undefined;
@@ -178,6 +262,8 @@ export async function POST(request: NextRequest) {
       triggerZditmAutoSyncIfStale();
     }
 
+    const activeFeedId = trainsOnly && railFeedId ? railFeedId : feed.id;
+    const activeExtraFeedIds = trainsOnly ? undefined : extraFeedIds;
     const nowRelative = computeNowRelative(serviceDate, clock);
     const isToday = dateKey === clock.dateKey;
 
@@ -195,19 +281,47 @@ export async function POST(request: NextRequest) {
       const cursorNowRel = computeNowRelative(cursorDateObj.date, clock);
       const cursorUseRealtime = cursorNowRel !== null;
 
-      const [realtimeSnapshot, railRealtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
-        cursorUseRealtime && !trainsOnly ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
-        cursorUseRealtime && railFeedId ? getRailRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
-        cursorUseRealtime && !trainsOnly ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
-        trainsOnly ? Promise.resolve(null) : getServiceAlerts().catch(() => null),
-        trainsOnly ? Promise.resolve(new Map()) : getLinesMeta(),
-      ]);
+      const cursorMinReq = cursor.kind.startsWith("before") ? cursorNormSec - 6 * 3600 : cursorNormSec - 60 * 60;
+      const cursorMaxReq = cursor.kind.startsWith("before") ? cursorNormSec + 90 * 60 : cursorNormSec + 6 * 3600;
+
+      // Równoległe ładowanie wycinka rozkładu z DB + wszystkich feedów z bezpiecznymi limitami czasu
+      const [preloadedTt, realtimeSnapshot, railRealtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] =
+        await Promise.all([
+          preloadDayTimetable({
+            feedId: activeFeedId,
+            extraFeedIds: activeExtraFeedIds,
+            serviceDate: cursorDateObj.date,
+            dateKey: cursorDateObj.dateKey,
+            weekday: cursorDateObj.weekday,
+            anchorSec: cursorNormSec,
+            reqMinSec: cursorMinReq,
+            reqMaxSec: cursorMaxReq,
+          }),
+          cursorUseRealtime && !trainsOnly
+            ? raceWithBudget(getRealtimeTripUpdates(), RT_BUDGET_MS, peekRealtimeTripUpdatesCache())
+            : Promise.resolve(null),
+          cursorUseRealtime && railFeedId
+            ? raceWithBudget(getRailRealtimeTripUpdates(), RAIL_RT_BUDGET_MS, peekRailRealtimeTripUpdatesCache())
+            : Promise.resolve(null),
+          cursorUseRealtime && !trainsOnly
+            ? raceWithBudget(getLiveVehicles(), VEHICLES_BUDGET_MS, peekLiveVehiclesCache())
+            : Promise.resolve(null),
+          trainsOnly
+            ? Promise.resolve(null)
+            : raceWithBudget(getServiceAlerts(), ALERTS_BUDGET_MS, peekServiceAlertsCache()),
+          trainsOnly
+            ? Promise.resolve(new Map())
+            : raceWithBudget(getLinesMeta(), LINES_META_BUDGET_MS, peekLinesMetaCache() ?? new Map()),
+        ]);
+
+      const prepMs = Date.now() - reqStartedAt;
+      const raptorStart = Date.now();
 
       const vehiclesByTripId = vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined;
       const excludeKeys = new Set(Array.isArray(cursor.excludeKeys) ? cursor.excludeKeys : []);
       const cursorShared = {
-        feedId: trainsOnly && railFeedId ? railFeedId : feed.id,
-        extraFeedIds: trainsOnly ? undefined : extraFeedIds,
+        feedId: activeFeedId,
+        extraFeedIds: activeExtraFeedIds,
         nowSeconds: clock.secondsSinceMidnight,
         origin: body.origin,
         destination: body.destination,
@@ -233,6 +347,7 @@ export async function POST(request: NextRequest) {
             : undefined;
         return planRaptorJourneys({
           ...cursorShared,
+          timetable: targetDay.dateKey === cursorDateObj.dateKey ? preloadedTt : undefined,
           serviceDate: targetDay.date,
           dateKey: targetDay.dateKey,
           weekday: targetDay.weekday,
@@ -304,44 +419,99 @@ export async function POST(request: NextRequest) {
         };
       });
 
-      return NextResponse.json({
-        source: zditm.agency,
-        date: dateKey,
-        time: formatGtfsTime(afterSeconds),
-        timeType,
-        direction,
-        mode: travelStyle,
-        showMore,
-        isToday,
-        nowSeconds: clock.secondsSinceMidnight,
-        realtimeAvailable: trainsOnly ? railRealtimeSnapshot !== null : realtimeSnapshot !== null || railRealtimeSnapshot !== null,
-        realtimeFetchedAt: (trainsOnly ? railRealtimeSnapshot?.fetchedAt : realtimeSnapshot?.fetchedAt ?? railRealtimeSnapshot?.fetchedAt) ?? null,
-        skippedCancelledCount: cursorResult.skippedCancelledCount,
-        cancelledTrips: cursorResult.cancelledTrips,
-        walkingOption: cursorResult.walkingOption,
-        journeys: annotatedCursorJourneys,
-        isCursorBatch: true,
-        hasMore: annotatedCursorJourneys.length > 0,
-        origin: body.origin,
-        destination: body.destination,
-        message: null,
-      });
+      const raptorMs = Date.now() - raptorStart;
+      const totalMs = Date.now() - reqStartedAt;
+
+      return NextResponse.json(
+        {
+          source: zditm.agency,
+          date: dateKey,
+          time: formatGtfsTime(afterSeconds),
+          timeType,
+          direction,
+          mode: travelStyle,
+          showMore,
+          isToday,
+          nowSeconds: clock.secondsSinceMidnight,
+          realtimeAvailable: trainsOnly ? railRealtimeSnapshot !== null : realtimeSnapshot !== null || railRealtimeSnapshot !== null,
+          realtimeFetchedAt: (trainsOnly ? railRealtimeSnapshot?.fetchedAt : realtimeSnapshot?.fetchedAt ?? railRealtimeSnapshot?.fetchedAt) ?? null,
+          skippedCancelledCount: cursorResult.skippedCancelledCount,
+          cancelledTrips: cursorResult.cancelledTrips,
+          walkingOption: cursorResult.walkingOption,
+          journeys: annotatedCursorJourneys,
+          isCursorBatch: true,
+          hasMore: annotatedCursorJourneys.length > 0,
+          origin: body.origin,
+          destination: body.destination,
+          message: null,
+        },
+        {
+          headers: {
+            "Server-Timing": `prep;dur=${prepMs}, raptor;dur=${raptorMs}, total;dur=${totalMs}`,
+          },
+        },
+      );
     }
 
     // --- BAZOWE WYSZUKIWANIE ---
+    const isNightSearch = isNightHourSeconds(afterSeconds);
+    const baseWindowMin = trainsOnly
+      ? 240
+      : isNightSearch
+        ? 240
+        : effectiveIncludeTrains
+          ? 210
+          : timeType === "arrive"
+            ? 180
+            : 120;
+    const baseReqMin =
+      timeType === "arrive" || direction === "earlier"
+        ? afterSeconds - Math.max(baseWindowMin, 240) * 60
+        : afterSeconds - 60 * 60;
+    const baseReqMax =
+      timeType === "arrive"
+        ? afterSeconds + 5 * 3600
+        : afterSeconds + Math.max(baseWindowMin, 300) * 60;
+
     const useRealtime = nowRelative !== null;
-    const [realtimeSnapshot, railRealtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] = await Promise.all([
-      useRealtime && !trainsOnly ? getRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
-      useRealtime && railFeedId ? getRailRealtimeTripUpdates().catch(() => null) : Promise.resolve(null),
-      useRealtime && !trainsOnly ? getLiveVehicles().catch(() => null) : Promise.resolve(null),
-      trainsOnly ? Promise.resolve(null) : getServiceAlerts().catch(() => null),
-      trainsOnly ? Promise.resolve(new Map()) : getLinesMeta(),
-    ]);
+    // Równoległe załadowanie wycinka rozkładu z DB + feedów realtime (każdy zewnętrzny feed z twardym budżetem czasu!)
+    const [preloadedTt, realtimeSnapshot, railRealtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] =
+      await Promise.all([
+        preloadDayTimetable({
+          feedId: activeFeedId,
+          extraFeedIds: activeExtraFeedIds,
+          serviceDate,
+          dateKey,
+          weekday,
+          anchorSec: afterSeconds,
+          reqMinSec: baseReqMin,
+          reqMaxSec: baseReqMax,
+        }),
+        useRealtime && !trainsOnly
+          ? raceWithBudget(getRealtimeTripUpdates(), RT_BUDGET_MS, peekRealtimeTripUpdatesCache())
+          : Promise.resolve(null),
+        useRealtime && railFeedId
+          ? raceWithBudget(getRailRealtimeTripUpdates(), RAIL_RT_BUDGET_MS, peekRailRealtimeTripUpdatesCache())
+          : Promise.resolve(null),
+        useRealtime && !trainsOnly
+          ? raceWithBudget(getLiveVehicles(), VEHICLES_BUDGET_MS, peekLiveVehiclesCache())
+          : Promise.resolve(null),
+        trainsOnly
+          ? Promise.resolve(null)
+          : raceWithBudget(getServiceAlerts(), ALERTS_BUDGET_MS, peekServiceAlertsCache()),
+        trainsOnly
+          ? Promise.resolve(new Map())
+          : raceWithBudget(getLinesMeta(), LINES_META_BUDGET_MS, peekLinesMetaCache() ?? new Map()),
+      ]);
+
+    const prepMs = Date.now() - reqStartedAt;
+    const raptorStart = Date.now();
 
     const vehiclesByTripId = vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined;
     const sharedArgs = {
-      feedId: trainsOnly && railFeedId ? railFeedId : feed.id,
-      extraFeedIds: trainsOnly ? undefined : extraFeedIds,
+      feedId: activeFeedId,
+      extraFeedIds: activeExtraFeedIds,
+      timetable: preloadedTt,
       serviceDate,
       dateKey,
       weekday,
@@ -365,7 +535,7 @@ export async function POST(request: NextRequest) {
       direction,
       mode: travelStyle,
       showMore,
-      windowMinutes: trainsOnly ? 240 : effectiveIncludeTrains ? 210 : undefined,
+      windowMinutes: trainsOnly ? 240 : isNightSearch ? 240 : effectiveIncludeTrains ? 210 : undefined,
     });
 
     const isSamePlace = result.journeys.length === 0 && result.walkingOption !== null && result.walkingOption.meters < 120;
@@ -386,7 +556,7 @@ export async function POST(request: NextRequest) {
         direction,
         mode: travelStyle,
         showMore,
-        windowMinutes: trainsOnly ? 480 : 300,
+        windowMinutes: trainsOnly ? 480 : isNightSearch ? 420 : 300,
       });
       if (widened.journeys.length > result.journeys.length) {
         result = widened;
@@ -397,10 +567,14 @@ export async function POST(request: NextRequest) {
     const earliestMainDep = result.journeys
       .filter((j) => j.earlierByMinutes === undefined)
       .reduce((min, j) => Math.min(min, j.totalDepartureSeconds), Number.MAX_SAFE_INTEGER);
+    const maxPrimaryWaitSec = isNightSearch ? 65 * 60 : 25 * 60;
     const primaryWaitTooLong =
       !isSamePlace &&
       (result.journeys.length === 0 ||
-        (timeType === "depart" && direction === "later" && Number.isFinite(earliestMainDep) && earliestMainDep - afterSeconds > 25 * 60));
+        (timeType === "depart" &&
+          direction === "later" &&
+          Number.isFinite(earliestMainDep) &&
+          earliestMainDep - afterSeconds > maxPrimaryWaitSec));
 
     if (!trainsOnly && !showMore && travelStyle !== "relaxed" && primaryWaitTooLong && result.originStopsCount > 0 && result.destinationStopsCount > 0) {
       const expanded = await planRaptorJourneys({
@@ -522,42 +696,52 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({
-      source: zditm.agency,
-      date: dateKey,
-      autoRolledToNextDay,
-      time: formatGtfsTime(afterSeconds),
-      timeType,
-      direction,
-      mode: travelStyle,
-      showMore,
-      filters,
-      trainsAutoEnabled: endpointIsRail && body.filters?.includeTrains !== true,
-      isToday,
-      nowRelativeToServiceDate: nowRelative,
-      nowSeconds: clock.secondsSinceMidnight,
-      realtimeAvailable: trainsOnly ? railRealtimeSnapshot !== null : realtimeSnapshot !== null,
-      realtimeFetchedAt: trainsOnly ? (railRealtimeSnapshot?.fetchedAt ?? null) : (realtimeSnapshot?.fetchedAt ?? null),
-      skippedCancelledCount: result.skippedCancelledCount,
-      cancelledTrips: result.cancelledTrips,
-      walkingOption: result.walkingOption,
-      arriveMissed,
-      earliestPossibleArrivalTime,
-      earliestLateByMinutes,
-      canMakeItInRush,
-      origin: body.origin,
-      destination: body.destination,
-      journeys: result.journeys,
-      message: result.journeys.length
-        ? null
-        : isSamePlace
-          ? "Punkt początkowy i docelowy znajdują się w tym samym miejscu — nie potrzebujesz komunikacji miejskiej."
-          : timeType === "arrive"
-            ? `Nie znaleźliśmy żadnego połączenia w pobliżu godziny ${formatGtfsTime(afterSeconds)}. Zmień godzinę albo dzień podróży.`
-            : travelStyle === "relaxed"
-              ? "Brak spokojnego połączenia z dużym zapasem w tym oknie. Przełącz na tryb optymalny albo zmień godzinę."
-              : "Nie znaleźliśmy połączenia w tym czasie. Spróbuj zmienić godzinę albo włącz „Więcej opcji i dojść”.",
-    });
+    const raptorMs = Date.now() - raptorStart;
+    const totalMs = Date.now() - reqStartedAt;
+
+    return NextResponse.json(
+      {
+        source: zditm.agency,
+        date: dateKey,
+        autoRolledToNextDay,
+        time: formatGtfsTime(afterSeconds),
+        timeType,
+        direction,
+        mode: travelStyle,
+        showMore,
+        filters,
+        trainsAutoEnabled: endpointIsRail && body.filters?.includeTrains !== true,
+        isToday,
+        nowRelativeToServiceDate: nowRelative,
+        nowSeconds: clock.secondsSinceMidnight,
+        realtimeAvailable: trainsOnly ? railRealtimeSnapshot !== null : realtimeSnapshot !== null,
+        realtimeFetchedAt: trainsOnly ? (railRealtimeSnapshot?.fetchedAt ?? null) : (realtimeSnapshot?.fetchedAt ?? null),
+        skippedCancelledCount: result.skippedCancelledCount,
+        cancelledTrips: result.cancelledTrips,
+        walkingOption: result.walkingOption,
+        arriveMissed,
+        earliestPossibleArrivalTime,
+        earliestLateByMinutes,
+        canMakeItInRush,
+        origin: body.origin,
+        destination: body.destination,
+        journeys: result.journeys,
+        message: result.journeys.length
+          ? null
+          : isSamePlace
+            ? "Punkt początkowy i docelowy znajdują się w tym samym miejscu — nie potrzebujesz komunikacji miejskiej."
+            : timeType === "arrive"
+              ? `Nie znaleźliśmy żadnego połączenia w pobliżu godziny ${formatGtfsTime(afterSeconds)}. Zmień godzinę albo dzień podróży.`
+              : travelStyle === "relaxed"
+                ? "Brak spokojnego połączenia z dużym zapasem w tym oknie. Przełącz na tryb optymalny albo zmień godzinę."
+                : "Nie znaleźliśmy połączenia w tym czasie. Spróbuj zmienić godzinę albo włącz „Więcej opcji i dojść”.",
+      },
+      {
+        headers: {
+          "Server-Timing": `prep;dur=${prepMs}, raptor;dur=${raptorMs}, total;dur=${totalMs}`,
+        },
+      },
+    );
   } catch {
     return NextResponse.json({ error: "Nie udało się zaplanować podróży." }, { status: 502 });
   }

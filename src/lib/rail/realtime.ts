@@ -180,3 +180,9 @@ export async function getRailRealtimeTripUpdates(): Promise<RealtimeTripSnapshot
 
   return state.inFlight;
 }
+
+/** Zwraca ostatni zapisany snapshot GTFS-RT kolei bez blokowania (do fallbacku przy limicie czasu). */
+export function peekRailRealtimeTripUpdatesCache(): RealtimeTripSnapshot | null {
+  if (!state.cached) return null;
+  return Date.now() - state.cached.savedAt < STALE_TTL_MS ? state.cached.data : null;
+}

@@ -240,6 +240,12 @@ export async function getServiceAlerts(): Promise<AlertsSnapshot> {
   return state.inFlight;
 }
 
+/** Zwraca ostatnie zapisane komunikaty ZDiTM bez blokowania. */
+export function peekServiceAlertsCache(): AlertsSnapshot | null {
+  if (!state.cached) return null;
+  return Date.now() - state.cached.savedAt < STALE_TTL_MS ? state.cached.data : null;
+}
+
 /**
  * Zwraca listę alertów ZDiTM, które dotyczą wskazanych linii, tras lub przystanków.
  */

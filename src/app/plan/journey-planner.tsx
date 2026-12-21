@@ -1021,6 +1021,19 @@ export function JourneyPlanner() {
     return () => window.removeEventListener("pasazer:reset-planner", onReset);
   }, []);
 
+  // Ciche rozgrzanie serverless /api/plan/route (DB + bieżący wycinek rozkładu + RT) podczas wpisywania trasy
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    // Jeśli URL już niesie gotową trasę (?from=...&to=...), od razu leci pełny POST — nie dubluj warmupem
+    if (params.get("from") && params.get("to")) return;
+    const w = window as Window & { __pasazerLastRouteWarmupAt?: number };
+    const now = Date.now();
+    if (w.__pasazerLastRouteWarmupAt && now - w.__pasazerLastRouteWarmupAt < 120_000) return;
+    w.__pasazerLastRouteWarmupAt = now;
+    void fetch("/api/plan/route?warmup=1", { cache: "no-store" }).catch(() => {});
+  }, []);
+
   useEffect(() => {
     historyRef.current = history;
   }, [history]);

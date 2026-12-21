@@ -198,6 +198,12 @@ export async function getLiveVehicles(): Promise<LiveVehiclesSnapshot> {
   return state.inFlight;
 }
 
+/** Zwraca ostatni zapisany snapshot pojazdów ZDiTM bez blokowania. */
+export function peekLiveVehiclesCache(): LiveVehiclesSnapshot | null {
+  if (!state.cached) return null;
+  return Date.now() - state.cached.savedAt < STALE_TTL_MS ? state.cached.data : null;
+}
+
 /**
  * Tworzy mapę `trip.gtfs_id -> podsumowanie pojazdu na żywo` (zatłoczenie,
  * biletomat, niska podłoga) do szybkiego podpinania w planerze i na tablicach odjazdów.

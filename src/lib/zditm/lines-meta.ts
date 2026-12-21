@@ -91,6 +91,11 @@ export async function getLinesMeta(): Promise<Map<string, LineMeta>> {
   return state.inFlight;
 }
 
+/** Zwraca zapamiętane metadane linii ZDiTM bez blokowania. */
+export function peekLinesMetaCache(): Map<string, LineMeta> | null {
+  return state.cached?.map ?? null;
+}
+
 /**
  * Sprawdza, czy dana linia działa w formule „transport na żądanie” (na telefon).
  * Korzysta z oficjalnej flagi `on_demand` z API v2 ZDiTM z bezpiecznym fallbackiem

@@ -137,6 +137,12 @@ export async function getRealtimeTripUpdates(): Promise<RealtimeTripSnapshot> {
   return state.inFlight;
 }
 
+/** Zwraca ostatni zapisany snapshot GTFS-RT bez blokowania (do fallbacku przy przekroczeniu budżetu czasu). */
+export function peekRealtimeTripUpdatesCache(): RealtimeTripSnapshot | null {
+  if (!state.cached) return null;
+  return Date.now() - state.cached.savedAt < STALE_TTL_MS ? state.cached.data : null;
+}
+
 /**
  * Pełne odwołanie kursu: flaga CANCELED albo pominięte (SKIPPED) wszystkie przystanki.
  * Pojedyncze pominięcia to objazd/skrócenie — kurs nadal jedzie. Spójne z /api/zditm/trip-status.
