@@ -143,6 +143,7 @@ function StationPickerInput({
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const committedRef = useRef(false);
   const blurTimerRef = useRef<number | null>(null);
 
@@ -176,7 +177,11 @@ function StationPickerInput({
 
   const commitTypedStation = () => {
     const q = normalizeSearchText(query);
-    if (!q) return;
+    if (!q) {
+      onSelect("");
+      setQuery("");
+      return;
+    }
     const exact = stations.find((s) => normalizeSearchText(s.name) === q);
     const picked = exact ?? filtered[0];
     if (picked) {
@@ -196,6 +201,7 @@ function StationPickerInput({
       >
         <TrainFront className="size-4 shrink-0 text-[#EA580C]" strokeWidth={2} />
         <input
+          ref={inputRef}
           type="text"
           disabled={disabled}
           value={displayValue}
@@ -231,10 +237,30 @@ function StationPickerInput({
             if (disabled) return;
             committedRef.current = false;
             setQuery(e.target.value);
+            if (!e.target.value.trim()) onSelect("");
             setOpen(true);
           }}
           className="min-w-0 flex-1 bg-transparent text-sm font-medium text-foreground outline-none placeholder:text-(--text-muted) disabled:cursor-not-allowed"
         />
+        {displayValue.trim().length > 0 && !disabled && (
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+              committedRef.current = true;
+              setQuery("");
+              onSelect("");
+              setOpen(true);
+              triggerHaptic("light");
+              inputRef.current?.focus();
+            }}
+            aria-label={`Wyczyść pole: ${label}`}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg text-(--text-muted) transition hover:bg-(--bg-hover) hover:text-foreground"
+          >
+            <X className="size-3.5" strokeWidth={2.2} />
+          </button>
+        )}
       </div>
       {isOpen && filtered.length > 0 && (
         <ul className="absolute inset-x-0 top-full z-30 mt-1 max-h-56 divide-y divide-(--border-subtle) overflow-y-auto rounded-xl border border-(--border-strong) bg-(--bg-card) shadow-xl">
@@ -266,9 +292,9 @@ export function RailHub() {
   const [tab, setTab] = useState<RailTab>("search");
   const [stations, setStations] = useState<RailStationSummary[]>([]);
 
-  // Wyszukiwarka połączeń kolejowych
-  const [fromStation, setFromStation] = useState("Szczecin Główny");
-  const [toStation, setToStation] = useState("Stargard");
+  // Wyszukiwarka połączeń kolejowych (domyślnie puste pola — użytkownik wpisuje stację albo wybiera szybki korytarz)
+  const [fromStation, setFromStation] = useState("");
+  const [toStation, setToStation] = useState("");
   const [todayKey, setTodayKey] = useState("");
   const [tomorrowKey, setTomorrowKey] = useState("");
   const [dayAfterKey, setDayAfterKey] = useState("");
@@ -784,7 +810,7 @@ export function RailHub() {
               />
               <button
                 type="button"
-                disabled={searching}
+                disabled={searching || (!fromStation.trim() && !toStation.trim())}
                 onClick={() => {
                   if (searching) return;
                   const a = fromStation;
@@ -848,9 +874,11 @@ export function RailHub() {
               </button>
               <button
                 type="button"
-                disabled={searching}
+                disabled={searching || !fromStation.trim() || !toStation.trim()}
                 onClick={() => void searchRail()}
-                className="ml-auto inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#EA580C] px-4 text-xs font-bold text-white transition hover:bg-[#C2410C] disabled:cursor-wait disabled:opacity-70"
+                className={`ml-auto inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#EA580C] px-4 text-xs font-bold text-white transition hover:bg-[#C2410C] disabled:opacity-50 ${
+                  searching ? "disabled:cursor-wait" : "disabled:cursor-not-allowed"
+                }`}
               >
                 {searching ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
                 <span>{searching ? "Szukam…" : "Szukaj pociągu"}</span>
