@@ -364,7 +364,7 @@ export function JourneyRouteMap({
         }
       });
 
-      // Pinezki startu (A) i celu (B)
+      // Pinezki startu i celu (ikony pinezek zamiast liter A/B, które w Szczecinie mylą się z autobusami pośpiesznymi A i B!)
       const firstStop = activeJourney.legs[0]?.stops?.[0];
       const startPt: LatLngTuple | null =
         originLat !== null && originLon !== null
@@ -377,13 +377,18 @@ export function JourneyRouteMap({
         L.marker(startPt, {
           icon: L.divIcon({
             className: "",
-            html: `<div style="display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;background:#1f7a5a;color:#fff;font-weight:800;font-size:12px;border:2.5px solid #fff;box-shadow:0 4px 12px rgba(20,33,29,0.34);">A</div>`,
-            iconSize: [28, 28],
-            iconAnchor: [14, 14],
+            html: `<div style="width:28px;height:34px;filter:drop-shadow(0 3px 6px rgba(15,23,42,0.42));">
+              <svg width="28" height="34" viewBox="0 0 28 34" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <path d="M14 2C7.925 2 3 6.925 3 13c0 7.65 9.1 17.55 10.22 18.74a1.06 1.06 0 0 0 1.56 0C15.9 30.55 25 20.65 25 13 25 6.925 20.075 2 14 2Z" fill="#059669" stroke="#ffffff" stroke-width="2.2"/>
+                <circle cx="14" cy="13" r="4.5" fill="#ffffff"/>
+              </svg>
+            </div>`,
+            iconSize: [28, 34],
+            iconAnchor: [14, 32],
           }),
           zIndexOffset: 650,
         })
-          .bindTooltip(`<strong>Start:</strong> ${escapeHtml(originLabel)}`, { direction: "top", offset: [0, -12] })
+          .bindTooltip(`<strong>Start:</strong> ${escapeHtml(originLabel)}`, { direction: "top", offset: [0, -28] })
           .addTo(stops);
       }
 
@@ -400,13 +405,18 @@ export function JourneyRouteMap({
         L.marker(endPt, {
           icon: L.divIcon({
             className: "",
-            html: `<div style="display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:999px;background:#14211d;color:#fff;font-weight:800;font-size:12px;border:2.5px solid #fff;box-shadow:0 4px 12px rgba(20,33,29,0.38);">B</div>`,
-            iconSize: [28, 28],
-            iconAnchor: [14, 14],
+            html: `<div style="width:28px;height:34px;filter:drop-shadow(0 3px 6px rgba(15,23,42,0.48));">
+              <svg width="28" height="34" viewBox="0 0 28 34" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <path d="M14 2C7.925 2 3 6.925 3 13c0 7.65 9.1 17.55 10.22 18.74a1.06 1.06 0 0 0 1.56 0C15.9 30.55 25 20.65 25 13 25 6.925 20.075 2 14 2Z" fill="#111827" stroke="#ffffff" stroke-width="2.2"/>
+                <path d="M10.5 8.5v9.5M10.5 9.2h6.8l-1.4 2.4 1.4 2.4h-6.8" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>`,
+            iconSize: [28, 34],
+            iconAnchor: [14, 32],
           }),
           zIndexOffset: 650,
         })
-          .bindTooltip(`<strong>Cel:</strong> ${escapeHtml(destinationLabel)}`, { direction: "top", offset: [0, -12] })
+          .bindTooltip(`<strong>Cel:</strong> ${escapeHtml(destinationLabel)}`, { direction: "top", offset: [0, -28] })
           .addTo(stops);
       }
 
@@ -509,7 +519,14 @@ export function JourneyRouteMap({
         const response = await fetch("/api/zditm/vehicles", { cache: "no-store" });
         if (!active || !response.ok || !layersRef.current) return;
         const payload = (await response.json()) as { vehicles: LiveVehicle[] };
-        const matched = payload.vehicles.filter((v) => v.tripId && tripIds.has(v.tripId));
+        const matchedByTrip = new Map<string, LiveVehicle>();
+        for (const v of payload.vehicles) {
+          if (!v.tripId || !tripIds.has(v.tripId)) continue;
+          if (!matchedByTrip.has(v.tripId)) {
+            matchedByTrip.set(v.tripId, v);
+          }
+        }
+        const matched = [...matchedByTrip.values()];
 
         const { L, vehicles } = layersRef.current;
         vehicles.clearLayers();
@@ -520,6 +537,7 @@ export function JourneyRouteMap({
         for (const vehicle of matched) {
           const delayed = (vehicle.delayMinutes ?? 0) > 0;
           const tram = vehicle.mode === "TRAM";
+          const fast = !tram && /^[A-G]$/i.test(vehicle.line.trim());
           const safeLine = escapeHtml(vehicle.line);
           const safeMode = escapeHtml(formatTransitMode(vehicle.mode));
           const safeHeadsign = escapeHtml(vehicle.headsign ?? "");
@@ -535,7 +553,7 @@ export function JourneyRouteMap({
           L.marker([vehicle.position.latitude, vehicle.position.longitude], {
             icon: L.divIcon({
               className: "",
-              html: `<span class="vehicle-marker ${tram ? "vehicle-marker--tram" : ""} ${delayed ? "vehicle-marker--delayed" : ""}" style="box-shadow:0 0 0 4px rgba(41,114,90,0.28),0 4px 12px rgba(20,33,29,0.35);">${safeLine}</span>`,
+              html: `<span class="vehicle-marker ${tram ? "vehicle-marker--tram" : fast ? "vehicle-marker--fast" : ""} ${delayed ? "vehicle-marker--delayed" : ""}" style="position:relative;box-shadow:0 0 0 4px rgba(16,185,129,0.28),0 4px 12px rgba(15,23,42,0.42);">${safeLine}<span style="position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:999px;background:#10b981;border:1.5px solid #ffffff;"></span></span>`,
               iconSize: [34, 34],
               iconAnchor: [17, 17],
             }),
