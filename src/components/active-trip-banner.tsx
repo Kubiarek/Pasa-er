@@ -24,9 +24,13 @@ import {
   computeJourneyEpochMs,
   computeTripLiveProgress,
   DEFAULT_NOTIFICATION_PREFS,
+  isTripExpired,
+  pruneExpiredTrips,
   readActiveTrip,
   readNotificationPrefs,
   readPlannedTrips,
+  recordActiveTripFinalDelay,
+  recordPlannedTripFinalDelays,
   removePlannedTrip,
   startActiveTrip,
   stopActiveTrip,
@@ -155,10 +159,12 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
 
   useEffect(() => {
     const sync = () => {
-      setTrip(readActiveTrip());
-      setPlannedTrips(readPlannedTrips());
+      const now = Date.now();
+      pruneExpiredTrips(now);
+      setTrip(readActiveTrip(now));
+      setPlannedTrips(readPlannedTrips(now));
       setPrefs(readNotificationPrefs());
-      setNowMs(Date.now());
+      setNowMs(now);
     };
     const t = window.setTimeout(sync, 0);
     const u1 = subscribeActiveTrip(() => {
@@ -170,7 +176,11 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
     });
     const u2 = subscribePlannedTrips(() => setPlannedTrips(readPlannedTrips()));
     const u3 = subscribeNotificationPrefs(() => setPrefs(readNotificationPrefs()));
-    const clock = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    const clock = window.setInterval(() => {
+      const now = Date.now();
+      pruneExpiredTrips(now);
+      setNowMs(now);
+    }, 15_000);
     return () => {
       window.clearTimeout(t);
       u1();
@@ -381,14 +391,23 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
 
         if (!active) return;
 
-        // Dokładna weryfikacja odwołania KONKRETNYCH etapów aktywnej podróży
+        // Dokładna weryfikacja odwołania KONKRETNYCH etapów aktywnej podróży + fallback opóźnienia z GTFS-RT
         const nextCancelledIds: string[] = [];
+        const byTrip = new Map<string, { delaySeconds: number | null; line: string }>();
+        const delayMap: Record<string, number | null> = {};
+        let hasLiveTelemetry = false;
+
         if (statusRes?.ok) {
           const sp = (await statusRes.json()) as {
             statuses?: Record<string, { cancelled?: boolean; delaySeconds?: number | null }>;
           };
           trip.journey.legs.forEach((leg, legIdx) => {
             const st = sp.statuses?.[leg.tripExternalId];
+            if (typeof st?.delaySeconds === "number" && Number.isFinite(st.delaySeconds)) {
+              hasLiveTelemetry = true;
+              byTrip.set(leg.tripExternalId, { delaySeconds: st.delaySeconds, line: leg.line });
+              delayMap[leg.tripExternalId] = st.delaySeconds;
+            }
             if (st?.cancelled) {
               nextCancelledIds.push(leg.tripExternalId);
               if (prefs.warnOnCancelled) {
@@ -429,17 +448,13 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
           }
         }
 
-        const byTrip = new Map<string, { delaySeconds: number | null; line: string }>();
-        const delayMap: Record<string, number | null> = {};
-        let hasLiveTelemetry = false;
-
         if (vehiclesRes?.ok) {
           hasLiveTelemetry = true;
           const vp = (await vehiclesRes.json()) as {
             vehicles?: { tripId: string | null; delaySeconds: number | null; line: string }[];
           };
           for (const v of vp.vehicles ?? []) {
-            if (v.tripId) {
+            if (v.tripId && (v.delaySeconds !== null || !(v.tripId in delayMap))) {
               byTrip.set(v.tripId, { delaySeconds: v.delaySeconds, line: v.line });
               delayMap[v.tripId] = v.delaySeconds;
             }
@@ -454,14 +469,22 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
           for (const t of rp.trains ?? []) {
             if (t.tripId) {
               const delaySec = t.delayMinutes === null ? null : t.delayMinutes * 60;
-              byTrip.set(t.tripId, { delaySeconds: delaySec, line: t.line });
-              delayMap[t.tripId] = delaySec;
+              if (delaySec !== null || !(t.tripId in delayMap)) {
+                byTrip.set(t.tripId, { delaySeconds: delaySec, line: t.line });
+                delayMap[t.tripId] = delaySec;
+              }
             }
           }
         }
 
         if (hasLiveTelemetry) {
           setLiveDelayByTripId(delayMap);
+
+          const lastLeg = trip.journey.legs[trip.journey.legs.length - 1];
+          const finalLegDelay = lastLeg ? (delayMap[lastLeg.tripExternalId] ?? null) : null;
+          if (typeof finalLegDelay === "number" && finalLegDelay > 0) {
+            recordActiveTripFinalDelay(finalLegDelay);
+          }
 
           if (prefs.warnOnTransferRisk) {
             for (let i = 0; i < trip.journey.legs.length - 1; i += 1) {
@@ -514,6 +537,11 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
         .filter((p) => p.departureEpochMs - now <= leadMs && p.departureEpochMs - now >= -15 * 60_000)
         .slice(0, 3);
 
+      // Śledź także aktualnie trwające lub kończące się zaplanowane podróże, żeby odnotować ewentualne duże opóźnienie (> 30 min)
+      const inProgressForDelay = plannedTrips
+        .filter((p) => p.departureEpochMs <= now && !isTripExpired(p, now))
+        .slice(0, 4);
+
       for (const p of inWindow) {
         const minsUntil = Math.max(0, Math.round((p.departureEpochMs - now) / 60_000));
         const linesLabel = p.journey.legs.map((l) => l.line).join(" → ");
@@ -529,20 +557,31 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
         );
       }
 
-      if (inWindow.length > 0 && (prefs.warnOnCancelled || prefs.warnOnDisruptions)) {
+      const statusTargetsMap = new Map<string, PlannedTrip>();
+      if (prefs.warnOnCancelled) {
+        for (const p of inWindow) statusTargetsMap.set(p.id, p);
+      }
+      for (const p of inProgressForDelay) {
+        statusTargetsMap.set(p.id, p);
+      }
+      const statusTargets = [...statusTargetsMap.values()];
+      const needsAlerts =
+        inWindow.length > 0 &&
+        prefs.warnOnDisruptions &&
+        inWindow.some((p) => p.journey.legs.some((l) => l.mode !== "TRAIN"));
+
+      if (statusTargets.length > 0 || needsAlerts) {
         try {
-          const allLegQueries = inWindow.flatMap((p) =>
+          const allLegQueries = statusTargets.flatMap((p) =>
             p.journey.legs.map((l) => ({
               tripId: l.tripExternalId,
               mode: l.mode,
               serviceDate: p.journey.serviceDate,
             })),
           );
-          const needsAlerts =
-            prefs.warnOnDisruptions && inWindow.some((p) => p.journey.legs.some((l) => l.mode !== "TRAIN"));
 
           const [statusRes, alertsRes] = await Promise.all([
-            prefs.warnOnCancelled && allLegQueries.length > 0
+            allLegQueries.length > 0
               ? fetch("/api/zditm/trip-status", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
@@ -556,8 +595,20 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
           if (!active) return;
 
           const statuses = statusRes?.ok
-            ? ((await statusRes.json()) as { statuses?: Record<string, { cancelled?: boolean }> }).statuses ?? {}
+            ? ((await statusRes.json()) as {
+                statuses?: Record<string, { cancelled?: boolean; delaySeconds?: number | null }>;
+              }).statuses ?? {}
             : {};
+          const plannedDelayMap: Record<string, number | null> = {};
+          for (const [id, st] of Object.entries(statuses)) {
+            if (typeof st?.delaySeconds === "number" && Number.isFinite(st.delaySeconds)) {
+              plannedDelayMap[id] = st.delaySeconds;
+            }
+          }
+          if (Object.keys(plannedDelayMap).length > 0) {
+            recordPlannedTripFinalDelays(plannedDelayMap);
+          }
+
           const alertsList = alertsRes?.ok
             ? ((await alertsRes.json()) as { alerts?: { id: string; header: string; lines?: string[] }[] }).alerts ?? []
             : [];

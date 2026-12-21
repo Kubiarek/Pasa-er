@@ -26,9 +26,11 @@ import {
   canStartActiveTripNow,
   DEFAULT_NOTIFICATION_PREFS,
   journeyIdentityKey,
+  pruneExpiredTrips,
   readActiveTrip,
   readNotificationPrefs,
   readPlannedTrips,
+  recordPlannedTripFinalDelays,
   removePlannedTrip,
   saveNotificationPrefs,
   startActiveTrip,
@@ -90,6 +92,7 @@ export function PlannedTripsHub() {
   const [nowMs, setNowMs] = useState<number>(0);
   const [detailTrip, setDetailTrip] = useState<PlannedTrip | null>(null);
   const [cancelledTripIds, setCancelledTripIds] = useState<string[]>([]);
+  const [liveDelayByTripId, setLiveDelayByTripId] = useState<Record<string, number | null>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [collapsingIds, setCollapsingIds] = useState<Set<string>>(() => new Set());
   const [startError, setStartError] = useState<string | null>(null);
@@ -98,10 +101,12 @@ export function PlannedTripsHub() {
 
   useEffect(() => {
     const sync = () => {
-      setTrips(readPlannedTrips());
-      setActiveTrip(readActiveTrip());
+      const now = Date.now();
+      pruneExpiredTrips(now);
+      setTrips(readPlannedTrips(now));
+      setActiveTrip(readActiveTrip(now));
       setPrefs(readNotificationPrefs());
-      setNowMs(Date.now());
+      setNowMs(now);
       if (typeof window !== "undefined") {
         if (!("Notification" in window)) setPermState("unsupported");
         else setPermState(Notification.permission);
@@ -111,7 +116,11 @@ export function PlannedTripsHub() {
     const u1 = subscribePlannedTrips(() => setTrips(readPlannedTrips()));
     const u2 = subscribeNotificationPrefs(() => setPrefs(readNotificationPrefs()));
     const u3 = subscribeActiveTrip(() => setActiveTrip(readActiveTrip()));
-    const clock = window.setInterval(() => setNowMs(Date.now()), 20_000);
+    const clock = window.setInterval(() => {
+      const now = Date.now();
+      pruneExpiredTrips(now);
+      setNowMs(now);
+    }, 20_000);
     return () => {
       window.clearTimeout(t);
       u1();
@@ -121,7 +130,7 @@ export function PlannedTripsHub() {
     };
   }, []);
 
-  // Sprawdzaj na żywo w GTFS-RT, czy którykolwiek kurs z zapisanych podróży został odwołany
+  // Sprawdzaj na żywo w GTFS-RT, czy którykolwiek kurs z zapisanych podróży został odwołany lub opóźniony
   useEffect(() => {
     if (trips.length === 0) return;
     let active = true;
@@ -143,11 +152,23 @@ export function PlannedTripsHub() {
           body: JSON.stringify({ trips: queries }),
         });
         if (!res.ok || !active) return;
-        const payload = (await res.json()) as { statuses?: Record<string, { cancelled?: boolean }> };
-        const cancelled = Object.entries(payload.statuses ?? {})
-          .filter(([, st]) => Boolean(st?.cancelled))
-          .map(([id]) => id);
-        if (active) setCancelledTripIds(cancelled);
+        const payload = (await res.json()) as {
+          statuses?: Record<string, { cancelled?: boolean; delaySeconds?: number | null }>;
+        };
+        const statuses = payload.statuses ?? {};
+        const cancelled: string[] = [];
+        const delayMap: Record<string, number | null> = {};
+        for (const [id, st] of Object.entries(statuses)) {
+          if (st?.cancelled) cancelled.push(id);
+          if (typeof st?.delaySeconds === "number" && Number.isFinite(st.delaySeconds)) {
+            delayMap[id] = st.delaySeconds;
+          }
+        }
+        recordPlannedTripFinalDelays(delayMap);
+        if (active) {
+          setCancelledTripIds(cancelled);
+          setLiveDelayByTripId(delayMap);
+        }
       } catch {
         // Ignoruj chwilowy brak sieci
       }
@@ -290,11 +311,24 @@ export function PlannedTripsHub() {
             <div className="space-y-2.5">
               {upcomingTrips.map((item) => {
                 const rel = nowMs > 0 ? formatRelativeUntil(item.departureEpochMs, nowMs) : null;
-                const canStart = nowMs > 0 ? canStartActiveTripNow(item.journey, nowMs) : { allowed: false as const, reason: "too-early" as const, minutesUntil: 999 };
-                const isConfirmingDelete = confirmDeleteId === item.id;
+                const lastLeg = item.journey.legs[item.journey.legs.length - 1];
+                const finalDelay =
+                  (lastLeg ? liveDelayByTripId[lastLeg.tripExternalId] : undefined) ??
+                  item.lastKnownFinalDelaySeconds ??
+                  null;
+                const canStart =
+                  nowMs > 0
+                    ? canStartActiveTripNow(item.journey, nowMs, finalDelay)
+                    : { allowed: false as const, reason: "too-early" as const, minutesUntil: 999 };
+                const isExpiredTrip = !canStart.allowed && canStart.reason === "expired";
+                const isConfirmingDelete = !isExpiredTrip && confirmDeleteId === item.id;
                 const isCollapsing = collapsingIds.has(item.id);
                 const itemCancelledLegs = item.journey.legs.filter((l) => cancelledTripIds.includes(l.tripExternalId));
                 const hasCancelledLeg = itemCancelledLegs.length > 0;
+                const finalDelayMin =
+                  typeof finalDelay === "number" && Number.isFinite(finalDelay) && finalDelay >= 120
+                    ? Math.round(finalDelay / 60)
+                    : null;
 
                 return (
                   <div
@@ -329,6 +363,11 @@ export function PlannedTripsHub() {
                           {hasCancelledLeg && (
                             <span className="rounded-md bg-[#DC2626] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-white">
                               ODWOŁANY
+                            </span>
+                          )}
+                          {!hasCancelledLeg && finalDelayMin !== null && (
+                            <span className="rounded-md bg-(--warn-soft) px-1.5 py-0.5 text-[11px] font-bold text-(--warn-text) tabular-nums">
+                              +{finalDelayMin} min
                             </span>
                           )}
                           {rel && (
@@ -404,6 +443,7 @@ export function PlannedTripsHub() {
                                 destinationPoint: item.destinationPoint,
                                 mode: item.mode,
                                 plannedTripId: item.id,
+                                lastKnownFinalDelaySeconds: finalDelay,
                                 journey: item.journey,
                               });
                               if (res.ok) {
@@ -421,20 +461,29 @@ export function PlannedTripsHub() {
                           </button>
                         ) : (
                           <span
-                            title={`Przycisk „Jedź” odblokuje się automatycznie ${ACTIVE_TRIP_LEAD_MINUTES} min przed odjazdem`}
+                            title={
+                              isExpiredTrip
+                                ? "Ta podróż już się zakończyła — zniknie automatycznie po 30 min od przyjazdu"
+                                : `Przycisk „Jedź” odblokuje się automatycznie ${ACTIVE_TRIP_LEAD_MINUTES} min przed odjazdem`
+                            }
                             className="inline-flex h-8 items-center gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-2.5 text-[11px] font-semibold text-(--text-muted)"
                           >
                             <Lock className="size-3" strokeWidth={2} />
-                            <span>{canStart.reason === "expired" ? "Zakończona" : "Zaplanowano"}</span>
+                            <span>{isExpiredTrip ? "Zakończona" : "Zaplanowano"}</span>
                           </span>
                         )}
                         <button
                           type="button"
                           onClick={() => {
+                            if (isExpiredTrip) {
+                              triggerHaptic("light");
+                              collapseAndRemoveTrip(item.id);
+                              return;
+                            }
                             triggerHaptic("selection");
                             setConfirmDeleteId(isConfirmingDelete ? null : item.id);
                           }}
-                          aria-label="Usuń zaplanowany przejazd"
+                          aria-label={isExpiredTrip ? "Usuń zakończony przejazd" : "Usuń zaplanowany przejazd"}
                           className="inline-flex size-9 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-elevated) text-(--text-muted) hover:text-(--danger-text) sm:size-8"
                         >
                           <Trash2 className="size-4 sm:size-3.5" strokeWidth={2} />
@@ -442,7 +491,7 @@ export function PlannedTripsHub() {
                       </div>
                     </div>
 
-                    {/* Potwierdzenie usunięcia zaplanowanej podróży */}
+                    {/* Potwierdzenie usunięcia przyszłej zaplanowanej podróży (zakończone usuwają się 1 kliknięciem) */}
                     {isConfirmingDelete && (
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2 text-xs">
                         <span className="font-semibold text-(--danger-text)">
