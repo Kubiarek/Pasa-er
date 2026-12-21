@@ -10,7 +10,13 @@ import {
   type EncounteredCancelledTrip,
 } from "./cancelled-filter";
 import { getOnDemandInfo, type LineMeta } from "./lines-meta";
-import { computeTimetableSlice, sliceCoversRange, type TimetableSliceSpec } from "./raptor-slice";
+import {
+  computeTimetableSlice,
+  hasIntermediateStopLoop,
+  isRailBacktrackTransfer,
+  sliceCoversRange,
+  type TimetableSliceSpec,
+} from "./raptor-slice";
 import { isTripFullyCancelled, resolveStopRealtime, type RealtimeTripUpdate } from "./realtime";
 import { getActiveServiceIds } from "./schedule";
 import { formatGtfsTime, shiftDateKey, warsawMidnightUnix, type Weekday } from "./service-date";
@@ -850,7 +856,11 @@ export async function planRaptorJourneys(params: {
   const prevMidnightUnix = warsawMidnightUnix(prevDateKey);
   const nextMidnightUnix = warsawMidnightUnix(nextDateKey);
   const profile = MODE_PROFILES[mode];
-  const effectiveMaxRounds = filters?.directOnly ? 1 : profile.maxRounds;
+  const effectiveMaxRounds = filters?.directOnly
+    ? 1
+    : filters?.trainsOnly
+      ? Math.min(profile.maxRounds, 3)
+      : profile.maxRounds;
   const isTripAllowed = (trip: CompactTrip): boolean => {
     if (filters?.trainsOnly) return trip.mode === "TRAIN";
     if (!filters?.includeTrains && trip.mode === "TRAIN") return false;
@@ -1622,12 +1632,48 @@ export async function planRaptorJourneys(params: {
         if (!valid || steps.length !== round) continue;
         steps.reverse();
 
-        // Zasada 1: Jeśli PIERWSZY autobus sam jedzie bezpośrednio do celu, nigdy nie wysiadaj wcześniej, żeby dojechać później!
+        // Zasada 1: Jeśli PIERWSZY pojazd sam jedzie bezpośrednio do celu, nigdy nie wysiadaj wcześniej, żeby dojechać później!
         if (steps.length > 1) {
           const firstStep = steps[0];
           const directArr = directDestinationTime(tt.trips[firstStep.tripIdx], firstStep.boardPos);
           const totalArr = steps[steps.length - 1].arr + destWalk.walkMin * 60;
           if (directArr !== null && totalArr > directArr - 180) continue;
+
+          // Zasada 3: Zero pętli przez już odwiedzone przystanki pośrednie (w tym przystanek startowy!).
+          // Eliminuje absurdy typu Szczecin Zdroje → Stargard → Szczecin Główny → [Zdroje] → Kolin
+          // oraz Stargard → [Dąbie] → Szczecin Główny → Dąbie → Goleniów.
+          const legStopNames = steps.map((s) => {
+            const tr = tt.trips[s.tripIdx];
+            const names: string[] = [];
+            for (let p = s.boardPos; p <= s.alightPos; p += 1) {
+              names.push(tt.stops[tr.stopIndices[p]].normalizedName);
+            }
+            return names;
+          });
+          if (hasIntermediateStopLoop(legStopNames)) continue;
+
+          // Zasada 4: Anty-backtracking kolejowy — nie proponuj przejeżdżania za cel i zawracania ~180° po tych samych torach
+          // (np. Zdroje → Dąbie → Choszczno → powrót do Kolina lub Zdroje → Dąbie → powrót do Głównego).
+          let hasRailBacktrack = false;
+          for (let i = 0; i < steps.length - 1; i += 1) {
+            const trA = tt.trips[steps[i].tripIdx];
+            const trB = tt.trips[steps[i + 1].tripIdx];
+            if (trA.mode !== "TRAIN" || trB.mode !== "TRAIN") continue;
+            const sA1 = tt.stops[steps[i].boardStopIdx];
+            const sA2 = tt.stops[steps[i].alightStopIdx];
+            const sB1 = tt.stops[steps[i + 1].boardStopIdx];
+            const sB2 = tt.stops[steps[i + 1].alightStopIdx];
+            if (
+              isRailBacktrackTransfer(
+                { fromLat: sA1.lat, fromLon: sA1.lon, toLat: sA2.lat, toLon: sA2.lon },
+                { fromLat: sB1.lat, fromLon: sB1.lon, toLat: sB2.lat, toLon: sB2.lon },
+              )
+            ) {
+              hasRailBacktrack = true;
+              break;
+            }
+          }
+          if (hasRailBacktrack) continue;
         }
 
         const originWalk = originMap.get(steps[0].boardStopIdx) ?? { walkMin: 0, walkMeters: 0 };
@@ -1882,7 +1928,7 @@ export async function planRaptorJourneys(params: {
     strictCursor?.kind === "before_arrival" ||
     (!strictCursor && (isArriveBy || direction === "earlier"));
   const sortedMainWaves = [...waveStartTimes].sort((a, b) => (preferLatestWaves ? b - a : a - b));
-  const maxWaves = strictCursor ? 42 : isArriveBy ? 34 : 28;
+  const maxWaves = filters?.trainsOnly ? 72 : strictCursor ? 42 : isArriveBy ? 34 : 28;
   const pickedWaves: number[] = [];
   for (const t of sortedMainWaves) {
     if (pickedWaves.length === 0 || Math.abs(t - pickedWaves[pickedWaves.length - 1]) >= 120) {
@@ -1994,16 +2040,19 @@ export async function planRaptorJourneys(params: {
 
       // Dominacja praktyczna (poza trybem "rush" i "showMore"):
       // 1) Jeśli istnieje połączenie bezpośrednie jadące w tym samym czasie albo później, które dociera
-      //    najwyżej 2 min później niż przesiadka — przesiadka nie ma sensu!
+      //    najwyżej 2 min (8 min dla kolei) później niż przesiadka — przesiadka nie ma sensu!
       if (!showMore && mode !== "rush" && other.transfers === 0 && cand.transfers > 0) {
-        if (other.totalDep >= cand.totalDep && other.totalArr <= cand.totalArr + 120) return false;
+        const directAdvantageSec = filters?.trainsOnly ? 8 * 60 : 120;
+        if (other.totalDep >= cand.totalDep && other.totalArr <= cand.totalArr + directAdvantageSec) return false;
       }
 
-      // 2) Jeśli istnieje znacznie prostsza trasa (o min. 2 przesiadki mniej!), która dociera podobnie (<= 6 min różnicy)
-      //    i rusza najwyżej 10 min wcześniej — nie proponuj 3-4 przesiadkowego łańcucha.
-      //    Jeśli jednak prostszej trasy NIE MA (np. dalekie osiedla), trasa z 3-4 przesiadkami normalnie przechodzi!
+      // 2) Jeśli istnieje znacznie prostsza trasa (o min. 2 przesiadki mniej!), która dociera podobnie (<= 6 min, 15 min dla kolei)
+      //    i rusza najwyżej 10 min (15 min dla kolei) wcześniej — nie proponuj wieloprzesiadkowego łańcucha.
+      //    Jeśli jednak prostszej trasy NIE MA (np. dalekie osiedla), trasa z wieloma przesiadkami normalnie przechodzi!
       if (!showMore && mode !== "rush" && cand.transfers >= other.transfers + 2) {
-        if (other.totalArr <= cand.totalArr + 6 * 60 && other.totalDep >= cand.totalDep - 10 * 60) {
+        const arrTolSec = filters?.trainsOnly ? 15 * 60 : 6 * 60;
+        const depTolSec = filters?.trainsOnly ? 15 * 60 : 10 * 60;
+        if (other.totalArr <= cand.totalArr + arrTolSec && other.totalDep >= cand.totalDep - depTolSec) {
           return false;
         }
       }
@@ -2025,17 +2074,21 @@ export async function planRaptorJourneys(params: {
   // --- WYBÓR FINALNY: ŚCIŚLE CHRONOLOGICZNA PACZKA DLA KURSORA LUB BOGATSZA LISTA STARTOWA ---
   // Pokazujemy od razu 6 czytelnych połączeń przy „Odjazd” (4 przy „Przyjazd na”, 10 przy „Spokojna podróż”),
   // żeby pasażer miał pełny wybór na jednym ekranie bez zbędnego klikania „Późniejsze”.
-  const targetCount = strictCursor
-    ? showMore
-      ? 8
-      : 5
-    : isArriveBy
+  const targetCount = filters?.trainsOnly
+    ? strictCursor
+      ? 6
+      : 8
+    : strictCursor
       ? showMore
         ? 8
-        : 4
-      : showMore
-        ? 10
-        : 6;
+        : 5
+      : isArriveBy
+        ? showMore
+          ? 8
+          : 4
+        : showMore
+          ? 10
+          : 6;
   const chosenMain: CandidatePath[] = [];
   const chosenKeys = new Set<string>();
   const patternCounts = new Map<string, number>();

@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   ArrowUpDown,
   Building,
   ChevronRight,
@@ -100,6 +102,30 @@ const toTime = () =>
 const toClock = (seconds: number) => {
   const norm = ((Math.round(seconds) % 86_400) + 86_400) % 86_400;
   return `${String(Math.floor(norm / 3600)).padStart(2, "0")}:${String(Math.floor((norm % 3600) / 60)).padStart(2, "0")}`;
+};
+
+const formatShortDate = (dateKey: string): string => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return dateKey;
+  const [y, m, d] = dateKey.split("-").map(Number);
+  return new Intl.DateTimeFormat("pl-PL", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  }).format(new Date(Date.UTC(y, m - 1, d, 12, 0, 0)));
+};
+
+const journeyFallbackKey = (j: DetailJourney): string =>
+  j.journeyKey ??
+  `${j.departureDate ?? j.serviceDate ?? ""}:${j.totalDepartureSeconds}:${j.legs.map((l) => l.tripExternalId).join("->")}`;
+
+type RailSearchMeta = {
+  from: string;
+  to: string;
+  date: string;
+  time: string;
+  timeType: TimeType;
+  directOnly: boolean;
+  arriveMissed: boolean;
 };
 
 function StationPickerInput({
@@ -250,7 +276,12 @@ export function RailHub() {
   const [time, setTime] = useState("");
   const [timeType, setTimeType] = useState<TimeType>("depart");
   const [isLiveNow, setIsLiveNow] = useState(true);
+  const [directOnly, setDirectOnly] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [loadingMore, setLoadingMore] = useState<"earlier" | "later" | null>(null);
+  const [noMoreEarlier, setNoMoreEarlier] = useState(false);
+  const [noMoreLater, setNoMoreLater] = useState(false);
+  const [searchMeta, setSearchMeta] = useState<RailSearchMeta | null>(null);
   const [journeys, setJourneys] = useState<DetailJourney[]>([]);
   const [cancelledTrains, setCancelledTrains] = useState<CancelledRailTrip[]>([]);
   const [showCancelledList, setShowCancelledList] = useState(false);
@@ -316,6 +347,7 @@ export function RailHub() {
       overrideFrom?: string,
       overrideTo?: string,
       timeOverride?: { date: string; time: string; timeType: TimeType; isLiveNow: boolean },
+      directOverride?: boolean,
     ) => {
       const orig = (overrideFrom ?? fromStation).trim();
       const dest = (overrideTo ?? toStation).trim();
@@ -325,18 +357,24 @@ export function RailHub() {
         setJourneys([]);
         setCancelledTrains([]);
         setShowCancelledList(false);
+        setSearchMeta(null);
         setHasSearched(true);
         return;
       }
       const reqDate = timeOverride?.date ?? (date || toDate(0));
       const reqTimeType = timeOverride?.timeType ?? timeType;
       const reqLiveNow = timeOverride?.isLiveNow ?? isLiveNow;
+      const reqDirectOnly = directOverride ?? directOnly;
       const reqTime =
         timeOverride?.time ?? (reqLiveNow && reqTimeType === "depart" ? toTime() : time || toTime());
+      const effectiveReqTime = reqLiveNow && reqTimeType === "depart" ? toTime() : reqTime;
       searchAbortRef.current?.abort();
       const controller = new AbortController();
       searchAbortRef.current = controller;
       setSearching(true);
+      setLoadingMore(null);
+      setNoMoreEarlier(false);
+      setNoMoreLater(false);
       setSearchError("");
       setShowCancelledList(false);
       setHasSearched(true);
@@ -349,14 +387,24 @@ export function RailHub() {
             origin: { label: orig, stopName: orig, isRail: true },
             destination: { label: dest, stopName: dest, isRail: true },
             date: reqDate,
-            time: reqLiveNow && reqTimeType === "depart" ? toTime() : reqTime,
+            time: effectiveReqTime,
             timeType: reqTimeType,
             mode: "optimal",
-            showMore: true,
-            filters: { directOnly: false, tramsOnly: false, excludeFast: false, includeTrains: true, trainsOnly: true },
+            showMore: false,
+            filters: {
+              directOnly: reqDirectOnly,
+              tramsOnly: false,
+              excludeFast: false,
+              includeTrains: true,
+              trainsOnly: true,
+            },
           }),
         });
         const payload = (await res.json()) as {
+          date?: string;
+          time?: string;
+          timeType?: TimeType;
+          arriveMissed?: boolean;
           journeys?: DetailJourney[];
           cancelledTrips?: CancelledRailTrip[];
           error?: string;
@@ -366,11 +414,21 @@ export function RailHub() {
           setSearchError(payload.error ?? "Nie udało się wyszukać pociągów.");
           setJourneys([]);
           setCancelledTrains([]);
+          setSearchMeta(null);
           return;
         }
         const list = (payload.journeys ?? []).filter((j) => j.legs.some((l) => l.mode === "TRAIN"));
         setJourneys(list);
         setCancelledTrains(payload.cancelledTrips ?? []);
+        setSearchMeta({
+          from: orig,
+          to: dest,
+          date: payload.date ?? reqDate,
+          time: payload.time ?? effectiveReqTime,
+          timeType: payload.timeType ?? reqTimeType,
+          directOnly: reqDirectOnly,
+          arriveMissed: Boolean(payload.arriveMissed),
+        });
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
           setSearchError("Brak połączenia z serwerem rozkładu kolei.");
@@ -379,7 +437,108 @@ export function RailHub() {
         if (!controller.signal.aborted) setSearching(false);
       }
     },
-    [date, fromStation, isLiveNow, time, timeType, toStation],
+    [date, directOnly, fromStation, isLiveNow, time, timeType, toStation],
+  );
+
+  const loadMoreRail = useCallback(
+    async (edge: "earlier" | "later") => {
+      if (!searchMeta || journeys.length === 0 || loadingMore || searching) return;
+
+      const isArriveDesc = searchMeta.timeType === "arrive" && !searchMeta.arriveMissed;
+      const isTopEdge = isArriveDesc ? edge === "later" : edge === "earlier";
+      const anchor = isTopEdge ? journeys[0] : journeys[journeys.length - 1];
+      if (!anchor) return;
+
+      const cursorKind =
+        searchMeta.timeType === "arrive"
+          ? edge === "earlier"
+            ? ("before_arrival" as const)
+            : ("after_arrival" as const)
+          : edge === "earlier"
+            ? ("before_departure" as const)
+            : ("after_departure" as const);
+
+      const cursorSeconds = searchMeta.timeType === "arrive" ? anchor.totalArrivalSeconds : anchor.totalDepartureSeconds;
+      const anchorOtherSeconds =
+        searchMeta.timeType === "arrive" ? anchor.totalDepartureSeconds : anchor.totalArrivalSeconds;
+      const excludeKeys = journeys.map(journeyFallbackKey);
+
+      setLoadingMore(edge);
+      setSearchError("");
+      try {
+        const res = await fetch("/api/plan/route", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            origin: { label: searchMeta.from, stopName: searchMeta.from, isRail: true },
+            destination: { label: searchMeta.to, stopName: searchMeta.to, isRail: true },
+            date: searchMeta.date,
+            time: searchMeta.time,
+            timeType: searchMeta.timeType,
+            mode: "optimal",
+            showMore: false,
+            filters: {
+              directOnly: searchMeta.directOnly,
+              tramsOnly: false,
+              excludeFast: false,
+              includeTrains: true,
+              trainsOnly: true,
+            },
+            cursor: {
+              kind: cursorKind,
+              date: anchor.serviceDate ?? searchMeta.date,
+              seconds: cursorSeconds,
+              anchorOtherSeconds,
+              excludeKeys,
+            },
+          }),
+        });
+        const payload = (await res.json()) as {
+          journeys?: DetailJourney[];
+          cancelledTrips?: CancelledRailTrip[];
+          error?: string;
+        };
+        if (!res.ok) {
+          setSearchError(payload.error ?? "Nie udało się załadować kolejnych pociągów.");
+          return;
+        }
+
+        const existingKeys = new Set(journeys.map(journeyFallbackKey));
+        const fresh = (payload.journeys ?? [])
+          .filter((j) => j.legs.some((l) => l.mode === "TRAIN"))
+          .filter((j) => !existingKeys.has(journeyFallbackKey(j)));
+
+        if (fresh.length === 0) {
+          if (edge === "earlier") setNoMoreEarlier(true);
+          else setNoMoreLater(true);
+          return;
+        }
+
+        const orderedFresh = isArriveDesc ? [...fresh].reverse() : fresh;
+        setJourneys((prev) => {
+          const prevKeys = new Set(prev.map(journeyFallbackKey));
+          const uniqueFresh = orderedFresh.filter((j) => !prevKeys.has(journeyFallbackKey(j)));
+          if (uniqueFresh.length === 0) return prev;
+          return isTopEdge ? [...uniqueFresh, ...prev] : [...prev, ...uniqueFresh];
+        });
+
+        if (payload.cancelledTrips?.length) {
+          setCancelledTrains((prev) => {
+            const map = new Map<string, CancelledRailTrip>();
+            for (const ct of [...prev, ...payload.cancelledTrips!]) {
+              map.set(ct.tripExternalId, ct);
+            }
+            return [...map.values()].sort((a, b) => a.departureSeconds - b.departureSeconds);
+          });
+        }
+        triggerHaptic("light");
+      } catch {
+        setSearchError("Brak połączenia z serwerem rozkładu kolei.");
+      } finally {
+        setLoadingMore(null);
+      }
+    },
+    [journeys, loadingMore, searchMeta, searching],
   );
 
   const cancelSearchRail = () => {
@@ -595,6 +754,9 @@ export function RailHub() {
                     setToStation(c.to);
                     setJourneys([]);
                     setCancelledTrains([]);
+                    setSearchMeta(null);
+                    setNoMoreEarlier(false);
+                    setNoMoreLater(false);
                     setShowCancelledList(false);
                     setHasSearched(false);
                     setSearchError("");
@@ -643,7 +805,7 @@ export function RailHub() {
               />
             </div>
 
-            <div className="mt-2.5 flex items-center gap-2">
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <DateTimePicker
                 date={date}
                 time={time}
@@ -666,8 +828,29 @@ export function RailHub() {
               <button
                 type="button"
                 disabled={searching}
+                aria-pressed={directOnly}
+                onClick={() => {
+                  if (searching) return;
+                  const nextDirect = !directOnly;
+                  triggerHaptic("selection");
+                  setDirectOnly(nextDirect);
+                  if (hasSearched && fromStation.trim() && toStation.trim()) {
+                    void searchRail(fromStation, toStation, undefined, nextDirect);
+                  }
+                }}
+                className={`inline-flex h-10 shrink-0 items-center rounded-xl border px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
+                  directOnly
+                    ? "border-[#EA580C]/65 bg-[#EA580C]/14 text-[#FB923C] light:text-[#C2410C]"
+                    : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
+                }`}
+              >
+                Bezpośrednie
+              </button>
+              <button
+                type="button"
+                disabled={searching}
                 onClick={() => void searchRail()}
-                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#EA580C] px-4 text-xs font-bold text-white transition hover:bg-[#C2410C] disabled:cursor-wait disabled:opacity-70"
+                className="ml-auto inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#EA580C] px-4 text-xs font-bold text-white transition hover:bg-[#C2410C] disabled:cursor-wait disabled:opacity-70"
               >
                 {searching ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
                 <span>{searching ? "Szukam…" : "Szukaj pociągu"}</span>
@@ -756,26 +939,92 @@ export function RailHub() {
             </div>
           )}
 
+          {searching && (
+            <div className="space-y-2">
+              {[0, 1, 2, 3].map((k) => (
+                <div
+                  key={k}
+                  className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) px-4 py-3.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="pasazer-shimmer h-5 w-36 rounded-md" />
+                    <div className="pasazer-shimmer h-4 w-14 rounded-md" />
+                  </div>
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <div className="pasazer-shimmer h-5 w-12 rounded-md" />
+                    <div className="pasazer-shimmer h-4 w-40 rounded-md" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {hasSearched && !searching && journeys.length === 0 && !searchError && (
             <p className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-4 text-xs text-(--text-secondary)">
-              Brak połączeń kolejowych w najbliższym oknie czasowym. Zmień godzinę lub dzień podróży.
+              {directOnly
+                ? "Brak bezpośrednich pociągów w tej dobie. Odznacz filtr „Bezpośrednie” albo zmień dzień podróży."
+                : "Brak połączeń kolejowych w najbliższym oknie czasowym. Zmień godzinę lub dzień podróży."}
             </p>
           )}
 
-          {journeys.length > 0 && (
-            <div className="space-y-2">
-              {journeys.map((j, idx) => {
+          {!searching && journeys.length > 0 && (
+            <div className="pasazer-fade-in space-y-2">
+              {/* Przycisk na górze listy: wcześniejsze pociągi (lub późniejsze w trybie Przyjazd na) */}
+              {searchMeta &&
+                !(searchMeta.timeType === "arrive" && searchMeta.arriveMissed) &&
+                (() => {
+                  const isArriveDesc = searchMeta.timeType === "arrive" && !searchMeta.arriveMissed;
+                  const topEdge: "earlier" | "later" = isArriveDesc ? "later" : "earlier";
+                  const topDone = isArriveDesc ? noMoreLater : noMoreEarlier;
+                  return (
+                    <div className="flex justify-center">
+                      {topDone ? (
+                        <p className="py-1 text-[11px] text-(--text-muted)">
+                          {isArriveDesc ? "Brak późniejszych pociągów" : "Brak wcześniejszych pociągów"}
+                        </p>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={searching || loadingMore !== null}
+                          onClick={() => void loadMoreRail(topEdge)}
+                          className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-3.5 text-xs font-semibold text-(--text-secondary) transition hover:border-[#EA580C]/55 hover:text-foreground disabled:opacity-50"
+                        >
+                          {loadingMore === topEdge ? (
+                            <Loader2 className="size-3.5 animate-spin" strokeWidth={2} />
+                          ) : (
+                            <ArrowUp className="size-3.5" strokeWidth={2} />
+                          )}
+                          <span>
+                            {loadingMore === topEdge
+                              ? "Szukam…"
+                              : isArriveDesc
+                                ? `Późniejsze pociągi (po ${searchMeta.time})`
+                                : "Wcześniejsze pociągi"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+
+              {journeys.map((j) => {
                 const first = j.legs[0];
                 const last = j.legs[j.legs.length - 1];
                 if (!first || !last) return null;
                 const firstTrain = j.legs.find((l) => l.mode === "TRAIN") ?? first;
                 const plat = formatStopPlatformLabel(firstTrain.board.externalId, firstTrain.board.platformCode);
                 const delay = firstTrain.realtimeApplied ? firstTrain.delayMinutes : null;
-                const crossesMidnight =
-                  Math.floor(last.arrivalSeconds / 86_400) > Math.floor(first.departureSeconds / 86_400);
+                const depDate = j.departureDate ?? j.serviceDate;
+                const arrDate = j.arrivalDate ?? j.serviceDate;
+                const crossesMidnight = Boolean(
+                  (depDate && arrDate && arrDate !== depDate) ||
+                    Math.floor(last.arrivalSeconds / 86_400) > Math.floor(first.departureSeconds / 86_400),
+                );
+                const showDateBadge = Boolean(depDate && searchMeta && depDate !== searchMeta.date);
+                const transferStations = j.legs.slice(0, -1).map((l) => l.alight.name);
                 return (
                   <article
-                    key={`${first.tripExternalId}-${idx}`}
+                    key={journeyFallbackKey(j)}
                     role="button"
                     tabIndex={0}
                     onClick={() => {
@@ -791,7 +1040,12 @@ export function RailHub() {
                     className="cursor-pointer rounded-2xl border border-(--border-subtle) bg-(--bg-card) px-4 py-3 transition hover:border-[#EA580C]/55 hover:bg-(--bg-elevated)/60 active:scale-[0.99]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-baseline gap-2 tabular-nums">
+                      <div className="flex flex-wrap items-baseline gap-2 tabular-nums">
+                        {showDateBadge && depDate && (
+                          <span className="rounded-md bg-(--bg-elevated) px-1.5 py-0.5 text-[10px] font-bold text-(--text-secondary)">
+                            {formatShortDate(depDate)}
+                          </span>
+                        )}
                         <span className="text-lg font-bold text-foreground">
                           {toClock(first.departureSeconds)} → {toClock(last.arrivalSeconds)}
                           {crossesMidnight && (
@@ -801,6 +1055,12 @@ export function RailHub() {
                         <span className="text-xs font-semibold text-(--text-secondary)">
                           {j.totalDurationMinutes} min
                         </span>
+                        {transferStations.length > 0 && (
+                          <span className="text-[11px] text-(--text-muted)">
+                            · {transferStations.length === 1 ? "1 przesiadka" : `${transferStations.length} przesiadki`} (
+                            {transferStations.join(", ")})
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5">
                         {delay !== null && (
@@ -865,6 +1125,43 @@ export function RailHub() {
                   </article>
                 );
               })}
+
+              {/* Przycisk na dole listy: późniejsze pociągi (lub wcześniejsze przyjazdy w trybie Przyjazd na) */}
+              {searchMeta &&
+                (() => {
+                  const isArriveDesc = searchMeta.timeType === "arrive" && !searchMeta.arriveMissed;
+                  const bottomEdge: "earlier" | "later" = isArriveDesc ? "earlier" : "later";
+                  const bottomDone = isArriveDesc ? noMoreEarlier : noMoreLater;
+                  return (
+                    <div className="flex justify-center pt-0.5">
+                      {bottomDone ? (
+                        <p className="py-1 text-[11px] text-(--text-muted)">
+                          {isArriveDesc ? "Brak wcześniejszych przyjazdów" : "Brak kolejnych pociągów"}
+                        </p>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={searching || loadingMore !== null}
+                          onClick={() => void loadMoreRail(bottomEdge)}
+                          className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-3.5 text-xs font-semibold text-(--text-secondary) transition hover:border-[#EA580C]/55 hover:text-foreground disabled:opacity-50"
+                        >
+                          {loadingMore === bottomEdge ? (
+                            <Loader2 className="size-3.5 animate-spin" strokeWidth={2} />
+                          ) : (
+                            <ArrowDown className="size-3.5" strokeWidth={2} />
+                          )}
+                          <span>
+                            {loadingMore === bottomEdge
+                              ? "Szukam…"
+                              : isArriveDesc
+                                ? "Wcześniejsze przyjazdy"
+                                : "Późniejsze pociągi"}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
             </div>
           )}
         </div>

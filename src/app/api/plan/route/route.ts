@@ -281,8 +281,20 @@ export async function POST(request: NextRequest) {
       const cursorNowRel = computeNowRelative(cursorDateObj.date, clock);
       const cursorUseRealtime = cursorNowRel !== null;
 
-      const cursorMinReq = cursor.kind.startsWith("before") ? cursorNormSec - 6 * 3600 : cursorNormSec - 60 * 60;
-      const cursorMaxReq = cursor.kind.startsWith("before") ? cursorNormSec + 90 * 60 : cursorNormSec + 6 * 3600;
+      const cursorMinReq = trainsOnly
+        ? cursor.kind.startsWith("before")
+          ? cursorNormSec - 16 * 3600
+          : cursorNormSec - 2 * 3600
+        : cursor.kind.startsWith("before")
+          ? cursorNormSec - 6 * 3600
+          : cursorNormSec - 60 * 60;
+      const cursorMaxReq = trainsOnly
+        ? cursor.kind.startsWith("before")
+          ? cursorNormSec + 2 * 3600
+          : cursorNormSec + 18 * 3600
+        : cursor.kind.startsWith("before")
+          ? cursorNormSec + 90 * 60
+          : cursorNormSec + 6 * 3600;
 
       // Równoległe ładowanie wycinka rozkładu z DB + wszystkich feedów z bezpiecznymi limitami czasu
       const [preloadedTt, realtimeSnapshot, railRealtimeSnapshot, vehiclesSnapshot, alertsSnapshot, linesMeta] =
@@ -366,27 +378,27 @@ export async function POST(request: NextRequest) {
       };
 
       let usedDateObj = cursorDateObj;
-      let cursorResult = await runCursorSearch(cursorDateObj, cursorNormSec, cursorOtherNormSec, 240);
+      let cursorResult = await runCursorSearch(cursorDateObj, cursorNormSec, cursorOtherNormSec, trainsOnly ? 480 : 240);
 
-      // Jeśli w nocy okno 4 h nie wystarczyło (np. przerwa między 01:30 a 05:00), rozszerz do 8 h
+      // Jeśli w nocy lub na rzadkiej linii kolejowej pierwsze okno nie wystarczyło, rozszerz mocniej
       if (cursorResult.journeys.length === 0) {
-        cursorResult = await runCursorSearch(cursorDateObj, cursorNormSec, cursorOtherNormSec, 480);
+        cursorResult = await runCursorSearch(cursorDateObj, cursorNormSec, cursorOtherNormSec, trainsOnly ? 1080 : 480);
       }
 
-      // Jeśli przesuwamy się dalej po 21:00 i nadal brak kursów, przejdź płynnie na kolejną dobę
-      if (cursorResult.journeys.length === 0 && cursor.kind.startsWith("after") && cursorNormSec >= 20 * 3600) {
+      // Jeśli przesuwamy się dalej po 20:00 (lub dla kolei skończyły się pociągi w bieżącej dobie), przejdź płynnie na kolejną dobę
+      if (cursorResult.journeys.length === 0 && cursor.kind.startsWith("after") && (trainsOnly || cursorNormSec >= 20 * 3600)) {
         const nextDayObj = shiftDateKey(cursorDateObj.dateKey, 1);
         usedDateObj = nextDayObj;
         cursorResult = await runCursorSearch(
           nextDayObj,
           cursorNormSec - 86_400,
           cursorOtherNormSec !== undefined ? cursorOtherNormSec - 86_400 : undefined,
-          480,
+          trainsOnly ? 1080 : 480,
         );
       }
 
-      // Jeśli cofamy się przed 04:00 i brak kursów, przejdź płynnie na poprzednią dobę (o ile nie w przeszłość przy arrive)
-      if (cursorResult.journeys.length === 0 && cursor.kind.startsWith("before") && cursorNormSec <= 4 * 3600) {
+      // Jeśli cofamy się przed 04:00 (lub przed pierwszym pociągiem dnia w trybie kolejowym), przejdź płynnie na poprzednią dobę
+      if (cursorResult.journeys.length === 0 && cursor.kind.startsWith("before") && (trainsOnly || cursorNormSec <= 4 * 3600)) {
         const prevDayObj = shiftDateKey(cursorDateObj.dateKey, -1);
         if (prevDayObj.date >= clock.date || timeType === "depart") {
           usedDateObj = prevDayObj;
@@ -394,7 +406,7 @@ export async function POST(request: NextRequest) {
             prevDayObj,
             cursorNormSec + 86_400,
             cursorOtherNormSec !== undefined ? cursorOtherNormSec + 86_400 : undefined,
-            360,
+            trainsOnly ? 1080 : 360,
           );
         }
       }
@@ -456,7 +468,7 @@ export async function POST(request: NextRequest) {
     // --- BAZOWE WYSZUKIWANIE ---
     const isNightSearch = isNightHourSeconds(afterSeconds);
     const baseWindowMin = trainsOnly
-      ? 240
+      ? 480
       : isNightSearch
         ? 240
         : effectiveIncludeTrains
@@ -464,12 +476,18 @@ export async function POST(request: NextRequest) {
           : timeType === "arrive"
             ? 180
             : 120;
-    const baseReqMin =
-      timeType === "arrive" || direction === "earlier"
+    const baseReqMin = trainsOnly
+      ? timeType === "arrive" || direction === "earlier"
+        ? afterSeconds - 16 * 3600
+        : afterSeconds - 2 * 3600
+      : timeType === "arrive" || direction === "earlier"
         ? afterSeconds - Math.max(baseWindowMin, 240) * 60
         : afterSeconds - 60 * 60;
-    const baseReqMax =
-      timeType === "arrive"
+    const baseReqMax = trainsOnly
+      ? timeType === "arrive"
+        ? afterSeconds + 8 * 3600
+        : afterSeconds + 24 * 3600
+      : timeType === "arrive"
         ? afterSeconds + 5 * 3600
         : afterSeconds + Math.max(baseWindowMin, 300) * 60;
 
@@ -535,14 +553,14 @@ export async function POST(request: NextRequest) {
       direction,
       mode: travelStyle,
       showMore,
-      windowMinutes: trainsOnly ? 240 : isNightSearch ? 240 : effectiveIncludeTrains ? 210 : undefined,
+      windowMinutes: trainsOnly ? 480 : isNightSearch ? 240 : effectiveIncludeTrains ? 210 : undefined,
     });
 
     const isSamePlace = result.journeys.length === 0 && result.walkingOption !== null && result.walkingOption.meters < 120;
-    const desiredCount = showMore ? 8 : timeType === "arrive" ? 4 : 6;
+    const desiredCount = trainsOnly ? 8 : showMore ? 8 : timeType === "arrive" ? 4 : 6;
 
     // W godzinach nocnych (rzadkie kursy co 60 min) lub dla rzadszych połączeń kolejowych automatycznie rozszerz okno,
-    // żeby od razu pokazać pełną listę kolejnych połączeń!
+    // żeby od razu pokazać pełną listę kolejnych połączeń (dla kolei aż do 24h)!
     if (
       !isSamePlace &&
       result.journeys.length < desiredCount &&
@@ -556,7 +574,7 @@ export async function POST(request: NextRequest) {
         direction,
         mode: travelStyle,
         showMore,
-        windowMinutes: trainsOnly ? 480 : isNightSearch ? 420 : 300,
+        windowMinutes: trainsOnly ? 1440 : isNightSearch ? 420 : 300,
       });
       if (widened.journeys.length > result.journeys.length) {
         result = widened;

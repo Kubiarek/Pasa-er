@@ -94,7 +94,10 @@ export type DetailLeg = {
 };
 
 export type DetailJourney = {
+  journeyKey?: string;
   serviceDate?: string;
+  departureDate?: string;
+  arrivalDate?: string;
   legs: DetailLeg[];
   totalDurationMinutes: number;
   totalDepartureSeconds: number;

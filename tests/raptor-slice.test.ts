@@ -3,7 +3,9 @@ import test from "node:test";
 
 import {
   computeTimetableSlice,
+  hasIntermediateStopLoop,
   isNightHourSeconds,
+  isRailBacktrackTransfer,
   raceWithBudget,
   sliceCoversRange,
 } from "../src/lib/zditm/raptor-slice";
@@ -69,4 +71,92 @@ test("raceWithBudget zwraca szybki wynik albo fallback przy przekroczeniu budże
 
   const errored = await raceWithBudget(Promise.reject(new Error("boom")), 200, "stale");
   assert.equal(errored, "stale");
+});
+
+test("hasIntermediateStopLoop wykrywa pętle przez wcześniej odwiedzone stacje, a przepuszcza normalne przesiadki", () => {
+  // Absurd: Zdroje -> Stargard -> Szczecin Gł. -> [Zdroje, Dąbie, Stargard] -> Kolin
+  assert.equal(
+    hasIntermediateStopLoop([
+      ["szczecin zdroje", "szczecin dabie", "reptowo", "stargard"],
+      ["stargard", "szczecin dabie", "szczecin glowny"],
+      ["szczecin glowny", "szczecin zdroje", "szczecin dabie", "stargard", "kolin"],
+    ]),
+    true,
+  );
+
+  // Absurd: Stargard -> [Dąbie] -> Główny -> Dąbie -> Goleniów
+  assert.equal(
+    hasIntermediateStopLoop([
+      ["stargard", "reptowo", "szczecin dabie", "szczecin glowny"],
+      ["szczecin glowny", "szczecin dabie"],
+      ["szczecin dabie", "szczecin zalom", "goleniow"],
+    ]),
+    true,
+  );
+
+  // Legalna przesiadka do przodu: Gryfino -> Główny -> Dąbie -> Goleniów
+  assert.equal(
+    hasIntermediateStopLoop([
+      ["gryfino", "szczecin podjuchy", "szczecin glowny"],
+      ["szczecin glowny", "szczecin dabie"],
+      ["szczecin dabie", "szczecin zalom", "goleniow"],
+    ]),
+    false,
+  );
+
+  // Pojedynczy odcinek nigdy nie jest pętlą przesiadkową
+  assert.equal(hasIntermediateStopLoop([["szczecin zdroje", "szczecin dabie", "stargard", "kolin"]]), false);
+});
+
+test("isRailBacktrackTransfer odrzuca zawrotki ~180°, a przepuszcza normalne przesiadki węzłowe", () => {
+  const ZDROJE = { lat: 53.3886, lon: 14.6143 };
+  const DABIE = { lat: 53.3941, lon: 14.6756 };
+  const GLOWNY = { lat: 53.4186, lon: 14.5503 };
+  const STARGARD = { lat: 53.3379, lon: 15.0394 };
+  const KOLIN = { lat: 53.2614, lon: 15.1345 };
+  const CHOSZCZNO = { lat: 53.1714, lon: 15.4176 };
+  const GOLENIOW = { lat: 53.5625, lon: 14.8282 };
+  const GRYFINO = { lat: 53.2528, lon: 14.4926 };
+  const NOWOGARD = { lat: 53.6669, lon: 15.1112 };
+
+  // Overshoot + zawrót: Dąbie -> Choszczno, potem powrót Choszczno -> Kolin (~180°)
+  assert.equal(
+    isRailBacktrackTransfer(
+      { fromLat: DABIE.lat, fromLon: DABIE.lon, toLat: CHOSZCZNO.lat, toLon: CHOSZCZNO.lon },
+      { fromLat: CHOSZCZNO.lat, fromLon: CHOSZCZNO.lon, toLat: KOLIN.lat, toLon: KOLIN.lon },
+    ),
+    true,
+  );
+
+  // Zawrót: Zdroje -> Dąbie, potem powrót Dąbie -> Szczecin Główny
+  assert.equal(
+    isRailBacktrackTransfer(
+      { fromLat: ZDROJE.lat, fromLon: ZDROJE.lon, toLat: DABIE.lat, toLon: DABIE.lon },
+      { fromLat: DABIE.lat, fromLon: DABIE.lon, toLat: GLOWNY.lat, toLon: GLOWNY.lon },
+    ),
+    true,
+  );
+
+  // Legalne przesiadki na węzłach regionu:
+  assert.equal(
+    isRailBacktrackTransfer(
+      { fromLat: GRYFINO.lat, fromLon: GRYFINO.lon, toLat: GLOWNY.lat, toLon: GLOWNY.lon },
+      { fromLat: GLOWNY.lat, fromLon: GLOWNY.lon, toLat: STARGARD.lat, toLon: STARGARD.lon },
+    ),
+    false,
+  );
+  assert.equal(
+    isRailBacktrackTransfer(
+      { fromLat: STARGARD.lat, fromLon: STARGARD.lon, toLat: DABIE.lat, toLon: DABIE.lon },
+      { fromLat: DABIE.lat, fromLon: DABIE.lon, toLat: GOLENIOW.lat, toLon: GOLENIOW.lon },
+    ),
+    false,
+  );
+  assert.equal(
+    isRailBacktrackTransfer(
+      { fromLat: NOWOGARD.lat, fromLon: NOWOGARD.lon, toLat: DABIE.lat, toLon: DABIE.lon },
+      { fromLat: DABIE.lat, fromLon: DABIE.lon, toLat: STARGARD.lat, toLon: STARGARD.lon },
+    ),
+    false,
+  );
 });
