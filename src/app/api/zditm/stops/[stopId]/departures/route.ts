@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { isRailStopId, polishRailConfig } from "@/lib/rail/config";
 import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import { getServiceAlerts, matchServiceAlerts } from "@/lib/zditm/alerts";
@@ -24,6 +25,13 @@ const ZDITM_NIGHT_OVERFLOW_CUTOFF_SECONDS = 4 * 3600;
 const RAIL_NIGHT_OVERFLOW_CUTOFF_SECONDS = 12 * 3600;
 
 export async function GET(request: NextRequest, { params }: RouteContext) {
+  const rl = checkRateLimit(request, "zditm-stop-departures", 120, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
   try {
     const { stopId: rawExternalId } = await params;
     let externalId = rawExternalId;

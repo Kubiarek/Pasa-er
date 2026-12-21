@@ -16,7 +16,7 @@ export default function PrivacyPolicyPage() {
     <div className="flex min-h-screen flex-col bg-background text-foreground">
       <SiteHeader />
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-4 pb-24 pt-5 sm:px-6 lg:px-8">
+      <main id="main-content" className="mx-auto w-full max-w-3xl flex-1 px-4 pb-24 pt-5 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-center gap-3">
           <SmartBackButton />
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-(--accent-text)">
@@ -67,7 +67,7 @@ export default function PrivacyPolicyPage() {
               <code className="rounded bg-(--bg-elevated) px-1.5 py-0.5 text-xs text-foreground">localStorage</code>).
               Możesz je w każdej chwili usunąć w zakładce{" "}
               <Link href="/ulubione" className="font-semibold text-(--accent-text) hover:underline">
-                Ulubione
+                Zapisane
               </Link>{" "}
               lub czyszcząc dane witryny / aplikacji.
             </p>
@@ -102,6 +102,22 @@ export default function PrivacyPolicyPage() {
               Połączenie z aplikacją jest szyfrowane protokołem HTTPS (HSTS). W celu ochrony serwerów przed
               automatycznymi nadużyciami (rate-limiting) adres IP żądania może być przetwarzany chwilowo w pamięci
               operacyjnej serwera bez trwałego zapisywania profili użytkowników.
+            </p>
+          </section>
+
+          <section className="space-y-2">
+            <h2 className="text-base font-bold text-foreground">6. Kontakt i zgłaszanie błędów</h2>
+            <p>
+              Znalazłeś błąd w rozkładzie, trasowaniu lub interfejsie? Zgłoś go bezpośrednio przez{" "}
+              <a
+                href="https://github.com/Kubiarek/Pasa-er/issues"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-(--accent-text) hover:underline"
+              >
+                GitHub Issues (Pasażer Szczecin)
+              </a>
+              .
             </p>
           </section>
 

@@ -40,6 +40,7 @@ import {
 } from "@/lib/trip-tracker";
 import { JourneyRouteMap } from "./journey-route-map";
 import { TicketAssistantModal } from "./ticket-assistant-modal";
+import { CrossfadeIcon } from "./ui-craft";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "./vehicle-amenities";
 
 export type DetailLegStop = {
@@ -288,12 +289,12 @@ export function JourneyDetailsModal({
         role="dialog"
         aria-modal="true"
         aria-label={`Szczegóły połączenia ${originLabel} – ${destinationLabel}`}
-        className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+        className="pasazer-backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-xs sm:items-center sm:p-4"
         onMouseDown={(event) => {
           if (event.target === event.currentTarget) onClose();
         }}
       >
-        <div className="flex h-[92dvh] max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-(--border-strong) bg-(--bg-card) shadow-2xl sm:h-[86dvh] sm:max-h-[86dvh] sm:rounded-2xl lg:max-w-5xl">
+        <div className="pasazer-sheet-in sm:pasazer-popover-in flex h-[92dvh] max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-(--border-strong) bg-(--bg-card) shadow-2xl sm:h-[86dvh] sm:max-h-[86dvh] sm:rounded-2xl lg:max-w-5xl">
           {/* Nagłówek szczegółów + przycisk Jaki bilet? */}
           <div className="flex shrink-0 items-start justify-between gap-2.5 border-b border-(--border-subtle) bg-(--bg-elevated) px-3.5 py-2.5 sm:px-5 sm:py-3.5">
             <div className="min-w-0">
@@ -420,17 +421,18 @@ export function JourneyDetailsModal({
                       ? "Usuń z zakładki Podróże"
                       : "Dodaj do zakładki Podróże — przypomnimy przed wyjazdem i ostrzeżemy o zmianach"
                   }
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition ${
+                  className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition sm:h-9 ${
                     isPlannedThis
-                      ? "border-(--accent) bg-(--accent) text-white"
+                      ? "pasazer-pulse-confirm border-(--accent) bg-(--accent) text-white"
                       : "border-(--accent-border) bg-(--accent-soft) text-(--accent-text) hover:bg-(--accent) hover:text-white"
                   }`}
                 >
-                  {isPlannedThis ? (
-                    <CalendarCheck className="size-3.5" strokeWidth={2.2} />
-                  ) : (
-                    <CalendarClock className="size-3.5" strokeWidth={2.2} />
-                  )}
+                  <CrossfadeIcon
+                    swapped={isPlannedThis}
+                    className="size-3.5"
+                    idle={<CalendarClock className="size-3.5" strokeWidth={2.2} />}
+                    active={<CalendarCheck className="size-3.5" strokeWidth={2.2} />}
+                  />
                   <span>{isPlannedThis ? "Zaplanowano" : "Zaplanuj"}</span>
                 </button>
               ) : null}
@@ -440,7 +442,7 @@ export function JourneyDetailsModal({
                   triggerHaptic("light");
                   setTicketOpen(true);
                 }}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-(--border-strong) bg-(--bg-card) px-2.5 text-xs font-semibold text-foreground transition hover:border-(--accent-border) hover:text-(--accent-text) sm:px-3"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-(--border-strong) bg-(--bg-card) px-2.5 text-xs font-semibold text-foreground transition hover:border-(--accent-border) hover:text-(--accent-text) sm:h-9 sm:px-3"
               >
                 <Ticket className="size-3.5 text-(--accent)" strokeWidth={2} />
                 <span>Jaki bilet?</span>
@@ -449,7 +451,7 @@ export function JourneyDetailsModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Zamknij szczegóły połączenia"
-                className="flex size-9 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground"
+                className="flex size-10 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground sm:size-9"
               >
                 <X className="size-4" strokeWidth={2} />
               </button>

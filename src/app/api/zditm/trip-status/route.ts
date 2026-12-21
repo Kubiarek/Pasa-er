@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { checkRateLimit } from "@/lib/rate-limit";
 import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import { getRealtimeTripUpdates } from "@/lib/zditm/realtime";
 import { warsawClock } from "@/lib/zditm/service-date";
@@ -25,6 +26,13 @@ export type TripLiveStatus = {
  * Eliminuje fałszywe alarmy „odwołany kurs” z innych niezwiązanych linii w oknie wyszukiwania.
  */
 export async function POST(request: NextRequest) {
+  const rl = checkRateLimit(request, "zditm-trip-status", 120, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
   let body: { trips?: unknown };
   try {
     body = (await request.json()) as { trips?: unknown };

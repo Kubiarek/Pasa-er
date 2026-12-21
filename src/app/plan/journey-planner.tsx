@@ -47,6 +47,7 @@ import {
 import { PlaceIconGlyph } from "@/components/route-style-pickers";
 import { updatePlannerTrail } from "@/components/smart-back";
 import { TicketAssistantModal } from "@/components/ticket-assistant-modal";
+import { CrossfadeIcon, SegmentedPillControl, SquashSwitch } from "@/components/ui-craft";
 import { type VehicleInfoBadgeData } from "@/components/vehicle-amenities";
 import {
   clearRecentPlaces,
@@ -1913,50 +1914,39 @@ export function JourneyPlanner() {
             {filtersOpen && !planning && (
               <>
                 <div
-                  className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"
+                  className="pasazer-backdrop-in fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"
                   onClick={() => setFiltersOpen(false)}
                 />
-                <div className="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border border-(--border-strong) bg-(--bg-card) p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl md:absolute md:inset-x-auto md:right-0 md:bottom-auto md:top-full md:mt-2 md:w-80 md:rounded-2xl">
+                <div className="pasazer-sheet-in md:pasazer-popover-in fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border border-(--border-strong) bg-(--bg-card) p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl md:absolute md:inset-x-auto md:right-0 md:bottom-auto md:top-full md:mt-2 md:w-80 md:origin-top-right md:rounded-2xl">
+                  <div className="mb-2 flex justify-center md:hidden" aria-hidden="true">
+                    <span className="h-1 w-10 rounded-full bg-(--border-strong)" />
+                  </div>
                   <div className="mb-3 flex items-center justify-between">
                     <span className="text-sm font-bold text-foreground">Tempo i filtry trasy</span>
                     <button
                       type="button"
                       onClick={() => setFiltersOpen(false)}
                       aria-label="Zamknij filtry"
-                      className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover)"
+                      className="inline-flex size-9 items-center justify-center rounded-lg text-(--text-secondary) hover:bg-(--bg-hover)"
                     >
                       <X className="size-4" strokeWidth={2} />
                     </button>
                   </div>
 
-                  {/* Tempo przesiadek */}
+                  {/* Tempo przesiadek (Tab Pill Glide) */}
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-(--text-secondary)">
                     Tempo przesiadek
                   </p>
-                  <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) p-1 text-xs font-semibold">
-                    {(
-                      [
-                        { id: "optimal", label: "Optymalny" },
-                        { id: "rush", label: "Szybko" },
-                        { id: "relaxed", label: "Spokojnie" },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => selectStyle(opt.id)}
-                        className={`rounded-lg py-1.5 transition ${
-                          draftStyle === opt.id
-                            ? opt.id === "rush"
-                              ? "bg-[#D97706] text-white"
-                              : "bg-(--accent) text-white"
-                            : "text-(--text-secondary) hover:text-foreground"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
+                  <SegmentedPillControl
+                    value={draftStyle}
+                    onChange={(next) => selectStyle(next)}
+                    className="mt-1.5"
+                    options={[
+                      { id: "optimal", label: "Optymalny" },
+                      { id: "rush", label: "Szybko", activeColorHex: "#D97706" },
+                      { id: "relaxed", label: "Spokojnie" },
+                    ]}
+                  />
                   <p className="mt-1.5 text-[11px] text-(--text-muted)">
                     {draftStyle === "rush"
                       ? "Najszybsze okazje, dopuszcza przesiadki na styk (1–2 min)."
@@ -1965,7 +1955,7 @@ export function JourneyPlanner() {
                         : "Wygodne, logiczne przesiadki (min. 3–4 min zapasu)."}
                   </p>
 
-                  {/* 3 praktyczne szczecińskie przełączniki */}
+                  {/* 3 praktyczne szczecińskie przełączniki (Toggle squash) */}
                   <div className="mt-4 space-y-2 border-t border-(--border-subtle) pt-3">
                     {(
                       [
@@ -1988,30 +1978,15 @@ export function JourneyPlanner() {
                     ).map((item) => {
                       const active = draftFilters[item.key];
                       return (
-                        <button
+                        <SquashSwitch
                           key={item.key}
-                          type="button"
-                          role="switch"
-                          aria-checked={active}
-                          onClick={() => updateDraftFilter(item.key, !active)}
-                          className="flex w-full items-center justify-between gap-3 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-3 py-2 text-left transition hover:border-(--border-strong)"
+                          checked={active}
+                          onChange={(next) => updateDraftFilter(item.key, next)}
+                          className="border-(--border-subtle) bg-(--bg-elevated) hover:border-(--border-strong)"
                         >
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-foreground">{item.label}</p>
-                            <p className="text-[11px] text-(--text-muted)">{item.hint}</p>
-                          </div>
-                          <span
-                            className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition ${
-                              active ? "bg-(--accent)" : "bg-(--bg-hover)"
-                            }`}
-                          >
-                            <span
-                              className={`size-4 rounded-full bg-white transition-transform ${
-                                active ? "translate-x-4" : "translate-x-0"
-                              }`}
-                            />
-                          </span>
-                        </button>
+                          <p className="text-xs font-semibold text-foreground">{item.label}</p>
+                          <p className="text-[11px] text-(--text-muted)">{item.hint}</p>
+                        </SquashSwitch>
                       );
                     })}
                   </div>
@@ -2030,38 +2005,24 @@ export function JourneyPlanner() {
                         Aktywne
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={draftFilters.includeTrains}
-                      onClick={() => updateDraftFilter("includeTrains", !draftFilters.includeTrains)}
-                      className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition ${
+                    <SquashSwitch
+                      checked={draftFilters.includeTrains}
+                      onChange={(next) => updateDraftFilter("includeTrains", next)}
+                      activeTrackClass="bg-[#EA580C]"
+                      className={
                         draftFilters.includeTrains
                           ? "border-[#EA580C]/45 bg-[#EA580C]/10"
                           : "border-(--border-subtle) bg-(--bg-elevated) hover:border-(--border-strong)"
-                      }`}
+                      }
                     >
-                      <div className="min-w-0">
-                        <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                          <TrainFront className="size-3.5 shrink-0 text-[#EA580C]" strokeWidth={2} />
-                          <span className="truncate">Pociągi (Polregio · SKM · IC / TLK)</span>
-                        </p>
-                        <p className="text-[10px] text-(--text-muted)">
-                          Stargard, Goleniów, Nowogard, Gryfino, Świnoujście
-                        </p>
-                      </div>
-                      <span
-                        className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition ${
-                          draftFilters.includeTrains ? "bg-[#EA580C]" : "bg-(--bg-hover)"
-                        }`}
-                      >
-                        <span
-                          className={`size-4 rounded-full bg-white transition-transform ${
-                            draftFilters.includeTrains ? "translate-x-4" : "translate-x-0"
-                          }`}
-                        />
-                      </span>
-                    </button>
+                      <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                        <TrainFront className="size-3.5 shrink-0 text-[#EA580C]" strokeWidth={2} />
+                        <span className="truncate">Pociągi (Polregio · SKM · IC / TLK)</span>
+                      </p>
+                      <p className="text-[10px] text-(--text-muted)">
+                        Stargard, Goleniów, Nowogard, Gryfino, Świnoujście
+                      </p>
+                    </SquashSwitch>
                   </div>
 
                   <div className="mt-3 flex items-center gap-2">
@@ -2181,21 +2142,21 @@ export function JourneyPlanner() {
         </Link>
       )}
 
-      {/* Natychmiastowe szkielety ładowania (zero wrażenia lagu przy kliknięciu) */}
+      {/* Natychmiastowe szkielety ładowania z gładkim shimmerem (Skeleton Handoff) */}
       {planning && !data && (
         <div className="mt-4 space-y-2.5">
           {[0, 1, 2].map((s) => (
             <div
               key={s}
-              className="animate-pulse rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3.5"
+              className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3.5"
             >
               <div className="flex items-center justify-between gap-2">
-                <div className="h-5 w-36 rounded-md bg-(--bg-elevated)" />
-                <div className="h-4 w-20 rounded-md bg-(--bg-elevated)" />
+                <div className="pasazer-shimmer h-5 w-36 rounded-md" />
+                <div className="pasazer-shimmer h-4 w-20 rounded-md" />
               </div>
               <div className="mt-2.5 flex items-center gap-2">
-                <div className="h-6 w-10 rounded-md bg-(--bg-elevated)" />
-                <div className="h-4 w-32 rounded-md bg-(--bg-elevated)" />
+                <div className="pasazer-shimmer h-6 w-10 rounded-md" />
+                <div className="pasazer-shimmer h-4 w-32 rounded-md" />
               </div>
             </div>
           ))}
@@ -2211,7 +2172,7 @@ export function JourneyPlanner() {
 
       {/* Wyniki podróży — odchudzone, klikalne kafelki (poziomy przebieg przesiadek, zero natłoku!) */}
       {data && (
-        <div ref={resultsRef} className="mt-3.5 scroll-mt-16 space-y-2.5">
+        <div ref={resultsRef} className="pasazer-fade-in mt-3.5 scroll-mt-16 space-y-2.5">
           {/* Zwarty pasek statusu + subtelne akcje w rogu (Zapisz trasę, Alarm, Link) */}
           <div className="flex items-center justify-between gap-2 px-0.5">
             <div className="min-w-0">
@@ -2260,17 +2221,18 @@ export function JourneyPlanner() {
                   type="button"
                   onClick={handleToggleSaveCurrentRoute}
                   title="Zapisz trasę jako nazwany skrót z ikoną i kolorem"
-                  className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-semibold transition ${
+                  className={`inline-flex h-9 min-w-9 items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition sm:h-8 sm:px-2 ${
                     currentRouteSaved
-                      ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
+                      ? "pasazer-pulse-confirm border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
                       : "border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
                   }`}
                 >
-                  {currentRouteSaved ? (
-                    <BookmarkCheck className="size-3.5" strokeWidth={2} />
-                  ) : (
-                    <Bookmark className="size-3.5" strokeWidth={2} />
-                  )}
+                  <CrossfadeIcon
+                    swapped={currentRouteSaved}
+                    className="size-3.5"
+                    idle={<Bookmark className="size-3.5" strokeWidth={2} />}
+                    active={<BookmarkCheck className="size-3.5" strokeWidth={2} />}
+                  />
                   <span className="hidden sm:inline">{currentRouteSaved ? "Zapisano" : "Zapisz"}</span>
                 </button>
               )}
@@ -2279,13 +2241,18 @@ export function JourneyPlanner() {
                 onClick={() => void copyShareLink()}
                 title="Kopiuj link do tej trasy"
                 aria-label="Kopiuj link do tej trasy"
-                className="inline-flex size-8 items-center justify-center rounded-lg border border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground"
+                className={`inline-flex size-9 items-center justify-center rounded-lg border transition sm:size-8 ${
+                  copiedLink
+                    ? "pasazer-pulse-confirm border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
+                    : "border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
+                }`}
               >
-                {copiedLink ? (
-                  <Check className="size-3.5 text-(--accent)" strokeWidth={2.2} />
-                ) : (
-                  <Link2 className="size-3.5" strokeWidth={2} />
-                )}
+                <CrossfadeIcon
+                  swapped={copiedLink}
+                  className="size-3.5"
+                  idle={<Link2 className="size-3.5" strokeWidth={2} />}
+                  active={<Check className="size-3.5 text-(--accent)" strokeWidth={2.2} />}
+                />
               </button>
             </div>
           </div>

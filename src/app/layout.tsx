@@ -26,11 +26,28 @@ export const viewport: Viewport = {
   ],
 };
 
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://pasazer-szczecin.vercel.app";
+
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: "Pasażer — komunikacja Szczecin",
   description:
-    "Superszybki planer podróży, mapa pojazdów GPS na żywo, radar przesiadek i realne odjazdy ZDiTM Szczecin.",
+    "Superszybki planer podróży, mapa pojazdów GPS na żywo, radar przesiadek, kolej regionalna i realne odjazdy ZDiTM Szczecin.",
   applicationName: "Pasażer",
+  openGraph: {
+    type: "website",
+    locale: "pl_PL",
+    siteName: "Pasażer Szczecin",
+    title: "Pasażer — komunikacja miejska i kolej w Szczecinie",
+    description:
+      "Planer podróży door-to-door, pojazdy ZDiTM na żywo, pociągi Polregio / SKM / PKP IC oraz radar przesiadek.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Pasażer — komunikacja Szczecin",
+    description:
+      "Planer podróży, pojazdy GPS na żywo, pociągi w Zachodniopomorskiem i realne odjazdy ZDiTM.",
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
@@ -65,6 +82,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="flex min-h-full flex-col bg-background text-foreground pb-[calc(4.25rem+env(safe-area-inset-bottom))] md:pb-0">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-xl focus:bg-(--accent) focus:px-4 focus:py-2 focus:text-xs focus:font-bold focus:text-white focus:shadow-lg"
+        >
+          Przejdź do treści
+        </a>
         <NavigationTracker />
         {children}
         <MobileBottomNav />

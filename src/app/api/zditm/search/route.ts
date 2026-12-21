@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { formatTransitMode } from "@/lib/format";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { isRailStopId } from "@/lib/rail/config";
 import { getRailFeedIdCached } from "@/lib/rail/shapes";
 import { zditm } from "@/lib/zditm/config";
@@ -21,6 +22,13 @@ function rankStopName(normalizedName: string, normalizedQuery: string): number {
 }
 
 export async function GET(request: NextRequest) {
+  const rl = checkRateLimit(request, "zditm-search", 120, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
   const query = request.nextUrl.searchParams.get("q")?.trim();
   const mode = request.nextUrl.searchParams.get("mode");
   if (!query) return NextResponse.json({ results: [] });

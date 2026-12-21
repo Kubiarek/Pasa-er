@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import { JourneyDetailsModal, type DetailJourney } from "@/components/journey-details-modal";
+import { HoldToConfirmButton } from "@/components/ui-craft";
 import { lineColorHex, lineSolidBadgeClass } from "@/lib/line-style";
 import { closeLiveTripNotification, syncLiveTripNotification } from "@/lib/live-activity-bridge";
 import { triggerHaptic } from "@/lib/native-bridge";
@@ -128,7 +129,6 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
   const [nowMs, setNowMs] = useState<number>(0);
   const [detailOpen, setDetailOpen] = useState(false);
   const [plannedModal, setPlannedModal] = useState<{ trip: PlannedTrip; cancelledTripIds: string[] } | null>(null);
-  const [confirmStop, setConfirmStop] = useState(false);
 
   const [userGps, setUserGps] = useState<{ lat: number; lon: number; accuracy: number } | null>(null);
   const [liveDelayByTripId, setLiveDelayByTripId] = useState<Record<string, number | null>>({});
@@ -167,7 +167,6 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
       setIncidents([]);
       setLiveDelayByTripId({});
       setCancelledTripIds([]);
-      setConfirmStop(false);
     });
     const u2 = subscribePlannedTrips(() => setPlannedTrips(readPlannedTrips()));
     const u3 = subscribeNotificationPrefs(() => setPrefs(readNotificationPrefs()));
@@ -780,52 +779,35 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (prog.isFinished) {
+            {prog.isFinished ? (
+              <button
+                type="button"
+                onClick={() => {
                   triggerHaptic("light");
                   stopActiveTrip();
-                } else {
-                  triggerHaptic("selection");
-                  setConfirmStop((prev) => !prev);
-                }
-              }}
-              aria-label="Zakończ śledzenie przejazdu"
-              title="Zakończ śledzenie"
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2 text-[11px] font-semibold text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
-            >
-              <X className="size-3.5" strokeWidth={2.2} />
-              <span className="hidden sm:inline">Zakończ</span>
-            </button>
+                }}
+                aria-label="Zakończ śledzenie przejazdu"
+                title="Zakończ śledzenie"
+                className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 text-[11px] font-semibold text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground sm:h-8 sm:px-2"
+              >
+                <X className="size-3.5" strokeWidth={2.2} />
+                <span>Zakończ</span>
+              </button>
+            ) : (
+              <HoldToConfirmButton
+                onConfirm={() => stopActiveTrip()}
+                holdMs={650}
+                holdingLabel="Trzymaj…"
+                hintLabel="Przytrzymaj"
+                ariaLabel="Przytrzymaj, aby zakończyć śledzenie przejazdu"
+                title="Przytrzymaj chwilę, aby zakończyć śledzenie"
+                className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 text-[11px] font-semibold text-(--text-secondary) hover:border-(--danger-border) hover:text-(--danger-text) sm:h-8 sm:px-2.5"
+              >
+                <X className="size-3.5" strokeWidth={2.2} />
+                <span className="hidden sm:inline">Zakończ</span>
+              </HoldToConfirmButton>
+            )}
           </div>
-
-          {/* Potwierdzenie przerwania aktywnej podróży (chroni przed przypadkowym zamknięciem!) */}
-          {confirmStop && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2 text-xs">
-              <span className="font-semibold text-(--danger-text)">Czy na pewno zakończyć aktywną podróż?</span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setConfirmStop(false)}
-                  className="rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-1 text-[11px] font-semibold text-foreground"
-                >
-                  Jedź dalej
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic("warning");
-                    setConfirmStop(false);
-                    stopActiveTrip();
-                  }}
-                  className="rounded-lg bg-[#DC2626] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#B91C1C]"
-                >
-                  Tak, zakończ
-                </button>
-              </div>
-            </div>
-          )}
 
           {/* Wiersz 2: Czytelny status GPS/etapu + przycisk „Alternatywa” */}
           <div className="flex flex-wrap items-center justify-between gap-2">

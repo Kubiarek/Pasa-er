@@ -812,12 +812,12 @@ export function RailMap({
           role="dialog"
           aria-modal="true"
           aria-label="Szczegóły pociągu"
-          className="fixed inset-0 z-50 flex items-end bg-black/45 backdrop-blur-xs lg:hidden"
+          className="pasazer-backdrop-in fixed inset-0 z-50 flex items-end bg-black/45 backdrop-blur-xs lg:hidden"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) handleCloseDetail();
           }}
         >
-          <div className="flex max-h-[70dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-(--border-strong) bg-(--bg-card) shadow-2xl">
+          <div className="pasazer-sheet-in flex max-h-[70dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-(--border-strong) bg-(--bg-card) shadow-2xl">
             <div className="flex justify-center pt-2 pb-1">
               <span className="h-1 w-10 rounded-full bg-(--border-strong)" />
             </div>

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { getServiceAlerts, matchServiceAlerts } from "@/lib/zditm/alerts";
 import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
 import { zditm } from "@/lib/zditm/config";
@@ -18,6 +19,13 @@ const LATE_LOOKBACK_SECONDS = 30 * 60;
 const NIGHT_OVERFLOW_CUTOFF_SECONDS = 4 * 3600;
 
 export async function GET(request: NextRequest, { params }: RouteContext) {
+  const rl = checkRateLimit(request, "zditm-line-departures", 120, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
   try {
     const { line } = await params;
     const requestedTripId = request.nextUrl.searchParams.get("trip");

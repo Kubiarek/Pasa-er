@@ -1,7 +1,8 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { classifyRailTrain, parseRailHeadsign, type RailCategory } from "@/lib/rail/config";
 import { resolveTrainKinematicsProfile, type TrainMotionPhase } from "@/lib/rail/kinematics";
 import { computeTrainPosition } from "@/lib/rail/live-position";
@@ -523,7 +524,14 @@ async function findNextScheduledTrain(
  * wraz ze WSZYSTKIMI korytarzami torów regionu, oficjalnymi kodami pociągów PKP PLK
  * oraz rozróżnieniem przewoźników (Polregio, SKM, PKP Intercity, PL↔DE, ZKA).
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const rl = checkRateLimit(request, "rail-live", 90, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
   try {
     const feedId = await getRailFeedIdCached();
     if (!feedId) {

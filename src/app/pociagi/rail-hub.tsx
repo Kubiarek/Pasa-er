@@ -17,6 +17,7 @@ import {
 
 import { DateTimePicker, type TimeType } from "@/components/date-time-picker";
 import { JourneyDetailsModal, type DetailJourney } from "@/components/journey-details-modal";
+import { SegmentedPillControl } from "@/components/ui-craft";
 import { currentWarsawSeconds, formatCountdownSeconds, normalizeSearchText } from "@/lib/format";
 import { lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
@@ -537,35 +538,42 @@ export function RailHub() {
           </div>
         </div>
 
-        <div className="grid w-full grid-cols-3 gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-1 text-xs font-semibold sm:w-auto">
-          {(
-            [
-              { id: "search", label: "Połączenia", icon: Search },
-              { id: "stations", label: "Dworce", icon: Building },
-              { id: "map", label: "Mapa pociągów", icon: MapIcon },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  triggerHaptic("selection");
-                  setTab(item.id);
-                }}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 transition ${
-                  tab === item.id
-                    ? "bg-[#EA580C] text-white"
-                    : "text-(--text-secondary) hover:text-foreground"
-                }`}
-              >
-                <Icon className="size-3.5" strokeWidth={2} />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedPillControl
+          value={tab}
+          onChange={setTab}
+          className="w-full bg-(--bg-card) sm:w-auto sm:min-w-88"
+          buttonClassName="py-2 text-xs"
+          activeIndicatorColorHex="#EA580C"
+          options={[
+            {
+              id: "search",
+              label: (
+                <>
+                  <Search className="size-3.5" strokeWidth={2} />
+                  <span>Połączenia</span>
+                </>
+              ),
+            },
+            {
+              id: "stations",
+              label: (
+                <>
+                  <Building className="size-3.5" strokeWidth={2} />
+                  <span>Dworce</span>
+                </>
+              ),
+            },
+            {
+              id: "map",
+              label: (
+                <>
+                  <MapIcon className="size-3.5" strokeWidth={2} />
+                  <span>Mapa pociągów</span>
+                </>
+              ),
+            },
+          ]}
+        />
       </div>
 
       {/* TAB 1: WYSZUKIWARKA POŁĄCZEŃ KOLEJOWYCH */}

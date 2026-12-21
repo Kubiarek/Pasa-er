@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Calendar, ChevronDown, ChevronLeft, ChevronRight, Clock, X } from "lucide-react";
 
+import { SegmentedPillControl } from "@/components/ui-craft";
 import { triggerHaptic } from "@/lib/native-bridge";
 
 export type TimeType = "depart" | "arrive";
@@ -387,42 +388,37 @@ export function DateTimePicker({
       {isOpen && (
         <>
           <div
-            className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"
+            className="pasazer-backdrop-in fixed inset-0 z-40 bg-black/60 backdrop-blur-xs md:hidden"
             onClick={() => setOpen(false)}
           />
-          <div className="fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-2xl border border-(--border-strong) bg-(--bg-card) p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl md:absolute md:inset-x-auto md:bottom-auto md:left-0 md:top-full md:mt-2 md:w-88 md:rounded-2xl">
+          <div className="pasazer-sheet-in md:pasazer-popover-in fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-2xl border border-(--border-strong) bg-(--bg-card) p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl md:absolute md:inset-x-auto md:bottom-auto md:left-0 md:top-full md:mt-2 md:w-88 md:origin-top-left md:rounded-2xl">
+            <div className="mb-2 flex justify-center md:hidden" aria-hidden="true">
+              <span className="h-1 w-10 rounded-full bg-(--border-strong)" />
+            </div>
             <div className="mb-3 flex items-center justify-between">
               <span className="text-sm font-bold text-foreground">Kiedy jedziesz?</span>
               <button
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="Zamknij wybór godziny"
-                className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover)"
+                className="inline-flex size-9 items-center justify-center rounded-lg text-(--text-secondary) hover:bg-(--bg-hover)"
               >
                 <X className="size-4" strokeWidth={2} />
               </button>
             </div>
 
-            {/* Tryb: Odjazd / Przyjazd na */}
-            <div className="grid grid-cols-2 gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) p-1 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => {
-                  const now = nowWarsawDateTime(0);
+            {/* Tryb: Odjazd / Przyjazd na (Tab Pill Glide) */}
+            <SegmentedPillControl
+              value={draft.timeType}
+              options={[
+                { id: "depart", label: "Odjazd o" },
+                { id: "arrive", label: "Przyjazd na" },
+              ]}
+              onChange={(nextType) => {
+                const now = nowWarsawDateTime(0);
+                if (nextType === "depart") {
                   setDraft({ date: now.date, time: now.time, timeType: "depart", isLiveNow: true });
-                }}
-                className={`rounded-lg py-1.5 transition ${
-                  draft.timeType === "depart"
-                    ? "bg-(--accent) text-white"
-                    : "text-(--text-secondary) hover:text-foreground"
-                }`}
-              >
-                Odjazd o
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const now = nowWarsawDateTime(0);
+                } else {
                   let nextTime = draft.time || now.time;
                   let nextDate = draft.date || now.date;
                   if (draft.isLiveNow || (nextDate === now.date && nextTime <= now.time)) {
@@ -431,16 +427,9 @@ export function DateTimePicker({
                     nextTime = rounded.time;
                   }
                   setDraft({ date: nextDate, time: nextTime, timeType: "arrive", isLiveNow: false });
-                }}
-                className={`rounded-lg py-1.5 transition ${
-                  draft.timeType === "arrive"
-                    ? "bg-(--accent) text-white"
-                    : "text-(--text-secondary) hover:text-foreground"
-                }`}
-              >
-                Przyjazd na
-              </button>
-            </div>
+                }
+              }}
+            />
 
             {/* Szybkie skróty */}
             <div className="mt-2.5 flex flex-wrap gap-1.5">

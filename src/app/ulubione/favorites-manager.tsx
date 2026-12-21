@@ -18,6 +18,7 @@ import {
 
 import { AddPinnedPlaceModal, SaveCustomRouteModal } from "@/components/pinned-places-bar";
 import { ColorPickerRow, IconPickerRow, PlaceIconGlyph } from "@/components/route-style-pickers";
+import { SegmentedPillControl } from "@/components/ui-craft";
 import {
   readFavoriteStops,
   readPinnedPlaces,
@@ -342,6 +343,7 @@ export function FavoritesManager() {
   const [addStopOpen, setAddStopOpen] = useState(false);
   const [routeBuilderOpen, setRouteBuilderOpen] = useState(false);
   const [editingRoute, setEditingRoute] = useState<SavedRouteItem | null>(null);
+  const [collapsingKeys, setCollapsingKeys] = useState<Set<string>>(() => new Set());
 
   // Kreator nowej własnej trasy (nazwa + 18 ikon + color picker + Skąd -> Dokąd)
   const [rName, setRName] = useState("");
@@ -387,6 +389,23 @@ export function FavoritesManager() {
     setRouteBuilderOpen(false);
   };
 
+  const collapseAndRun = (key: string, action: () => void) => {
+    setCollapsingKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    window.setTimeout(() => {
+      action();
+      setCollapsingKeys((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }, 210);
+  };
+
   const existingStopIds = new Set(favoriteStops.map((s) => s.stopId));
 
   return (
@@ -399,34 +418,32 @@ export function FavoritesManager() {
           </p>
         </div>
 
-        <div className="grid w-full grid-cols-2 gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-1 text-xs font-semibold sm:w-auto">
-          {(
-            [
-              { id: "routes", label: `Trasy (${savedRoutes.length})`, icon: Bookmark },
-              { id: "places", label: `Miejsca (${pinnedPlaces.length + favoriteStops.length})`, icon: MapPin },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  triggerHaptic("selection");
-                  setTab(item.id);
-                }}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 transition ${
-                  tab === item.id
-                    ? "bg-(--accent) text-white"
-                    : "text-(--text-secondary) hover:text-foreground"
-                }`}
-              >
-                <Icon className="size-3.5" strokeWidth={2} />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedPillControl
+          value={tab}
+          onChange={setTab}
+          className="w-full bg-(--bg-card) sm:w-auto sm:min-w-68"
+          buttonClassName="py-2 text-xs"
+          options={[
+            {
+              id: "routes",
+              label: (
+                <>
+                  <Bookmark className="size-3.5" strokeWidth={2} />
+                  <span>Trasy ({savedRoutes.length})</span>
+                </>
+              ),
+            },
+            {
+              id: "places",
+              label: (
+                <>
+                  <MapPin className="size-3.5" strokeWidth={2} />
+                  <span>Miejsca ({pinnedPlaces.length + favoriteStops.length})</span>
+                </>
+              ),
+            },
+          ]}
+        />
       </div>
 
       {/* TAB 1: NAZWANE, KOLOROWE TRASY Z EDYCJĄ */}
@@ -524,59 +541,67 @@ export function FavoritesManager() {
             <div className="grid gap-2.5 sm:grid-cols-2">
               {savedRoutes.map((route) => {
                 const vis = resolveRouteVisualColor(route.color, route.customColorHex);
+                const collapseKey = `route:${route.id}`;
                 return (
                   <div
                     key={route.id}
-                    style={{ backgroundColor: vis.softBg, borderColor: vis.borderColor }}
-                    className="flex items-center justify-between gap-2 rounded-2xl border p-3.5 transition"
+                    data-collapsing={collapsingKeys.has(collapseKey) ? "true" : undefined}
+                    className="pasazer-collapsible"
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic("light");
-                        router.push(buildPlannerUrl(route.origin, route.destination));
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                    >
-                      <span
-                        className="flex size-10 shrink-0 items-center justify-center rounded-xl text-white shadow-xs"
-                        style={{ backgroundColor: vis.hex }}
+                    <div>
+                      <div
+                        style={{ backgroundColor: vis.softBg, borderColor: vis.borderColor }}
+                        className="flex items-center justify-between gap-2 rounded-2xl border p-3.5 transition"
                       >
-                        <PlaceIconGlyph icon={route.icon ?? "pin"} className="size-5" />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-foreground">
-                          {route.name || route.destination.label}
-                        </p>
-                        <p className="truncate text-[11px] text-(--text-secondary)">
-                          {route.origin.label} → {route.destination.label}
-                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic("light");
+                            router.push(buildPlannerUrl(route.origin, route.destination));
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        >
+                          <span
+                            className="flex size-10 shrink-0 items-center justify-center rounded-xl text-white shadow-xs"
+                            style={{ backgroundColor: vis.hex }}
+                          >
+                            <PlaceIconGlyph icon={route.icon ?? "pin"} className="size-5" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold text-foreground">
+                              {route.name || route.destination.label}
+                            </p>
+                            <p className="truncate text-[11px] text-(--text-secondary)">
+                              {route.origin.label} → {route.destination.label}
+                            </p>
+                          </div>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic("selection");
+                              setEditingRoute(route);
+                            }}
+                            aria-label="Edytuj trasę"
+                            title="Edytuj nazwę, ikonę lub kolor"
+                            className="inline-flex size-10 items-center justify-center rounded-lg text-(--text-secondary) hover:bg-(--bg-card) hover:text-foreground sm:size-9"
+                          >
+                            <Pencil className="size-4" strokeWidth={2} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic("light");
+                              collapseAndRun(collapseKey, () => removeSavedRoute(route.id));
+                            }}
+                            aria-label="Usuń trasę"
+                            className="inline-flex size-10 items-center justify-center rounded-lg text-(--text-muted) hover:bg-(--bg-card) hover:text-(--danger-text) sm:size-9"
+                          >
+                            <Trash2 className="size-4" strokeWidth={2} />
+                          </button>
+                        </div>
                       </div>
-                    </button>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic("selection");
-                          setEditingRoute(route);
-                        }}
-                        aria-label="Edytuj trasę"
-                        title="Edytuj nazwę, ikonę lub kolor"
-                        className="rounded-lg p-2 text-(--text-secondary) hover:bg-(--bg-card) hover:text-foreground"
-                      >
-                        <Pencil className="size-4" strokeWidth={2} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic("light");
-                          removeSavedRoute(route.id);
-                        }}
-                        aria-label="Usuń trasę"
-                        className="rounded-lg p-2 text-(--text-muted) hover:bg-(--bg-card) hover:text-(--danger-text)"
-                      >
-                        <Trash2 className="size-4" strokeWidth={2} />
-                      </button>
                     </div>
                   </div>
                 );
@@ -616,30 +641,41 @@ export function FavoritesManager() {
               </p>
             ) : (
               <div className="grid gap-2 sm:grid-cols-2">
-                {pinnedPlaces.map((p) => (
-                  <div
-                    key={p.id}
-                    className="flex items-center justify-between gap-2 rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-(--accent-soft) text-(--accent-text)">
-                        <PlaceIconGlyph icon={p.icon} className="size-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-foreground">{p.name}</p>
-                        <p className="truncate text-[11px] text-(--text-secondary)">{p.place.label}</p>
+                {pinnedPlaces.map((p) => {
+                  const collapseKey = `place:${p.id}`;
+                  return (
+                    <div
+                      key={p.id}
+                      data-collapsing={collapsingKeys.has(collapseKey) ? "true" : undefined}
+                      className="pasazer-collapsible"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-(--accent-soft) text-(--accent-text)">
+                              <PlaceIconGlyph icon={p.icon} className="size-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-bold text-foreground">{p.name}</p>
+                              <p className="truncate text-[11px] text-(--text-secondary)">{p.place.label}</p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic("light");
+                              collapseAndRun(collapseKey, () => removePinnedPlace(p.id));
+                            }}
+                            aria-label="Usuń miejsce"
+                            className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg text-(--text-muted) hover:bg-(--bg-hover) hover:text-(--danger-text) sm:size-9"
+                          >
+                            <Trash2 className="size-4" />
+                          </button>
+                        </div>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => removePinnedPlace(p.id)}
-                      aria-label="Usuń miejsce"
-                      className="rounded-lg p-1.5 text-(--text-muted) hover:text-(--danger-text)"
-                    >
-                      <Trash2 className="size-4" />
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -677,34 +713,43 @@ export function FavoritesManager() {
               <div className="grid gap-2 sm:grid-cols-2">
                 {favoriteStops.map((stop) => {
                   const rail = isRailStopId(stop.stopId);
+                  const collapseKey = `stop:${stop.stopId}`;
                   return (
                     <div
                       key={stop.stopId}
-                      className="flex items-center justify-between gap-2 rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3"
+                      data-collapsing={collapsingKeys.has(collapseKey) ? "true" : undefined}
+                      className="pasazer-collapsible"
                     >
-                      <Link
-                        href={`/przystanek/${encodeURIComponent(stop.stopId)}`}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 hover:text-(--accent-text)"
-                      >
-                        <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-(--bg-elevated) text-(--text-secondary)">
-                          {rail ? <TrainFront className="size-4 text-[#EA580C]" /> : <TramFront className="size-4" />}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-bold text-foreground">{stop.name}</p>
-                          <p className="truncate font-mono text-[11px] text-(--text-secondary)">
-                            {formatStopPlatformLabel(stop.stopId) ?? "Stacja kolejowa"}
-                          </p>
+                      <div>
+                        <div className="flex items-center justify-between gap-2 rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3">
+                          <Link
+                            href={`/przystanek/${encodeURIComponent(stop.stopId)}`}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 hover:text-(--accent-text)"
+                          >
+                            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-(--bg-elevated) text-(--text-secondary)">
+                              {rail ? <TrainFront className="size-4 text-[#EA580C]" /> : <TramFront className="size-4" />}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-bold text-foreground">{stop.name}</p>
+                              <p className="truncate font-mono text-[11px] text-(--text-secondary)">
+                                {formatStopPlatformLabel(stop.stopId) ?? "Stacja kolejowa"}
+                              </p>
+                            </div>
+                            <ArrowRight className="ml-auto size-3.5 shrink-0 text-(--text-muted)" />
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic("light");
+                              collapseAndRun(collapseKey, () => toggleFavoriteStop(stop));
+                            }}
+                            aria-label="Odepnij przystanek"
+                            className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg text-(--text-muted) hover:bg-(--bg-hover) hover:text-(--danger-text) sm:size-9"
+                          >
+                            <Trash2 className="size-4" />
+                          </button>
                         </div>
-                        <ArrowRight className="ml-auto size-3.5 shrink-0 text-(--text-muted)" />
-                      </Link>
-                      <button
-                        type="button"
-                        onClick={() => toggleFavoriteStop(stop)}
-                        aria-label="Odepnij przystanek"
-                        className="rounded-lg p-1.5 text-(--text-muted) hover:text-(--danger-text)"
-                      >
-                        <Trash2 className="size-4" />
-                      </button>
+                      </div>
                     </div>
                   );
                 })}

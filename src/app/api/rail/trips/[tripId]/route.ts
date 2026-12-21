@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { classifyRailTrain, parseRailHeadsign } from "@/lib/rail/config";
 import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import { isStraightFallbackShape, routeRoadGeometry } from "@/lib/rail/road-geometry";
@@ -16,6 +17,13 @@ export const dynamic = "force-dynamic";
  * dokładny przebieg torów (`RouteShape`), relację w regionie oraz pełną listę stacji z opóźnieniami PKP PLK.
  */
 export async function GET(request: NextRequest, context: { params: Promise<{ tripId: string }> }) {
+  const rl = checkRateLimit(request, "rail-trip-detail", 120, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
   const { tripId } = await context.params;
   let cleanTripId = (tripId ?? "").trim();
   try {

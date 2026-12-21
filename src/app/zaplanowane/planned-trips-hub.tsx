@@ -17,6 +17,7 @@ import {
 
 import { ActiveTripBanner } from "@/components/active-trip-banner";
 import { JourneyDetailsModal } from "@/components/journey-details-modal";
+import { SegmentedPillControl, SquashSwitch } from "@/components/ui-craft";
 import { lineSolidBadgeClass } from "@/lib/line-style";
 import { triggerHaptic } from "@/lib/native-bridge";
 import { classifyRailTrain } from "@/lib/rail/config";
@@ -90,6 +91,7 @@ export function PlannedTripsHub() {
   const [detailTrip, setDetailTrip] = useState<PlannedTrip | null>(null);
   const [cancelledTripIds, setCancelledTripIds] = useState<string[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [collapsingIds, setCollapsingIds] = useState<Set<string>>(() => new Set());
   const [startError, setStartError] = useState<string | null>(null);
   const [permState, setPermState] = useState<"granted" | "denied" | "default" | "unsupported">("default");
   const [testSent, setTestSent] = useState(false);
@@ -185,6 +187,24 @@ export function PlannedTripsHub() {
     }
   };
 
+  const collapseAndRemoveTrip = (id: string) => {
+    setCollapsingIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    setConfirmDeleteId(null);
+    window.setTimeout(() => {
+      removePlannedTrip(id);
+      setCollapsingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }, 210);
+  };
+
   // Odfiltruj z listy nadchodzących podróż, która jest już wyświetlana jako aktywna w miejscu (zero dublowania!)
   const activeKey = activeTrip ? journeyIdentityKey(activeTrip.journey) : null;
   const upcomingTrips = trips.filter(
@@ -204,34 +224,32 @@ export function PlannedTripsHub() {
           </p>
         </div>
 
-        <div className="grid w-full grid-cols-2 gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-1 text-xs font-semibold sm:w-auto">
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic("selection");
-              setTab("trips");
-            }}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 transition ${
-              tab === "trips" ? "bg-(--accent) text-white" : "text-(--text-secondary) hover:text-foreground"
-            }`}
-          >
-            <CalendarClock className="size-3.5" strokeWidth={2} />
-            <span>Przejazdy ({totalBadgeCount})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              triggerHaptic("selection");
-              setTab("settings");
-            }}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 transition ${
-              tab === "settings" ? "bg-(--accent) text-white" : "text-(--text-secondary) hover:text-foreground"
-            }`}
-          >
-            <SlidersHorizontal className="size-3.5" strokeWidth={2} />
-            <span>Powiadomienia</span>
-          </button>
-        </div>
+        <SegmentedPillControl
+          value={tab}
+          onChange={setTab}
+          className="w-full bg-(--bg-card) sm:w-auto sm:min-w-72"
+          buttonClassName="py-2 text-xs"
+          options={[
+            {
+              id: "trips",
+              label: (
+                <>
+                  <CalendarClock className="size-3.5" strokeWidth={2} />
+                  <span>Przejazdy ({totalBadgeCount})</span>
+                </>
+              ),
+            },
+            {
+              id: "settings",
+              label: (
+                <>
+                  <SlidersHorizontal className="size-3.5" strokeWidth={2} />
+                  <span>Powiadomienia</span>
+                </>
+              ),
+            },
+          ]}
+        />
       </div>
 
       {tab === "trips" && (
@@ -274,18 +292,24 @@ export function PlannedTripsHub() {
                 const rel = nowMs > 0 ? formatRelativeUntil(item.departureEpochMs, nowMs) : null;
                 const canStart = nowMs > 0 ? canStartActiveTripNow(item.journey, nowMs) : { allowed: false as const, reason: "too-early" as const, minutesUntil: 999 };
                 const isConfirmingDelete = confirmDeleteId === item.id;
+                const isCollapsing = collapsingIds.has(item.id);
                 const itemCancelledLegs = item.journey.legs.filter((l) => cancelledTripIds.includes(l.tripExternalId));
                 const hasCancelledLeg = itemCancelledLegs.length > 0;
 
                 return (
-                  <article
+                  <div
                     key={item.id}
-                    className={`rounded-2xl border p-3.5 transition ${
-                      hasCancelledLeg
-                        ? "border-(--danger-border) bg-(--danger-soft)/35 hover:border-(--danger-border)"
-                        : "border-(--border-subtle) bg-(--bg-card) hover:border-(--border-strong)"
-                    }`}
+                    data-collapsing={isCollapsing ? "true" : undefined}
+                    className="pasazer-collapsible"
                   >
+                    <div>
+                      <article
+                        className={`rounded-2xl border p-3.5 transition ${
+                          hasCancelledLeg
+                            ? "border-(--danger-border) bg-(--danger-soft)/35 hover:border-(--danger-border)"
+                            : "border-(--border-subtle) bg-(--bg-card) hover:border-(--border-strong)"
+                        }`}
+                      >
                     <div className="flex flex-wrap items-start justify-between gap-2.5">
                       <button
                         type="button"
@@ -411,9 +435,9 @@ export function PlannedTripsHub() {
                             setConfirmDeleteId(isConfirmingDelete ? null : item.id);
                           }}
                           aria-label="Usuń zaplanowany przejazd"
-                          className="inline-flex size-8 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-elevated) text-(--text-muted) hover:text-(--danger-text)"
+                          className="inline-flex size-9 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-elevated) text-(--text-muted) hover:text-(--danger-text) sm:size-8"
                         >
-                          <Trash2 className="size-3.5" strokeWidth={2} />
+                          <Trash2 className="size-4 sm:size-3.5" strokeWidth={2} />
                         </button>
                       </div>
                     </div>
@@ -428,7 +452,7 @@ export function PlannedTripsHub() {
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
-                            className="rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-1 text-[11px] font-semibold text-foreground"
+                            className="rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2.5 py-1.5 text-[11px] font-semibold text-foreground sm:py-1"
                           >
                             Anuluj
                           </button>
@@ -436,17 +460,18 @@ export function PlannedTripsHub() {
                             type="button"
                             onClick={() => {
                               triggerHaptic("warning");
-                              removePlannedTrip(item.id);
-                              setConfirmDeleteId(null);
+                              collapseAndRemoveTrip(item.id);
                             }}
-                            className="rounded-lg bg-[#DC2626] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#B91C1C]"
+                            className="rounded-lg bg-[#DC2626] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#B91C1C] sm:py-1"
                           >
                             Tak, usuń
                           </button>
                         </div>
                       </div>
                     )}
-                  </article>
+                      </article>
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -548,27 +573,15 @@ export function PlannedTripsHub() {
             ).map((row) => {
               const checked = prefs[row.key];
               return (
-                <div key={row.key} className="flex items-center justify-between gap-3 px-4 py-3.5">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-foreground">{row.title}</p>
-                    <p className="text-xs text-(--text-secondary)">{row.desc}</p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={checked}
-                    onClick={() => updatePref(row.key, !checked)}
-                    className={`flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition ${
-                      checked ? "bg-(--accent)" : "bg-(--bg-hover)"
-                    }`}
-                  >
-                    <span
-                      className={`size-5 rounded-full bg-white transition-transform ${
-                        checked ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
+                <SquashSwitch
+                  key={row.key}
+                  checked={checked}
+                  onChange={(next) => updatePref(row.key, next)}
+                  className="rounded-none border-0 bg-transparent px-4 py-3.5 hover:bg-(--bg-hover)/40"
+                >
+                  <p className="text-sm font-semibold text-foreground">{row.title}</p>
+                  <p className="text-xs text-(--text-secondary)">{row.desc}</p>
+                </SquashSwitch>
               );
             })}
           </div>

@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 
 import { ActiveTripBanner } from "@/components/active-trip-banner";
+import { CrossfadeIcon } from "@/components/ui-craft";
 import { normalizeSearchText } from "@/lib/format";
 import { triggerHaptic } from "@/lib/native-bridge";
 import { parseRailHeadsign } from "@/lib/rail/config";
@@ -180,25 +181,59 @@ export function SiteHeader() {
     };
   }, [normalizedQuery, searchOpen]);
 
-  const toggleTheme = () => {
+  const toggleTheme = (event: React.MouseEvent<HTMLButtonElement>) => {
     const next: "dark" | "light" = theme === "dark" ? "light" : "dark";
     triggerHaptic("selection");
-    setTheme(next);
-    const root = document.documentElement;
-    if (next === "light") {
-      root.classList.remove("dark");
-      root.classList.add("light");
+
+    const applyDomTheme = () => {
+      setTheme(next);
+      const root = document.documentElement;
+      if (next === "light") {
+        root.classList.remove("dark");
+        root.classList.add("light");
+      } else {
+        root.classList.remove("light");
+        root.classList.add("dark");
+      }
+      try {
+        localStorage.setItem("pasazer-theme", next);
+      } catch {
+        // Ignoruj tryb prywatny
+      }
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) metaTheme.setAttribute("content", next === "light" ? "#F4F5F7" : "#0B0D10");
+    };
+
+    const prefersReduced =
+      typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const docWithVt = document as Document & {
+      startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+    };
+
+    if (!prefersReduced && typeof docWithVt.startViewTransition === "function") {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const endRadius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y),
+      );
+      const transition = docWithVt.startViewTransition(applyDomTheme);
+      void transition.ready.then(() => {
+        document.documentElement.animate(
+          {
+            clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`],
+          },
+          {
+            duration: 420,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+            pseudoElement: "::view-transition-new(root)",
+          },
+        );
+      });
     } else {
-      root.classList.remove("light");
-      root.classList.add("dark");
+      applyDomTheme();
     }
-    try {
-      localStorage.setItem("pasazer-theme", next);
-    } catch {
-      // Ignoruj tryb prywatny
-    }
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.setAttribute("content", next === "light" ? "#F4F5F7" : "#0B0D10");
   };
 
   const isPlanner = pathname === "/" || pathname === "/plan";
@@ -314,7 +349,7 @@ export function SiteHeader() {
               }}
               aria-label="Szukaj linii lub tablicy przystanku"
               title="Szukaj linii lub przystanku (Ctrl+K)"
-              className="inline-flex h-9 items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-2.5 text-xs font-medium text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground sm:px-3"
+              className="inline-flex h-10 min-w-10 items-center justify-center gap-2 rounded-xl border border-(--border-subtle) bg-(--bg-card) px-2.5 text-xs font-medium text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground sm:h-9 sm:px-3"
             >
               <Search className="size-4" strokeWidth={1.9} />
               <span className="hidden sm:inline">Linia / przystanek</span>
@@ -328,7 +363,7 @@ export function SiteHeader() {
               }}
               aria-label={`Powiadomienia (${alerts.length} komunikatów, ${cancelledTrips.length} odwołanych)`}
               title="Komunikaty i odwołane kursy (ZDiTM i kolej)"
-              className={`relative inline-flex size-9 items-center justify-center rounded-xl border transition ${
+              className={`relative inline-flex size-10 items-center justify-center rounded-xl border transition sm:size-9 ${
                 alertsOpen
                   ? "border-(--accent-border) bg-(--accent-soft) text-(--accent-text)"
                   : "border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
@@ -356,13 +391,13 @@ export function SiteHeader() {
               onClick={toggleTheme}
               aria-label={theme === "dark" ? "Przełącz na jasny motyw" : "Przełącz na ciemny motyw"}
               title={theme === "dark" ? "Jasny motyw" : "Ciemny motyw"}
-              className="inline-flex size-9 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground"
+              className="inline-flex size-10 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-card) text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground sm:size-9"
             >
-              {theme === "dark" ? (
-                <Sun className="size-4" strokeWidth={1.9} />
-              ) : (
-                <Moon className="size-4" strokeWidth={1.9} />
-              )}
+              <CrossfadeIcon
+                swapped={theme === "light"}
+                idle={<Sun className="size-4" strokeWidth={1.9} />}
+                active={<Moon className="size-4" strokeWidth={1.9} />}
+              />
             </button>
           </div>
         </div>
@@ -377,12 +412,12 @@ export function SiteHeader() {
           role="dialog"
           aria-modal="true"
           aria-label="Szukaj linii lub przystanku"
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 px-3 pt-16 backdrop-blur-xs sm:pt-24"
+          className="pasazer-backdrop-in fixed inset-0 z-50 flex items-start justify-center bg-black/65 px-3 pt-16 backdrop-blur-xs sm:pt-24"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setSearchOpen(false);
           }}
         >
-          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-(--border-strong) bg-(--bg-card) shadow-2xl">
+          <div className="pasazer-popover-in w-full max-w-lg origin-top overflow-hidden rounded-2xl border border-(--border-strong) bg-(--bg-card) shadow-2xl">
             <div className="flex items-center gap-2.5 border-b border-(--border-subtle) px-3.5 py-3">
               <Search className="size-4 shrink-0 text-(--accent)" strokeWidth={2} />
               <input
@@ -507,12 +542,15 @@ export function SiteHeader() {
           role="dialog"
           aria-modal="true"
           aria-label="Powiadomienia — komunikaty i odwołane kursy"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-xs sm:items-start sm:justify-end sm:p-4 sm:pt-16"
+          className="pasazer-backdrop-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-xs sm:items-start sm:justify-end sm:p-4 sm:pt-16"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setAlertsOpen(false);
           }}
         >
-          <div className="flex max-h-[82dvh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl border border-(--border-strong) bg-(--bg-card) shadow-2xl sm:rounded-2xl">
+          <div className="pasazer-sheet-in sm:pasazer-popover-in flex max-h-[82dvh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl border border-(--border-strong) bg-(--bg-card) shadow-2xl sm:origin-top-right sm:rounded-2xl">
+            <div className="flex justify-center pt-2 pb-0.5 sm:hidden" aria-hidden="true">
+              <span className="h-1 w-10 rounded-full bg-(--border-strong)" />
+            </div>
             <div className="flex items-center justify-between gap-3 border-b border-(--border-subtle) px-4 py-3">
               <div className="flex items-center gap-2">
                 <Bell className="size-4 text-(--warn-text)" strokeWidth={1.9} />
@@ -524,7 +562,7 @@ export function SiteHeader() {
                 type="button"
                 onClick={() => setAlertsOpen(false)}
                 aria-label="Zamknij powiadomienia"
-                className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-foreground"
+                className="inline-flex size-9 items-center justify-center rounded-lg text-(--text-secondary) hover:bg-(--bg-hover) hover:text-foreground"
               >
                 <X className="size-4" strokeWidth={2} />
               </button>

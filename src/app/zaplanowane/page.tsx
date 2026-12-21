@@ -13,7 +13,7 @@ export default function PlannedTripsPage() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <SiteHeader />
-      <main className="mx-auto max-w-4xl px-3.5 pb-24 pt-4 sm:px-6 md:pb-12 lg:px-8">
+      <main id="main-content" className="mx-auto max-w-4xl px-3.5 pb-24 pt-4 sm:px-6 md:pb-12 lg:px-8">
         <PlannedTripsHub />
       </main>
     </div>
