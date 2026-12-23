@@ -256,7 +256,7 @@ function StationPickerInput({
               inputRef.current?.focus();
             }}
             aria-label={`Wyczyść pole: ${label}`}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg text-(--text-muted) transition hover:bg-(--bg-hover) hover:text-foreground"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-(--text-muted) transition hover:bg-(--bg-hover) hover:text-foreground"
           >
             <X className="size-3.5" strokeWidth={2.2} />
           </button>
@@ -799,7 +799,7 @@ export function RailHub() {
             })}
           </div>
 
-          <div className="rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3.5 sm:p-4">
+          <div className="rounded-[22px] border border-(--border-subtle) bg-(--bg-card) p-2.5 sm:rounded-3xl sm:p-3.5">
             <div className="grid gap-2 md:grid-cols-[1fr_auto_1fr] md:items-center">
               <StationPickerInput
                 label="Stacja początkowa (np. Szczecin Główny)"

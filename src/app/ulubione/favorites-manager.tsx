@@ -562,7 +562,7 @@ export function FavoritesManager() {
                           className="flex min-w-0 flex-1 items-center gap-3 text-left"
                         >
                           <span
-                            className="flex size-10 shrink-0 items-center justify-center rounded-xl text-white shadow-xs"
+                            className="flex size-10 shrink-0 items-center justify-center rounded-lg text-white shadow-xs"
                             style={{ backgroundColor: vis.hex }}
                           >
                             <PlaceIconGlyph icon={route.icon ?? "pin"} className="size-5" />
@@ -652,7 +652,7 @@ export function FavoritesManager() {
                       <div>
                         <div className="flex items-center justify-between gap-2 rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3">
                           <div className="flex min-w-0 items-center gap-2.5">
-                            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-(--accent-soft) text-(--accent-text)">
+                            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--accent-soft) text-(--accent-text)">
                               <PlaceIconGlyph icon={p.icon} className="size-4" />
                             </span>
                             <div className="min-w-0">
@@ -726,7 +726,7 @@ export function FavoritesManager() {
                             href={`/przystanek/${encodeURIComponent(stop.stopId)}`}
                             className="flex min-w-0 flex-1 items-center gap-2.5 hover:text-(--accent-text)"
                           >
-                            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-(--bg-elevated) text-(--text-secondary)">
+                            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--bg-elevated) text-(--text-secondary)">
                               {rail ? <TrainFront className="size-4 text-[#EA580C]" /> : <TramFront className="size-4" />}
                             </span>
                             <div className="min-w-0">

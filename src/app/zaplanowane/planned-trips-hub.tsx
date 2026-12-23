@@ -454,7 +454,7 @@ export function PlannedTripsHub() {
                                 triggerHaptic("warning");
                               }
                             }}
-                            className="inline-flex h-8 items-center gap-1 rounded-xl bg-(--accent) px-3 text-xs font-bold text-white transition hover:bg-(--accent-hover)"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-(--accent) px-3 text-xs font-bold text-white transition hover:bg-(--accent-hover)"
                           >
                             <Navigation className="size-3.5" strokeWidth={2} />
                             <span>Jedź</span>
@@ -466,7 +466,7 @@ export function PlannedTripsHub() {
                                 ? "Ta podróż już się zakończyła — zniknie automatycznie po 30 min od przyjazdu"
                                 : `Przycisk „Jedź” odblokuje się automatycznie ${ACTIVE_TRIP_LEAD_MINUTES} min przed odjazdem`
                             }
-                            className="inline-flex h-8 items-center gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-elevated) px-2.5 text-[11px] font-semibold text-(--text-muted)"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-elevated) px-2.5 text-[11px] font-semibold text-(--text-muted)"
                           >
                             <Lock className="size-3" strokeWidth={2} />
                             <span>{isExpiredTrip ? "Zakończona" : "Zaplanowano"}</span>
@@ -484,7 +484,7 @@ export function PlannedTripsHub() {
                             setConfirmDeleteId(isConfirmingDelete ? null : item.id);
                           }}
                           aria-label={isExpiredTrip ? "Usuń zakończony przejazd" : "Usuń zaplanowany przejazd"}
-                          className="inline-flex size-9 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-elevated) text-(--text-muted) hover:text-(--danger-text) sm:size-8"
+                          className="inline-flex size-9 items-center justify-center rounded-lg border border-(--border-subtle) bg-(--bg-elevated) text-(--text-muted) hover:text-(--danger-text) sm:size-8"
                         >
                           <Trash2 className="size-4 sm:size-3.5" strokeWidth={2} />
                         </button>
@@ -493,7 +493,7 @@ export function PlannedTripsHub() {
 
                     {/* Potwierdzenie usunięcia przyszłej zaplanowanej podróży (zakończone usuwają się 1 kliknięciem) */}
                     {isConfirmingDelete && (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--danger-border) bg-(--danger-soft) px-3 py-2 text-xs">
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-(--danger-border) bg-(--danger-soft) px-3 py-2 text-xs">
                         <span className="font-semibold text-(--danger-text)">
                           Czy na pewno usunąć tę zaplanowaną podróż?
                         </span>

@@ -272,13 +272,13 @@ export function SiteHeader() {
             </Link>
 
             <nav
-              className="hidden items-center gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-0.5 text-xs font-semibold md:flex"
+              className="hidden items-center gap-1 rounded-xl border border-(--border-subtle) bg-(--bg-card) p-1 text-xs font-semibold md:flex"
               aria-label="Nawigacja główna"
             >
               <Link
                 href="/"
                 onClick={handleResetHome}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                className={`inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 transition ${
                   isPlanner
                     ? "bg-(--bg-elevated) text-foreground"
                     : "text-(--text-secondary) hover:text-foreground"
@@ -289,7 +289,7 @@ export function SiteHeader() {
               </Link>
               <Link
                 href="/pociagi"
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                className={`inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 transition ${
                   isRail
                     ? "bg-[#EA580C]/16 text-[#FB923C] light:bg-[#FFEDD5] light:text-[#C2410C]"
                     : "text-(--text-secondary) hover:text-foreground"
@@ -300,7 +300,7 @@ export function SiteHeader() {
               </Link>
               <Link
                 href="/zaplanowane"
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                className={`inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 transition ${
                   isPlanned
                     ? "bg-(--bg-elevated) text-foreground"
                     : "text-(--text-secondary) hover:text-foreground"
@@ -316,7 +316,7 @@ export function SiteHeader() {
               </Link>
               <Link
                 href="/na-zywo"
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                className={`inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 transition ${
                   isLive
                     ? "bg-(--bg-elevated) text-foreground"
                     : "text-(--text-secondary) hover:text-foreground"
@@ -327,7 +327,7 @@ export function SiteHeader() {
               </Link>
               <Link
                 href="/ulubione"
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                className={`inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 transition ${
                   isFavorites
                     ? "bg-(--bg-elevated) text-foreground"
                     : "text-(--text-secondary) hover:text-foreground"

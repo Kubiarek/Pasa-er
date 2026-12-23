@@ -766,7 +766,7 @@ function PlaceField({
               disabled={disabled}
               title="Użyj bieżącej lokalizacji GPS"
               onClick={useLocation}
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2 text-[11px] font-semibold text-(--accent-text) transition hover:border-(--accent-border) disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-(--border-subtle) bg-(--bg-card) px-2 text-[11px] font-semibold text-(--accent-text) transition hover:border-(--accent-border) disabled:cursor-not-allowed disabled:opacity-50"
             >
               <LocateFixed className="size-3.5" strokeWidth={2} />
               <span>GPS</span>
@@ -779,7 +779,7 @@ function PlaceField({
                 title="Wskaż cel na mapie"
                 aria-label="Wskaż cel na mapie"
                 onClick={onOpenMapPicker}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-card) px-2 text-[11px] font-semibold text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-(--border-subtle) bg-(--bg-card) px-2 text-[11px] font-semibold text-(--text-secondary) transition hover:border-(--border-strong) hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <MapPin className="size-3.5" strokeWidth={2} />
                 <span className="hidden sm:inline">Mapa</span>
@@ -1816,14 +1816,14 @@ export function JourneyPlanner() {
               disabled={planning}
               onClick={swapEndpoints}
               aria-label="Zamień kierunek"
-              className="flex size-9 items-center justify-center rounded-xl border border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex size-9 items-center justify-center rounded-lg border border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ArrowUpDown className="size-4" strokeWidth={2} />
             </button>
             <button
               type="button"
               onClick={openMobileFormEditor}
-              className="rounded-xl border border-(--accent-border) bg-(--accent-soft) px-3 py-2 text-xs font-bold text-(--accent-text)"
+              className="rounded-lg border border-(--accent-border) bg-(--accent-soft) px-3 py-2 text-xs font-bold text-(--accent-text)"
             >
               Zmień
             </button>
@@ -1833,7 +1833,7 @@ export function JourneyPlanner() {
 
       {/* Główna, maksymalnie zwarta karta planera — całość + „Szukaj trasy” mieści się above-the-fold na 390×844! */}
       <div
-        className={`rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3 sm:p-4 ${
+        className={`rounded-[22px] border border-(--border-subtle) bg-(--bg-card) p-2.5 sm:rounded-3xl sm:p-3.5 ${
           isMobileFormCollapsed ? "hidden md:block" : "block"
         }`}
       >

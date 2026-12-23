@@ -917,7 +917,7 @@ export function ActiveTripBanner({ variant = "banner" }: { variant?: "banner" | 
 
           {/* Lista alternatywnych połączeń (w tym 1–2 wcześniejsze / właśnie odjeżdżające) */}
           {missedAlts && (
-            <div className="space-y-1.5 rounded-xl border border-(--border-strong) bg-(--bg-elevated) p-2.5 text-xs">
+            <div className="space-y-1.5 rounded-lg border border-(--border-strong) bg-(--bg-elevated) p-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-bold text-foreground">
                   Alternatywy od: <span className="text-(--accent-text)">{missedAlts.fromLabel}</span>

@@ -713,7 +713,7 @@ export function RailMap({
               key={f.id}
               type="button"
               onClick={() => setOperatorFilter(f.id)}
-              className={`rounded-lg px-2.5 py-1 transition ${
+              className={`rounded-[7px] px-2.5 py-1 transition ${
                 operatorFilter === f.id
                   ? f.id === "ic"
                     ? "bg-[#2563EB] text-white"

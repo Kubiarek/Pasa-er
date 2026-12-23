@@ -46,7 +46,7 @@ export function SegmentedPillControl<T extends string>({
           transform: `translateX(${activeIdx * 100}%)`,
           ...(activeOptColor ? { backgroundColor: activeOptColor } : {}),
         }}
-        className={`pointer-events-none absolute top-1 bottom-1 left-1 rounded-lg shadow-xs transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+        className={`pointer-events-none absolute top-1 bottom-1 left-1 rounded-[7px] shadow-xs transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
           activeOptColor ? "" : activeIndicatorClassName
         }`}
       />
@@ -64,7 +64,7 @@ export function SegmentedPillControl<T extends string>({
                 onChange(opt.id);
               }
             }}
-            className={`relative z-10 inline-flex items-center justify-center gap-1.5 rounded-lg px-2 transition-colors duration-150 ${buttonClassName} ${
+            className={`relative z-10 inline-flex items-center justify-center gap-1.5 rounded-[7px] px-2 transition-colors duration-150 ${buttonClassName} ${
               isSelected ? "text-white" : "text-(--text-secondary) hover:text-foreground"
             }`}
           >

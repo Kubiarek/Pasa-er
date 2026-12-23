@@ -506,7 +506,7 @@ export function DateTimePicker({
                     type="button"
                     onClick={() => shiftMonth(-1)}
                     aria-label="Poprzedni miesiąc"
-                    className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover)"
+                    className="rounded-md p-1 text-(--text-secondary) hover:bg-(--bg-hover)"
                   >
                     <ChevronLeft className="size-4" strokeWidth={2} />
                   </button>
@@ -515,7 +515,7 @@ export function DateTimePicker({
                     type="button"
                     onClick={() => shiftMonth(1)}
                     aria-label="Następny miesiąc"
-                    className="rounded-lg p-1 text-(--text-secondary) hover:bg-(--bg-hover)"
+                    className="rounded-md p-1 text-(--text-secondary) hover:bg-(--bg-hover)"
                   >
                     <ChevronRight className="size-4" strokeWidth={2} />
                   </button>
@@ -536,7 +536,7 @@ export function DateTimePicker({
                         type="button"
                         disabled={dayDisabled}
                         onClick={() => selectDay(iso)}
-                        className={`rounded-lg py-1 font-semibold transition ${
+                        className={`rounded-md py-1 font-semibold transition ${
                           isSelected
                             ? "bg-(--accent) text-white"
                             : dayDisabled
