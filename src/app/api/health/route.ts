@@ -1,13 +1,21 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
 import { polishRailConfig } from "@/lib/rail/config";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { zditm } from "@/lib/zditm/config";
 import { warsawClock } from "@/lib/zditm/service-date";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const rl = checkRateLimit(request, "health", 60, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { status: "rate_limited" },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec), "Cache-Control": "no-store" } },
+    );
+  }
   try {
     const [feed, railFeed] = await Promise.all([
       db.transitFeed.findUnique({
@@ -64,12 +72,12 @@ export async function GET() {
             }
           : null,
       },
-      { status: isFresh ? 200 : 503 },
+      { status: isFresh ? 200 : 503, headers: { "Cache-Control": "no-store" } },
     );
   } catch {
     return NextResponse.json(
       { status: "error", database: "unreachable", gtfs: null, railGtfs: null },
-      { status: 503 },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
 }

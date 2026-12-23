@@ -4,6 +4,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { formatTransitMode } from "@/lib/format";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { sanitizeTextInput } from "@/lib/security";
 import { isRailStopId } from "@/lib/rail/config";
 import { getRailFeedIdCached } from "@/lib/rail/shapes";
 import { zditm } from "@/lib/zditm/config";
@@ -29,7 +30,11 @@ export async function GET(request: NextRequest) {
       { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
     );
   }
-  const query = request.nextUrl.searchParams.get("q")?.trim();
+  const rawQuery = request.nextUrl.searchParams.get("q");
+  if (rawQuery && rawQuery.trim().length > 100) {
+    return NextResponse.json({ results: [], error: "Zapytanie jest zbyt długie." }, { status: 400 });
+  }
+  const query = sanitizeTextInput(rawQuery, 100);
   const mode = request.nextUrl.searchParams.get("mode");
   if (!query) return NextResponse.json({ results: [] });
 
@@ -44,7 +49,7 @@ export async function GET(request: NextRequest) {
     if (!feed) return NextResponse.json({ results: [] });
 
     const normQuery = normalizePolishSearch(query);
-    const queryTokens = normQuery.split(/\s+/).filter(Boolean);
+    const queryTokens = normQuery.split(/\s+/).filter(Boolean).slice(0, 8);
 
     // Tryb planera: czyste, ujednolicone nazwy zespołów przystankowych ZDiTM + stacji kolejowych PKP/SKM.
     if (mode === "planner") {

@@ -1,4 +1,5 @@
 import type { DetailJourney } from "@/components/journey-details-modal";
+import { generateSafeId } from "@/lib/security";
 import { closeLiveTripNotification } from "@/lib/live-activity-bridge";
 
 export type TrackerEndpointPoint = {
@@ -585,7 +586,7 @@ export function savePlannedTrip(
   const item: PlannedTrip = {
     ...input,
     journey: cleanJourney,
-    id: `plan-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+    id: generateSafeId("plan"),
     createdAt: nowMs,
     departureEpochMs,
     arrivalEpochMs,

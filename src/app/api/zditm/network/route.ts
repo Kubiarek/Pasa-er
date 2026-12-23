@@ -1,15 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { sanitizeTextInput } from "@/lib/security";
 import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
 import { zditm } from "@/lib/zditm/config";
 import { getRouteShape } from "@/lib/zditm/gtfs";
 
 export async function GET(request: NextRequest) {
+  const rl = checkRateLimit(request, "zditm-network", 60, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
   try {
-    const line = request.nextUrl.searchParams.get("line")?.trim() || null;
-    const tripId = request.nextUrl.searchParams.get("trip")?.trim() || null;
-    const shapeId = request.nextUrl.searchParams.get("shape")?.trim() || null;
+    const line = sanitizeTextInput(request.nextUrl.searchParams.get("line"), 32) || null;
+    const tripId = sanitizeTextInput(request.nextUrl.searchParams.get("trip"), 128) || null;
+    const shapeId = sanitizeTextInput(request.nextUrl.searchParams.get("shape"), 128) || null;
     const includeStops = request.nextUrl.searchParams.get("stops") !== "0";
 
     const [stops, routes, shape] = await Promise.all([

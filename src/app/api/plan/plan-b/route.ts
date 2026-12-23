@@ -5,6 +5,7 @@ import { isRailStopId } from "@/lib/rail/config";
 import { getRailRealtimeTripUpdates } from "@/lib/rail/realtime";
 import { getRailFeedIdCached } from "@/lib/rail/shapes";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { sanitizeTextInput } from "@/lib/security";
 import { getServiceAlerts } from "@/lib/zditm/alerts";
 import { zditm } from "@/lib/zditm/config";
 import { getLinesMeta } from "@/lib/zditm/lines-meta";
@@ -48,17 +49,40 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Nieprawidłowy JSON." }, { status: 400 });
   }
 
+  const transferStopName = sanitizeTextInput(body?.transferStopName, 160);
+  const transferStopId =
+    body?.transferStopId !== undefined ? sanitizeTextInput(body.transferStopId, 128) || undefined : undefined;
+  const destLabel = sanitizeTextInput(body?.destination?.label, 160);
+  const destLat = body?.destination?.latitude;
+  const destLon = body?.destination?.longitude;
+  const excludeTripId =
+    body?.excludeTripId !== undefined ? sanitizeTextInput(body.excludeTripId, 128) || undefined : undefined;
+
   if (
-    !body.transferStopName ||
-    typeof body.transferStopName !== "string" ||
-    body.transferStopName.length > 160 ||
-    !body.destination?.label ||
-    typeof body.destination.label !== "string" ||
-    body.destination.label.length > 160 ||
-    !Number.isFinite(body.earliestDepartureSeconds)
+    !transferStopName ||
+    !destLabel ||
+    !Number.isFinite(body?.earliestDepartureSeconds) ||
+    Math.abs(body.earliestDepartureSeconds) > 172_800 ||
+    (destLat !== undefined && (!Number.isFinite(destLat) || Math.abs(destLat) > 90)) ||
+    (destLon !== undefined && (!Number.isFinite(destLon) || Math.abs(destLon) > 180))
   ) {
     return NextResponse.json({ error: "Brak wymaganych parametrów dla Planu B." }, { status: 400 });
   }
+
+  const cleanDestination: PlannerPoint = {
+    label: destLabel,
+    stopName:
+      body.destination.stopName !== undefined
+        ? sanitizeTextInput(body.destination.stopName, 160) || undefined
+        : undefined,
+    stopId:
+      body.destination.stopId !== undefined
+        ? sanitizeTextInput(body.destination.stopId, 128) || undefined
+        : undefined,
+    latitude: destLat,
+    longitude: destLon,
+    isRail: typeof body.destination.isRail === "boolean" ? body.destination.isRail : undefined,
+  };
 
   try {
     const clock = warsawClock();
@@ -69,11 +93,19 @@ export async function POST(request: NextRequest) {
     const isToday = dateKey === clock.dateKey;
 
     const includeTrains = Boolean(
-      body.filters?.includeTrains ||
-        isRailStopId(body.transferStopId) ||
-        body.destination?.isRail ||
-        isRailStopId(body.destination?.stopId),
+      body.filters?.includeTrains === true ||
+        body.filters?.trainsOnly === true ||
+        isRailStopId(transferStopId) ||
+        cleanDestination.isRail ||
+        isRailStopId(cleanDestination.stopId),
     );
+    const cleanFilters: RouteFilters = {
+      directOnly: body.filters?.directOnly === true,
+      tramsOnly: body.filters?.trainsOnly === true ? false : body.filters?.tramsOnly === true,
+      excludeFast: body.filters?.excludeFast === true,
+      includeTrains,
+      trainsOnly: body.filters?.trainsOnly === true,
+    };
     const [feed, railFeedId] = await Promise.all([
       db.transitFeed.findUnique({
         where: { provider_city: { provider: zditm.agency, city: "Szczecin" } },
@@ -107,15 +139,15 @@ export async function POST(request: NextRequest) {
       direction: "later",
       mode: body.mode === "rush" || body.mode === "relaxed" ? body.mode : "optimal",
       showMore: true,
-      filters: { ...body.filters, includeTrains },
+      filters: cleanFilters,
       windowMinutes: includeTrains ? 180 : 90,
       origin: {
-        label: body.transferStopName,
-        stopName: body.transferStopName,
-        stopId: body.transferStopId,
-        isRail: isRailStopId(body.transferStopId),
+        label: transferStopName,
+        stopName: transferStopName,
+        stopId: transferStopId,
+        isRail: isRailStopId(transferStopId),
       },
-      destination: body.destination,
+      destination: cleanDestination,
       realtimeMap: realtimeSnapshot?.updates ?? null,
       railRealtimeMap: railRealtimeSnapshot?.updates ?? null,
       vehiclesByTripId: vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined,
@@ -124,7 +156,7 @@ export async function POST(request: NextRequest) {
     });
 
     const alternatives = result.journeys
-      .filter((j) => j.earlierByMinutes === undefined && j.legs[0]?.tripExternalId !== body.excludeTripId)
+      .filter((j) => j.earlierByMinutes === undefined && j.legs[0]?.tripExternalId !== excludeTripId)
       .slice(0, 3)
       .map((j) => {
         const first = j.legs[0];

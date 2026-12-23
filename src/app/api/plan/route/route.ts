@@ -5,6 +5,7 @@ import { isRailStopId } from "@/lib/rail/config";
 import { getRailRealtimeTripUpdates, peekRailRealtimeTripUpdatesCache } from "@/lib/rail/realtime";
 import { getRailFeedIdCached } from "@/lib/rail/shapes";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { sanitizeTextInput } from "@/lib/security";
 import { getServiceAlerts, peekServiceAlertsCache } from "@/lib/zditm/alerts";
 import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
 import { zditm } from "@/lib/zditm/config";
@@ -176,21 +177,34 @@ export async function POST(request: NextRequest) {
       !body.destination ||
       typeof body.origin.label !== "string" ||
       typeof body.destination.label !== "string" ||
-      !body.origin.label.trim() ||
-      !body.destination.label.trim() ||
       body.origin.label.length > 160 ||
       body.destination.label.length > 160
     ) {
       return NextResponse.json({ error: "Wybierz początek i cel podróży." }, { status: 400 });
     }
-    for (const pt of [body.origin, body.destination]) {
-      if (pt.latitude !== undefined && (!Number.isFinite(pt.latitude) || Math.abs(pt.latitude) > 90)) {
-        return NextResponse.json({ error: "Nieprawidłowa szerokość geograficzna." }, { status: 400 });
-      }
-      if (pt.longitude !== undefined && (!Number.isFinite(pt.longitude) || Math.abs(pt.longitude) > 180)) {
-        return NextResponse.json({ error: "Nieprawidłowa długość geograficzna." }, { status: 400 });
-      }
+    const sanitizePoint = (pt: PlannerPoint): PlannerPoint | null => {
+      const label = sanitizeTextInput(pt.label, 160);
+      if (!label) return null;
+      if (pt.latitude !== undefined && (!Number.isFinite(pt.latitude) || Math.abs(pt.latitude) > 90)) return null;
+      if (pt.longitude !== undefined && (!Number.isFinite(pt.longitude) || Math.abs(pt.longitude) > 180)) return null;
+      const stopName = pt.stopName !== undefined ? sanitizeTextInput(pt.stopName, 160) || undefined : undefined;
+      const stopId = pt.stopId !== undefined ? sanitizeTextInput(pt.stopId, 128) || undefined : undefined;
+      return {
+        label,
+        stopName,
+        stopId,
+        latitude: pt.latitude,
+        longitude: pt.longitude,
+        isRail: typeof pt.isRail === "boolean" ? pt.isRail : undefined,
+      };
+    };
+    const cleanOrigin = sanitizePoint(body.origin);
+    const cleanDestination = sanitizePoint(body.destination);
+    if (!cleanOrigin || !cleanDestination) {
+      return NextResponse.json({ error: "Nieprawidłowe parametry punktu startowego lub docelowego." }, { status: 400 });
     }
+    body.origin = cleanOrigin;
+    body.destination = cleanDestination;
 
     const travelStyle: TravelStyle =
       body.mode === "rush" || body.mode === "relaxed" ? body.mode : "optimal";
@@ -268,8 +282,17 @@ export async function POST(request: NextRequest) {
     const isToday = dateKey === clock.dateKey;
 
     // --- TRYB ROZRASTAJĄCEJ SIĘ LISTY (KURSOR: ↑ WCZEŚNIEJSZE / ↓ PÓŹNIEJSZE) ---
+    const VALID_CURSOR_KINDS = new Set<PlanCursor["kind"]>([
+      "after_departure",
+      "before_departure",
+      "after_arrival",
+      "before_arrival",
+    ]);
     if (body.cursor && typeof body.cursor.seconds === "number" && Number.isFinite(body.cursor.seconds)) {
       const cursor = body.cursor;
+      if (!VALID_CURSOR_KINDS.has(cursor.kind) || Math.abs(cursor.seconds) > 172_800) {
+        return NextResponse.json({ error: "Nieprawidłowy kursor paginacji." }, { status: 400 });
+      }
       const cursorDayShift = Math.floor(cursor.seconds / 86_400);
       const cursorNormSec = ((Math.round(cursor.seconds) % 86_400) + 86_400) % 86_400;
       const cursorOtherNormSec =
@@ -330,7 +353,13 @@ export async function POST(request: NextRequest) {
       const raptorStart = Date.now();
 
       const vehiclesByTripId = vehiclesSnapshot ? indexVehiclesByTripId(vehiclesSnapshot) : undefined;
-      const excludeKeys = new Set(Array.isArray(cursor.excludeKeys) ? cursor.excludeKeys : []);
+      const excludeKeys = new Set(
+        Array.isArray(cursor.excludeKeys)
+          ? cursor.excludeKeys
+              .filter((k): k is string => typeof k === "string" && k.length > 0 && k.length <= 256)
+              .slice(0, 80)
+          : [],
+      );
       const cursorShared = {
         feedId: activeFeedId,
         extraFeedIds: activeExtraFeedIds,

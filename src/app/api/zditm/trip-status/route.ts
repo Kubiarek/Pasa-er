@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { checkRateLimit } from "@/lib/rate-limit";
 import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
+import { isDangerousObjectKey, sanitizeTextInput } from "@/lib/security";
 import { getRealtimeTripUpdates } from "@/lib/zditm/realtime";
 import { warsawClock } from "@/lib/zditm/service-date";
 import { getLiveVehicles, indexVehiclesByTripId } from "@/lib/zditm/vehicles";
@@ -47,8 +48,8 @@ export async function POST(request: NextRequest) {
   for (const item of rawTrips) {
     if (!item || typeof item !== "object") continue;
     const rec = item as Record<string, unknown>;
-    const tripId = typeof rec.tripId === "string" ? rec.tripId.trim() : "";
-    if (!tripId || tripId.length > 128 || seen.has(tripId)) continue;
+    const tripId = sanitizeTextInput(rec.tripId, 128);
+    if (!tripId || isDangerousObjectKey(tripId) || seen.has(tripId)) continue;
     seen.add(tripId);
     trips.push({
       tripId,
@@ -77,7 +78,7 @@ export async function POST(request: NextRequest) {
     ]);
 
     const vehiclesByTrip = vehiclesSnap ? indexVehiclesByTripId(vehiclesSnap) : null;
-    const statuses: Record<string, TripLiveStatus> = {};
+    const statuses = Object.create(null) as Record<string, TripLiveStatus>;
 
     for (const q of trips) {
       if (q.mode === "TRAIN") {

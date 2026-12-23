@@ -1,5 +1,6 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
+import { checkRateLimit } from "@/lib/rate-limit";
 import { getServiceAlerts } from "@/lib/zditm/alerts";
 import { getActiveCancelledTripsOverview, peekCancelledTripsOverviewCache } from "@/lib/zditm/cancelled-overview";
 import { zditm } from "@/lib/zditm/config";
@@ -17,8 +18,15 @@ async function getCancelledWithTimeout() {
   return result ?? peekCancelledTripsOverviewCache() ?? [];
 }
 
-export async function GET(request: Request) {
-  const includeCancelled = new URL(request.url).searchParams.get("includeCancelled") !== "0";
+export async function GET(request: NextRequest) {
+  const rl = checkRateLimit(request, "zditm-alerts", 120, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { alerts: [], cancelledTrips: [], error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
+  const includeCancelled = request.nextUrl.searchParams.get("includeCancelled") !== "0";
   try {
     const [snapshot, cancelledTrips] = await Promise.all([
       getServiceAlerts(),

@@ -1,6 +1,7 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
 import { getRailFeedIdCached } from "@/lib/rail/shapes";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { getStopsSearchIndex } from "@/lib/zditm/stops-index";
 
 export const dynamic = "force-dynamic";
@@ -22,7 +23,14 @@ const PRIORITY_STATIONS = [
   "Port Lotniczy Szczecin Goleniów",
 ];
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const rl = checkRateLimit(request, "rail-stations", 90, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { stations: [], error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
   try {
     const feedId = await getRailFeedIdCached();
     if (!feedId) {

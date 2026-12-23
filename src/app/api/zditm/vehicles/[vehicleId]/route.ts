@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { zditm } from "@/lib/zditm/config";
 import { getRouteShape } from "@/lib/zditm/gtfs";
 import { normalizePl } from "@/lib/zditm/raptor";
@@ -13,10 +14,17 @@ export const maxDuration = 30;
 
 type RouteContext = { params: Promise<{ vehicleId: string }> };
 
-export async function GET(_request: NextRequest, { params }: RouteContext) {
+export async function GET(request: NextRequest, { params }: RouteContext) {
+  const rl = checkRateLimit(request, "zditm-vehicle-detail", 90, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
   const { vehicleId } = await params;
   const parsedId = Number(vehicleId);
-  if (!Number.isFinite(parsedId)) {
+  if (!Number.isSafeInteger(parsedId) || parsedId <= 0) {
     return NextResponse.json({ error: "Nieprawidłowe ID pojazdu." }, { status: 400 });
   }
 

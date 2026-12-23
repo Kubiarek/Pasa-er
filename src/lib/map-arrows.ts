@@ -1,4 +1,5 @@
 import type { LayerGroup } from "leaflet";
+import { sanitizeCssHexColor } from "./security";
 
 export type LatLngTuple = [number, number];
 
@@ -71,6 +72,7 @@ export function addDirectionArrows(
       const lon = p1[1] + (p2[1] - p1[1]) * ratio;
       const angle = Math.round(bearingDegrees(p1, p2));
 
+      const safeColor = sanitizeCssHexColor(color, "#10B981");
       L.marker([lat, lon], {
         interactive: false,
         keyboard: false,
@@ -79,7 +81,7 @@ export function addDirectionArrows(
           className: "",
           html: `<div style="width:18px;height:18px;display:flex;align-items:center;justify-content:center;pointer-events:none;transform:rotate(${angle}deg);">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 1px 2px rgba(20,33,29,0.45));">
-              <path d="M8 2.2L13.2 12.6L8 10.1L2.8 12.6L8 2.2Z" fill="${color}" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/>
+              <path d="M8 2.2L13.2 12.6L8 10.1L2.8 12.6L8 2.2Z" fill="${safeColor}" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/>
             </svg>
           </div>`,
           iconSize: [18, 18],

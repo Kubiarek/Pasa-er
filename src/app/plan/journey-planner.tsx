@@ -1254,8 +1254,8 @@ export function JourneyPlanner() {
       }
 
       const params = new URLSearchParams(window.location.search);
-      const fromLabel = params.get("from")?.trim();
-      const toLabel = params.get("to")?.trim();
+      const fromLabel = params.get("from")?.trim().slice(0, 160);
+      const toLabel = params.get("to")?.trim().slice(0, 160);
 
       if (fromLabel && toLabel) {
         const fromLat = Number(params.get("fromLat"));
@@ -1264,7 +1264,12 @@ export function JourneyPlanner() {
         const toLon = Number(params.get("toLon"));
 
         const urlOrigin: Place =
-          params.has("fromLat") && params.has("fromLon") && Number.isFinite(fromLat) && Number.isFinite(fromLon)
+          params.has("fromLat") &&
+          params.has("fromLon") &&
+          Number.isFinite(fromLat) &&
+          Number.isFinite(fromLon) &&
+          Math.abs(fromLat) <= 90 &&
+          Math.abs(fromLon) <= 180
             ? {
                 label: fromLabel,
                 latitude: fromLat,
@@ -1274,7 +1279,12 @@ export function JourneyPlanner() {
             : { label: fromLabel, stopName: fromLabel, isRail: params.get("fromRail") === "1", kind: "stop" };
 
         const urlDest: Place =
-          params.has("toLat") && params.has("toLon") && Number.isFinite(toLat) && Number.isFinite(toLon)
+          params.has("toLat") &&
+          params.has("toLon") &&
+          Number.isFinite(toLat) &&
+          Number.isFinite(toLon) &&
+          Math.abs(toLat) <= 90 &&
+          Math.abs(toLon) <= 180
             ? {
                 label: toLabel,
                 latitude: toLat,

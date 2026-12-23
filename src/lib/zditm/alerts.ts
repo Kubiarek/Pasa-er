@@ -69,7 +69,10 @@ function decodeHtmlEntities(input: string): string {
       const code = parseInt(hex, 16);
       return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _match;
     })
-    .replace(/&([a-zA-Z]+);/g, (match, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? match)
+    .replace(/&([a-zA-Z]+);/g, (match, name: string) => {
+      const key = name.toLowerCase();
+      return Object.hasOwn(NAMED_ENTITIES, key) ? NAMED_ENTITIES[key] : match;
+    })
     .replace(/\s+/g, " ")
     .trim();
 }

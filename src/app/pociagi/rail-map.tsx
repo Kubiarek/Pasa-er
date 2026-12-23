@@ -7,6 +7,7 @@ import { Bus, ChevronRight, Clock, Globe, Info, Loader2, RefreshCw, TrainFront, 
 import { escapeHtml } from "@/lib/format";
 import { triggerHaptic } from "@/lib/native-bridge";
 import { formatStopPlatformLabel, type RailCategory } from "@/lib/rail/config";
+import { sanitizeCssHexColor } from "@/lib/security";
 
 export type RailStationSummary = {
   name: string;
@@ -367,7 +368,7 @@ export function RailMap({
     selectedRoute.clearLayers();
     if (!selectedDetail) return;
 
-    const color = selectedDetail.colorHex || "#EA580C";
+    const color = sanitizeCssHexColor(selectedDetail.colorHex, "#EA580C");
     if (selectedDetail.track.length >= 2) {
       L.polyline(selectedDetail.track, {
         color: "#FFFFFF",
@@ -427,7 +428,7 @@ export function RailMap({
     trains.clearLayers();
 
     for (const train of filteredTrains) {
-      const color = train.colorHex || "#EA580C";
+      const color = sanitizeCssHexColor(train.colorHex, "#EA580C");
       const isSelected = train.tripId === selectedTrainId;
       const delayBadge =
         train.delayMinutes === null

@@ -7,7 +7,7 @@ const HTML_ESCAPE_MAP: Record<string, string> = {
 };
 
 export function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => HTML_ESCAPE_MAP[char] ?? char);
+  return value.replace(/[&<>"']/g, (char) => (Object.hasOwn(HTML_ESCAPE_MAP, char) ? HTML_ESCAPE_MAP[char] : char));
 }
 
 /**

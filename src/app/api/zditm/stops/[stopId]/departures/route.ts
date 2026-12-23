@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { sanitizeTextInput } from "@/lib/security";
 import { isRailStopId, polishRailConfig } from "@/lib/rail/config";
 import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import { getServiceAlerts, matchServiceAlerts } from "@/lib/zditm/alerts";
@@ -40,8 +41,12 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     } catch {
       externalId = rawExternalId;
     }
+    externalId = sanitizeTextInput(externalId, 120);
+    if (!externalId) {
+      return NextResponse.json({ error: "Nieprawidłowy identyfikator przystanku." }, { status: 400 });
+    }
     const isRail = isRailStopId(externalId);
-    const lineFilter = request.nextUrl.searchParams.get("line")?.trim() || null;
+    const lineFilter = sanitizeTextInput(request.nextUrl.searchParams.get("line"), 32) || null;
     const requestedScope = request.nextUrl.searchParams.get("scope") === "all" ? "all" : "single";
     const clock = warsawClock();
     const nowSec = clock.secondsSinceMidnight;

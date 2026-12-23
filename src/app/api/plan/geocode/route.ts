@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { checkRateLimit } from "@/lib/rate-limit";
+import { sanitizeTextInput } from "@/lib/security";
 import {
   AGGLO_BOUNDS,
   SZCZECIN_CENTER,
@@ -142,7 +143,8 @@ function buildSubtitle(
   if (district && normalizeGeocodeText(district) !== normalizeGeocodeText(city)) {
     parts.push(district);
   } else if (city) {
-    const gmina = GMINA_BY_LOCALITY[city.toLocaleLowerCase("pl-PL")];
+    const cityKey = city.toLocaleLowerCase("pl-PL");
+    const gmina = Object.hasOwn(GMINA_BY_LOCALITY, cityKey) ? GMINA_BY_LOCALITY[cityKey] : undefined;
     if (gmina) parts.push(gmina);
     else if (county && normalizeGeocodeText(county) !== normalizeGeocodeText(city)) {
       parts.push(county);
@@ -553,12 +555,13 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const query = request.nextUrl.searchParams.get("q")?.trim();
+  const rawQuery = request.nextUrl.searchParams.get("q");
+  if (rawQuery && rawQuery.trim().length > 120) {
+    return NextResponse.json({ results: [], error: "Zapytanie jest zbyt długie." }, { status: 400 });
+  }
+  const query = sanitizeTextInput(rawQuery, 120);
   if (!query || query.length < 2) {
     return NextResponse.json({ results: [], source: "local" });
-  }
-  if (query.length > 120) {
-    return NextResponse.json({ results: [], error: "Zapytanie jest zbyt długie." }, { status: 400 });
   }
 
   const rawLat = request.nextUrl.searchParams.get("lat");

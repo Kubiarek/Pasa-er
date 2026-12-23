@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { sanitizeTextInput } from "@/lib/security";
 import { getServiceAlerts, matchServiceAlerts } from "@/lib/zditm/alerts";
 import { triggerZditmAutoSyncIfStale } from "@/lib/zditm/auto-sync";
 import { zditm } from "@/lib/zditm/config";
@@ -27,9 +28,13 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
     );
   }
   try {
-    const { line } = await params;
-    const requestedTripId = request.nextUrl.searchParams.get("trip");
-    const requestedStopId = request.nextUrl.searchParams.get("stop");
+    const { line: rawLine } = await params;
+    const line = sanitizeTextInput(rawLine, 32);
+    if (!line) {
+      return NextResponse.json({ error: "Nieprawidłowy numer linii." }, { status: 400 });
+    }
+    const requestedTripId = sanitizeTextInput(request.nextUrl.searchParams.get("trip"), 128) || null;
+    const requestedStopId = sanitizeTextInput(request.nextUrl.searchParams.get("stop"), 120) || null;
     const clock = warsawClock();
 
     const feed = await db.transitFeed.findUnique({

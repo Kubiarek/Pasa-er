@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { db } from "@/lib/db";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { zditm } from "@/lib/zditm/config";
 import { metersBetween } from "@/lib/zditm/raptor";
 import { getStopsSearchIndex } from "@/lib/zditm/stops-index";
@@ -9,6 +10,13 @@ const WALK_DETOUR_FACTOR = 1.22;
 const WALK_SPEED_MPM = 75;
 
 export async function GET(request: NextRequest) {
+  const rl = checkRateLimit(request, "zditm-nearest-stop", 90, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { nearest: null, error: "Zbyt wiele zapytań. Spróbuj ponownie za chwilę." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
   const rawLat = request.nextUrl.searchParams.get("lat");
   const rawLon = request.nextUrl.searchParams.get("lon");
   if (!rawLat?.trim() || !rawLon?.trim()) {
@@ -48,7 +56,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ nearest: null });
     }
 
-    return NextResponse.json({ nearest: best });
+    return NextResponse.json({ nearest: best }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({ nearest: null }, { status: 502 });
   }

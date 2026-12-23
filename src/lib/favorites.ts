@@ -1,3 +1,5 @@
+import { generateSafeId } from "@/lib/security";
+
 export type FavoriteStopItem = {
   stopId: string;
   name: string;
@@ -238,7 +240,7 @@ export function readPinnedPlaces(): PinnedPlaceItem[] {
 
 export function savePinnedPlace(entry: Omit<PinnedPlaceItem, "id"> & { id?: string }): PinnedPlaceItem[] {
   const current = readPinnedPlaces();
-  const id = entry.id ?? `pin-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const id = entry.id ?? generateSafeId("pin");
   const item: PinnedPlaceItem = {
     id,
     name: (entry.name.trim() || entry.place.label).slice(0, 48),
@@ -384,7 +386,7 @@ export function saveCustomRoute(input: {
   }
 
   const item: SavedRouteItem = {
-    id: input.id ?? `route-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: input.id ?? generateSafeId("route"),
     name: cleanName,
     icon: safeIcon,
     color: input.color,

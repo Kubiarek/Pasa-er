@@ -199,7 +199,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(
       { legs: legGeometries, walks: walkGeometries },
-      { headers: { "Cache-Control": "public, s-maxage=300, stale-while-revalidate=3600" } },
+      { headers: { "Cache-Control": "private, no-store" } },
     );
   } catch {
     return NextResponse.json({ error: "Nie udało się wyznaczyć geometrii trasy." }, { status: 502 });
