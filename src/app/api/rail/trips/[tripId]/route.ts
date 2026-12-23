@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { classifyRailTrain, parseRailHeadsign } from "@/lib/rail/config";
+import { routeAlongOsmRailNetwork } from "@/lib/rail/osm-tracks";
 import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import { isStraightFallbackShape, routeRoadGeometry } from "@/lib/rail/road-geometry";
 import { getRailFeedIdCached, getRailTripShapePoints } from "@/lib/rail/shapes";
@@ -145,10 +146,13 @@ export async function GET(request: NextRequest, context: { params: Promise<{ tri
       (nextIdx >= 0 ? stops[nextIdx]?.delayMinutes : stops[stops.length - 1]?.delayMinutes) ?? null;
 
     const stopCoords = stops.map((s) => [s.lat, s.lon] as [number, number]);
-    const resolvedTrack =
-      shapePoints && !isStraightFallbackShape(shapePoints)
-        ? shapePoints
-        : (await routeRoadGeometry(stopCoords)) ?? shapePoints ?? stopCoords;
+    const osmTrack = !cls.isReplacementBus ? routeAlongOsmRailNetwork(stopCoords, shapePoints) : null;
+    const resolvedTrack = cls.isReplacementBus
+      ? (await routeRoadGeometry(stopCoords)) ?? shapePoints ?? stopCoords
+      : osmTrack ??
+        (shapePoints && !isStraightFallbackShape(shapePoints)
+          ? shapePoints
+          : (await routeRoadGeometry(stopCoords)) ?? shapePoints ?? stopCoords);
 
     return NextResponse.json(
       {

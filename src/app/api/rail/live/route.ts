@@ -6,6 +6,7 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { classifyRailTrain, parseRailHeadsign, type RailCategory } from "@/lib/rail/config";
 import { resolveTrainKinematicsProfile, type TrainMotionPhase } from "@/lib/rail/kinematics";
 import { computeTrainPosition } from "@/lib/rail/live-position";
+import { getOsmRailCorridors, routeAlongOsmRailNetwork } from "@/lib/rail/osm-tracks";
 import { getRailRealtimeTripUpdates, getRailTripRealtimeUpdate } from "@/lib/rail/realtime";
 import {
   canonicalWaypointsKey,
@@ -29,7 +30,7 @@ type RailCorridor = {
 };
 
 type CorridorCache = { savedAt: number; ttlMs: number; corridors: RailCorridor[] };
-const globalForRailLive = globalThis as unknown as { __pasazerRailCorridorsV2?: CorridorCache };
+const globalForRailLive = globalThis as unknown as { __pasazerRailCorridorsV3?: CorridorCache };
 
 type ActiveTrainRow = {
   tripId: string;
@@ -88,111 +89,70 @@ type NextTrainInfo = {
 };
 
 /**
- * Buduje kompletną sieć wszystkich korytarzy torów z bazy regionu (wszystkie 413 kształtów -> deduplikowane,
- * dzięki czemu na mapie od razu widać CAŁĄ sieć Zachodniopomorskiego ORAZ korytarze transgraniczne do Niemiec:
- * Pasewalk / Löcknitz / Tantow / Angermünde, a także odnogę na lotnisko w Goleniowie!).
- * Dla autobusów zastępczych ZKA bez `shape_id` wyznacza rzeczywisty przebieg drogowy przez OSRM (zero prostych kresek).
+ * Zwraca czystą, zdeduplikowaną sieć rzeczywistych torów kolejowych OpenStreetMap dla regionu
+ * (1 gładka linia na każdy fizyczny korytarz pasażerski — zero 20 nakładających się kresek ani kwadratowych skrótów)
+ * oraz osobno korytarze autobusów zastępczych ZKA poprowadzone po realnych drogach OSRM.
  */
 async function getAllRegionalCorridors(feedId: string): Promise<RailCorridor[]> {
-  const cached = globalForRailLive.__pasazerRailCorridorsV2;
+  const cached = globalForRailLive.__pasazerRailCorridorsV3;
   if (cached && Date.now() - cached.savedAt < cached.ttlMs) {
     return cached.corridors;
   }
 
-  const shapes = await db.routeShape.findMany({
-    where: { feedId },
-    select: { pointsJson: true },
+  // 1. Bazowa sieć kolejowa z rzeczywistych torów OSM (już zdeduplikowana topologicznie na poziomie odcinków!)
+  const corridors: RailCorridor[] = getOsmRailCorridors().map((c) => ({
+    points: c.points,
+    isCrossBorderDe: c.isCrossBorderDe,
+  }));
+
+  // 2. Korytarze autobusów zastępczych ZKA / BUS (np. Szczecin ↔ Angermünde lub Białogard ↔ Kołobrzeg) po realnych drogach OSRM
+  const busTrips = await db.trip.findMany({
+    where: {
+      feedId,
+      route: {
+        OR: [
+          { shortName: { startsWith: "ZKA", mode: "insensitive" } },
+          { shortName: { startsWith: "BUS", mode: "insensitive" } },
+        ],
+      },
+    },
+    select: {
+      stopTimes: {
+        orderBy: { sequence: "asc" },
+        select: { stop: { select: { latitude: true, longitude: true } } },
+      },
+    },
+    take: 120,
   });
 
-  type ParsedCorridor = {
-    pts: [number, number][];
-    isCrossBorderDe: boolean;
-    isReplacementBus: boolean;
-    routed: boolean;
-  };
-
-  const parsedAll: ParsedCorridor[] = [];
-  const toRoadRoute = new Map<
-    string,
-    { pts: [number, number][]; isCrossBorderDe: boolean; isReplacementBus: boolean }
-  >();
-
-  for (const row of shapes) {
-    try {
-      const pts = JSON.parse(row.pointsJson) as [number, number][];
-      if (Array.isArray(pts) && pts.length >= 2) {
-        const isCrossBorderDe = pts.some((p) => p[1] < 14.36 && p[0] < 53.65);
-        if (isCrossBorderDe && isStraightFallbackShape(pts)) {
-          const clean = dedupeWaypoints(pts);
-          if (clean.length >= 2) {
-            const uKey = undirectedWaypointsKey(clean);
-            if (!toRoadRoute.has(uKey)) {
-              toRoadRoute.set(uKey, { pts: clean, isCrossBorderDe: true, isReplacementBus: false });
-            }
-          }
-        } else {
-          parsedAll.push({ pts, isCrossBorderDe, isReplacementBus: false, routed: true });
-        }
-      }
-    } catch {
-      // Pomijamy uszkodzony kształt
+  const busCandidates = new Map<string, { pts: [number, number][]; isCrossBorderDe: boolean }>();
+  for (const t of busTrips) {
+    const rawPts: [number, number][] = t.stopTimes.map((st) => [
+      Number(st.stop.latitude),
+      Number(st.stop.longitude),
+    ]);
+    const clean = dedupeWaypoints(rawPts);
+    if (clean.length < 2) continue;
+    const uKey = undirectedWaypointsKey(clean);
+    if (!busCandidates.has(uKey)) {
+      const isCrossBorderDe = clean.some((p) => p[1] < 14.36 && p[0] < 53.65);
+      busCandidates.set(uKey, { pts: clean, isCrossBorderDe });
     }
   }
 
-  // Fallback korytarzy dla relacji transgranicznych bez shape_id (np. ZKA Szczecin ↔ Tantow ↔ Casekow ↔ Passow / Angermünde)
-  const deStops = await db.stop.findMany({
-    where: { feedId, longitude: { lt: 14.36 }, latitude: { lt: 53.65 } },
-    select: { id: true },
-  });
-  if (deStops.length > 0) {
-    const shapelessDeTrips = await db.trip.findMany({
-      where: {
-        feedId,
-        shapeExternalId: null,
-        stopTimes: { some: { stopId: { in: deStops.map((s) => s.id) } } },
-      },
-      select: {
-        id: true,
-        route: { select: { shortName: true } },
-        stopTimes: {
-          orderBy: { sequence: "asc" },
-          select: { stop: { select: { latitude: true, longitude: true } } },
-        },
-      },
-      take: 120,
-    });
-    for (const t of shapelessDeTrips) {
-      const rawPts: [number, number][] = t.stopTimes.map((st) => [
-        Number(st.stop.latitude),
-        Number(st.stop.longitude),
-      ]);
-      const clean = dedupeWaypoints(rawPts);
-      if (clean.length < 2) continue;
-      const upperShort = t.route.shortName.trim().toUpperCase();
-      const isBus = upperShort.startsWith("ZKA") || upperShort.startsWith("BUS");
-      const uKey = undirectedWaypointsKey(clean);
-      const existing = toRoadRoute.get(uKey);
-      if (!existing || (isBus && !existing.isReplacementBus)) {
-        toRoadRoute.set(uKey, { pts: clean, isCrossBorderDe: true, isReplacementBus: isBus });
-      }
-    }
-  }
-
-  // Wyznacz prawdziwy przebieg drogowy (OSRM driving) dla unikalnych korytarzy ZKA / bez shape_id
   let hadRoutingFallback = false;
-  if (toRoadRoute.size > 0) {
-    const uniqueCandidates = [...toRoadRoute.values()]
+  if (busCandidates.size > 0) {
+    const uniqueBus = [...busCandidates.values()]
       .sort((a, b) => b.pts.length - a.pts.length)
       .slice(0, 8);
 
-    const routedEntries = await Promise.all(
-      uniqueCandidates.map(async (cand) => {
+    const routedBus = await Promise.all(
+      uniqueBus.map(async (cand) => {
         const roadPts = await routeRoadGeometry(cand.pts);
         if (roadPts && roadPts.length >= 2) {
           return {
             pts: roadPts,
             isCrossBorderDe: cand.isCrossBorderDe,
-            isReplacementBus: cand.isReplacementBus,
             routed: true,
           };
         }
@@ -200,54 +160,23 @@ async function getAllRegionalCorridors(feedId: string): Promise<RailCorridor[]> 
         return {
           pts: cand.pts,
           isCrossBorderDe: cand.isCrossBorderDe,
-          isReplacementBus: cand.isReplacementBus,
           routed: false,
         };
       }),
     );
 
-    // Gdyby OSRM był chwilowo niedostępny, nie dubluj 2-punktowego „skrótu po prostej” nad pełniejszym korytarzem
-    const cleanedEntries = filterRedundantStraightCorridors(routedEntries);
-    parsedAll.push(...cleanedEntries);
+    const cleanedBus = filterRedundantStraightCorridors(routedBus);
+    for (const entry of cleanedBus) {
+      if (entry.pts.length < 2) continue;
+      corridors.push({
+        points: entry.pts,
+        isCrossBorderDe: entry.isCrossBorderDe,
+        isReplacementBus: true,
+      });
+    }
   }
 
-  // Priorytet: najpierw korytarze transgraniczne PL↔DE (żeby nigdy nie zostały ucięte przez limit),
-  // następnie od najdłuższych kształtów polskich!
-  parsedAll.sort((a, b) => {
-    if (a.isCrossBorderDe !== b.isCrossBorderDe) return a.isCrossBorderDe ? -1 : 1;
-    if (a.routed !== b.routed) return a.routed ? -1 : 1;
-    return b.pts.length - a.pts.length;
-  });
-
-  const corridors: RailCorridor[] = [];
-  const seenKey = new Set<string>();
-  const quant = (v: number) => Math.round(v * 14); // siatka ~7–8 km
-
-  for (const entry of parsedAll) {
-    const pts = entry.pts;
-    const p0 = pts[0];
-    const p1 = pts[Math.floor(pts.length / 3)];
-    const p2 = pts[Math.floor((pts.length * 2) / 3)];
-    const p3 = pts[pts.length - 1];
-    // Klucz niezależny od kierunku jazdy (A->B == B->A), więc nie rysujemy tej samej linii 20 razy
-    const fwd = `${quant(p0[0])},${quant(p0[1])}-${quant(p1[0])},${quant(p1[1])}-${quant(p2[0])},${quant(p2[1])}-${quant(p3[0])},${quant(p3[1])}`;
-    const rev = `${quant(p3[0])},${quant(p3[1])}-${quant(p2[0])},${quant(p2[1])}-${quant(p1[0])},${quant(p1[1])}-${quant(p0[0])},${quant(p0[1])}`;
-    const canon = `${entry.isReplacementBus ? "bus" : "rail"}:${fwd < rev ? fwd : rev}`;
-    if (seenKey.has(canon)) continue;
-    seenKey.add(canon);
-
-    const step = pts.length > 120 ? 3 : pts.length > 45 ? 2 : 1;
-    const light = pts.filter((_, i) => i === 0 || i === pts.length - 1 || i % step === 0);
-
-    corridors.push({
-      points: light,
-      isCrossBorderDe: entry.isCrossBorderDe,
-      ...(entry.isReplacementBus ? { isReplacementBus: true } : {}),
-    });
-    if (corridors.length >= 95) break;
-  }
-
-  globalForRailLive.__pasazerRailCorridorsV2 = {
+  globalForRailLive.__pasazerRailCorridorsV3 = {
     savedAt: Date.now(),
     ttlMs: hadRoutingFallback ? 60_000 : 30 * 60_000,
     corridors,
@@ -352,6 +281,7 @@ async function collectActiveTrainsForDay(params: {
       effDep: number;
     }[];
     existingShape: RailShapeLatLng[] | undefined;
+    osmTrack: RailShapeLatLng[] | undefined;
     roadKey: string | null;
     roadWaypoints: RailShapeLatLng[] | null;
   };
@@ -392,12 +322,17 @@ async function collectActiveTrainsForDay(params: {
     if (evalSec < firstDep - 15 * 60 || evalSec > lastArr + 5 * 60) continue;
 
     const existingShape = sample.shapeExternalId ? shapeByExtId.get(sample.shapeExternalId) : undefined;
-    const needsRoadGeometry = !existingShape || isStraightFallbackShape(existingShape);
+    const isBusRoute = /^(ZKA|BUS)\b/i.test(sample.line.trim());
+    const stopCoords = activeStops.map((s) => [s.lat, s.lon] as RailShapeLatLng);
+    const osmTrack = !isBusRoute
+      ? (routeAlongOsmRailNetwork(stopCoords, existingShape) ?? undefined)
+      : undefined;
+    const needsRoadGeometry = isBusRoute || (!osmTrack && (!existingShape || isStraightFallbackShape(existingShape)));
 
     let roadKey: string | null = null;
     let roadWaypoints: RailShapeLatLng[] | null = null;
     if (needsRoadGeometry) {
-      const cleanPts = dedupeWaypoints(activeStops.map((s) => [s.lat, s.lon] as RailShapeLatLng));
+      const cleanPts = dedupeWaypoints(stopCoords);
       if (cleanPts.length >= 2) {
         roadKey = canonicalWaypointsKey(cleanPts);
         roadWaypoints = cleanPts;
@@ -407,7 +342,7 @@ async function collectActiveTrainsForDay(params: {
       }
     }
 
-    prepared.push({ sample, timed, existingShape, roadKey, roadWaypoints });
+    prepared.push({ sample, timed, existingShape, osmTrack, roadKey, roadWaypoints });
   }
 
   const roadByKey = new Map<string, RailShapeLatLng[]>();
@@ -443,8 +378,9 @@ async function collectActiveTrainsForDay(params: {
       stopsTotal: timed.length,
     });
 
-    const trackShape =
-      (item.roadKey ? roadByKey.get(item.roadKey) : undefined) ?? item.existingShape;
+    const trackShape = cls.isReplacementBus
+      ? (item.roadKey ? roadByKey.get(item.roadKey) : undefined) ?? item.existingShape
+      : item.osmTrack ?? (item.roadKey ? roadByKey.get(item.roadKey) : undefined) ?? item.existingShape;
     const computed = computeTrainPosition(timed, evalSec, trackShape, { kinematicsProfile });
     if (!computed) continue;
 

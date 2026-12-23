@@ -327,16 +327,40 @@ export function RailMap({
     corridors.clearLayers();
     stationsLayer.clearLayers();
 
+    // Rysuj czystą sieć rzeczywistych torów OSM (1 linia na fizyczny korytarz, bez nakładania)
+    // Najpierw subtelne ciemne obramowanie dla czytelności nad mapą, potem właściwa linia toru
+    const railCorridors: { pts: [number, number][]; isDe: boolean; isBus: boolean }[] = [];
     for (const cor of corridorsList ?? []) {
       const pts = Array.isArray(cor) ? (cor as unknown as [number, number][]) : cor.points;
       const isDe = !Array.isArray(cor) && cor.isCrossBorderDe;
       const isBus = !Array.isArray(cor) && Boolean(cor.isReplacementBus);
       if (!pts || pts.length < 2) continue;
+      railCorridors.push({ pts, isDe, isBus });
+    }
+
+    for (const { pts, isBus } of railCorridors) {
+      if (isBus) continue;
+      L.polyline(pts, {
+        color: "#0B0D10",
+        weight: 4.4,
+        opacity: hasSelectedDetail ? 0.08 : 0.28,
+        lineCap: "round",
+        lineJoin: "round",
+        smoothFactor: 0.5,
+        interactive: false,
+      }).addTo(corridors);
+    }
+
+    for (const { pts, isDe, isBus } of railCorridors) {
       L.polyline(pts, {
         color: isBus ? "#6366F1" : isDe ? "#E11D48" : "#EA580C",
-        weight: isBus || isDe ? 2.6 : 2.4,
-        opacity: hasSelectedDetail ? 0.2 : isBus ? 0.68 : isDe ? 0.6 : 0.48,
-        dashArray: isBus ? "6 5" : isDe ? "6 4" : undefined,
+        weight: isBus ? 2.5 : 2.6,
+        opacity: hasSelectedDetail ? 0.2 : isBus ? 0.78 : 0.85,
+        dashArray: isBus ? "6 5" : undefined,
+        lineCap: "round",
+        lineJoin: "round",
+        smoothFactor: 0.5,
+        interactive: false,
       }).addTo(corridors);
     }
 
@@ -373,12 +397,21 @@ export function RailMap({
       L.polyline(selectedDetail.track, {
         color: "#FFFFFF",
         weight: 7,
-        opacity: 0.9,
+        opacity: 0.92,
+        lineCap: "round",
+        lineJoin: "round",
+        smoothFactor: 0.4,
+        interactive: false,
       }).addTo(selectedRoute);
       const mainLine = L.polyline(selectedDetail.track, {
         color,
-        weight: 4.5,
+        weight: 4.2,
         opacity: 1,
+        dashArray: selectedDetail.isReplacementBus ? "7 5" : undefined,
+        lineCap: "round",
+        lineJoin: "round",
+        smoothFactor: 0.4,
+        interactive: false,
       }).addTo(selectedRoute);
 
       // Dopasuj widok tylko przy pierwszym otwarciu danego pociągu (nie przeskakuj mapy co 30 s przy odświeżaniu!)

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { checkRateLimit } from "@/lib/rate-limit";
+import { routeAlongOsmRailNetwork } from "@/lib/rail/osm-tracks";
 import { isStraightFallbackShape, routeRoadGeometry } from "@/lib/rail/road-geometry";
 import { getRailTripShapePoints } from "@/lib/rail/shapes";
 import { getRouteShape } from "@/lib/zditm/gtfs";
@@ -166,6 +167,13 @@ export async function POST(request: NextRequest) {
           try {
             if (leg.mode?.toUpperCase() === "TRAIN") {
               const railShape = await getRailTripShapePoints(leg.tripId);
+              const isReplacementBus = /^(ZKA|BUS)\b/i.test(leg.line.trim());
+              if (!isReplacementBus && fallback.length >= 2) {
+                const osmTrack = routeAlongOsmRailNetwork(fallback, railShape);
+                if (osmTrack && osmTrack.length >= 2) {
+                  return { points: osmTrack, source: "osm-rail" as const };
+                }
+              }
               if (railShape && !isStraightFallbackShape(railShape) && leg.stops?.length >= 2) {
                 const shapeLonLat: [number, number][] = railShape.map(([lat, lon]) => [lon, lat]);
                 const sliced = sliceGtfsShape(shapeLonLat, leg.stops, 700);
