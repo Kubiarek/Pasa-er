@@ -831,68 +831,72 @@ export function RailHub() {
               />
             </div>
 
-            <div className="mt-2.5 flex flex-wrap items-center gap-2">
-              <DateTimePicker
-                date={date}
-                time={time}
-                timeType={timeType}
-                isLiveNow={isLiveNow}
-                todayKey={todayKey}
-                tomorrowKey={tomorrowKey}
-                dayAfterKey={dayAfterKey}
-                disabled={searching}
-                onChange={(next) => {
-                  setDate(next.date);
-                  setTime(next.time);
-                  setTimeType(next.timeType);
-                  setIsLiveNow(next.isLiveNow);
-                  if (hasSearched && fromStation.trim() && toStation.trim()) {
-                    void searchRail(fromStation, toStation, next);
-                  }
-                }}
-              />
-              <button
-                type="button"
-                disabled={searching}
-                aria-pressed={directOnly}
-                onClick={() => {
-                  if (searching) return;
-                  const nextDirect = !directOnly;
-                  triggerHaptic("selection");
-                  setDirectOnly(nextDirect);
-                  if (hasSearched && fromStation.trim() && toStation.trim()) {
-                    void searchRail(fromStation, toStation, undefined, nextDirect);
-                  }
-                }}
-                className={`inline-flex h-10 shrink-0 items-center rounded-xl border px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
-                  directOnly
-                    ? "border-[#EA580C]/65 bg-[#EA580C]/14 text-[#FB923C] light:text-[#C2410C]"
-                    : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
-                }`}
-              >
-                Bezpośrednie
-              </button>
-              <button
-                type="button"
-                disabled={searching || !fromStation.trim() || !toStation.trim()}
-                onClick={() => void searchRail()}
-                className={`ml-auto inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#EA580C] px-4 text-xs font-bold text-white transition hover:bg-[#C2410C] disabled:opacity-50 ${
-                  searching ? "disabled:cursor-wait" : "disabled:cursor-not-allowed"
-                }`}
-              >
-                {searching ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
-                <span>{searching ? "Szukam…" : "Szukaj pociągu"}</span>
-              </button>
-              {searching && (
+            <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <DateTimePicker
+                  date={date}
+                  time={time}
+                  timeType={timeType}
+                  isLiveNow={isLiveNow}
+                  todayKey={todayKey}
+                  tomorrowKey={tomorrowKey}
+                  dayAfterKey={dayAfterKey}
+                  disabled={searching}
+                  onChange={(next) => {
+                    setDate(next.date);
+                    setTime(next.time);
+                    setTimeType(next.timeType);
+                    setIsLiveNow(next.isLiveNow);
+                    if (hasSearched && fromStation.trim() && toStation.trim()) {
+                      void searchRail(fromStation, toStation, next);
+                    }
+                  }}
+                />
                 <button
                   type="button"
-                  onClick={cancelSearchRail}
-                  className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-(--border-strong) bg-(--bg-elevated) px-3 text-xs font-bold text-(--text-secondary) transition hover:border-(--danger-border) hover:text-(--danger-text)"
+                  disabled={searching}
+                  aria-pressed={directOnly}
+                  onClick={() => {
+                    if (searching) return;
+                    const nextDirect = !directOnly;
+                    triggerHaptic("selection");
+                    setDirectOnly(nextDirect);
+                    if (hasSearched && fromStation.trim() && toStation.trim()) {
+                      void searchRail(fromStation, toStation, undefined, nextDirect);
+                    }
+                  }}
+                  className={`inline-flex h-10 shrink-0 items-center rounded-xl border px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
+                    directOnly
+                      ? "border-[#EA580C]/65 bg-[#EA580C]/14 text-[#FB923C] light:text-[#C2410C]"
+                      : "border-(--border-subtle) bg-(--bg-elevated) text-(--text-secondary) hover:border-(--border-strong) hover:text-foreground"
+                  }`}
                 >
-                  <X className="size-3.5" strokeWidth={2.2} />
-                  <span className="hidden sm:inline">Anuluj</span>
+                  Bezpośrednie
                 </button>
-              )}
+              </div>
+              <div className="flex items-center gap-2 sm:shrink-0">
+                <button
+                  type="button"
+                  disabled={searching || !fromStation.trim() || !toStation.trim()}
+                  onClick={() => void searchRail()}
+                  className={`inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[#EA580C] px-4 text-xs font-bold text-white transition hover:bg-[#C2410C] disabled:opacity-50 sm:w-auto ${
+                    searching ? "disabled:cursor-wait" : "disabled:cursor-not-allowed"
+                  }`}
+                >
+                  {searching ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
+                  <span>{searching ? "Szukam…" : "Szukaj pociągu"}</span>
+                </button>
+                {searching && (
+                  <button
+                    type="button"
+                    onClick={cancelSearchRail}
+                    className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-(--border-strong) bg-(--bg-elevated) px-3 text-xs font-bold text-(--text-secondary) transition hover:border-(--danger-border) hover:text-(--danger-text)"
+                  >
+                    <X className="size-3.5" strokeWidth={2.2} />
+                    <span>Anuluj</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
