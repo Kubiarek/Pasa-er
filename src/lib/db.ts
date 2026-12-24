@@ -15,7 +15,7 @@ function createDatabaseClient() {
       connectionString,
       max: 5,
       idleTimeoutMillis: 20_000,
-      connectionTimeoutMillis: 10_000,
+      connectionTimeoutMillis: 20_000,
     }),
   });
 }

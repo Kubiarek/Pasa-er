@@ -8,6 +8,6 @@ export default defineConfig({
   },
   datasource: {
     // Bezpieczny fallback wyłącznie na czas `prisma generate` bez ustawionego DATABASE_URL (np. npm ci na Vercel/CI)
-    url: process.env.DATABASE_URL ?? "postgresql://localhost:5432/pasazer",
+    url: process.env.DATABASE_URL?.trim() || "postgresql://localhost:5432/pasazer",
   },
 });
