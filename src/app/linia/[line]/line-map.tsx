@@ -206,7 +206,8 @@ export function LineMap({
         const response = await fetch("/api/zditm/vehicles", { cache: "no-store" });
         if (!active || !response.ok || !layersRef.current) return;
         const payload = (await response.json()) as { vehicles: Vehicle[] };
-        const matching = payload.vehicles.filter((vehicle) => vehicle.line === line);
+        const targetLine = line.trim().toUpperCase();
+        const matching = payload.vehicles.filter((vehicle) => vehicle.line.trim().toUpperCase() === targetLine);
         setLiveCount(matching.length);
 
         const { L, vehicles: vehicleLayer } = layersRef.current;

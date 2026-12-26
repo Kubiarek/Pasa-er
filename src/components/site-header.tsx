@@ -65,7 +65,9 @@ export function SiteHeader() {
   // Search overlay state
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [searchedQuery, setSearchedQuery] = useState("");
   const [results, setResults] = useState<QuickResult[]>([]);
+  const [searchError, setSearchError] = useState("");
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -157,19 +159,35 @@ export function SiteHeader() {
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setLoadingSearch(true);
+      setSearchError("");
       try {
         const response = await fetch(`/api/zditm/search?q=${encodeURIComponent(normalizedQuery)}`, {
           signal: controller.signal,
         });
+        if (controller.signal.aborted) return;
         if (response.ok) {
           const payload = (await response.json()) as { results: QuickResult[] };
           if (!controller.signal.aborted) {
             setResults(payload.results ?? []);
+            setSearchedQuery(normalizedQuery);
+            setSearchError("");
             setActiveIdx(0);
           }
+        } else {
+          setResults([]);
+          setSearchedQuery(normalizedQuery);
+          setSearchError(
+            response.status === 429
+              ? "Zbyt wiele zapytań — odczekaj chwilę i spróbuj ponownie."
+              : "Nie udało się przeszukać bazy linii i przystanków.",
+          );
         }
-      } catch {
-        // Ignoruj anulowane zapytania
+      } catch (err) {
+        if (!controller.signal.aborted && (err as Error).name !== "AbortError") {
+          setResults([]);
+          setSearchedQuery(normalizedQuery);
+          setSearchError("Brak połączenia z serwerem wyszukiwania.");
+        }
       } finally {
         if (!controller.signal.aborted) setLoadingSearch(false);
       }
@@ -427,8 +445,10 @@ export function SiteHeader() {
                 onChange={(event) => {
                   const next = event.target.value;
                   setQuery(next);
+                  setSearchError("");
                   if (!next.trim()) {
                     setResults([]);
+                    setSearchedQuery("");
                     setLoadingSearch(false);
                   }
                 }}
@@ -439,12 +459,13 @@ export function SiteHeader() {
                   } else if (event.key === "ArrowUp" && results.length > 0) {
                     event.preventDefault();
                     setActiveIdx((prev) => (prev - 1 + results.length) % results.length);
-                  } else if (event.key === "Enter" && results.length > 0) {
+                  } else if (event.key === "Enter" && results.length > 0 && searchedQuery === normalizedQuery) {
                     event.preventDefault();
                     const chosen = results[activeIdx] ?? results[0];
                     if (chosen) {
                       setSearchOpen(false);
                       setQuery("");
+                      setSearchedQuery("");
                       router.push(chosen.href);
                     }
                   }
@@ -482,10 +503,12 @@ export function SiteHeader() {
               {!normalizedQuery ? (
                 <p className="px-3 py-5 text-center text-xs text-(--text-secondary)">
                   Wpisz numer linii (np. <strong className="text-foreground">B</strong>,{" "}
-                  <strong className="text-foreground">7</strong>) albo nazwę przystanku / kod słupka (np.{" "}
-                  <strong className="text-foreground">11532</strong>).
+                  <strong className="text-foreground">7</strong>, <strong className="text-foreground">66</strong>) albo
+                  nazwę przystanku / kod słupka (np. <strong className="text-foreground">11532</strong>).
                 </p>
-              ) : loadingSearch && results.length === 0 ? (
+              ) : searchError ? (
+                <p className="px-3 py-4 text-xs text-(--danger-text)">{searchError}</p>
+              ) : (loadingSearch || searchedQuery !== normalizedQuery) && results.length === 0 ? (
                 <p className="px-3 py-4 text-xs text-(--text-secondary)">Szukam…</p>
               ) : results.length === 0 ? (
                 <p className="px-3 py-4 text-xs text-(--text-secondary)">

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { AlertTriangle, ArrowDown, Star } from "lucide-react";
+import { AlertTriangle, ArrowDown, RefreshCw, Star } from "lucide-react";
 
 import { StopPlatformsMap, type StopPlatformInfo } from "@/components/stop-platforms-map";
 import { VehicleAmenities, type VehicleInfoBadgeData } from "@/components/vehicle-amenities";
@@ -70,6 +70,8 @@ export function DeparturesPanel({
   const router = useRouter();
   const [data, setData] = useState<DeparturesResponse | null>(null);
   const [error, setError] = useState(false);
+  const [notFound, setNotFound] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const [scope, setScope] = useState<"all" | "single">(initialScope);
   const [selectedLine, setSelectedLine] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false);
@@ -93,7 +95,11 @@ export function DeparturesPanel({
 
   useEffect(() => {
     let active = true;
+    let controller: AbortController | null = null;
+
     async function load() {
+      controller?.abort();
+      controller = new AbortController();
       try {
         const params = new URLSearchParams();
         if (scope === "all") params.set("scope", "all");
@@ -101,16 +107,24 @@ export function DeparturesPanel({
         const query = params.toString();
         const response = await fetch(
           `/api/zditm/stops/${encodeURIComponent(stopId)}/departures${query ? `?${query}` : ""}`,
-          { cache: "no-store" },
+          { cache: "no-store", signal: controller.signal },
         );
+        if (!active || controller.signal.aborted) return;
+        if (response.status === 404) {
+          setNotFound(true);
+          setError(false);
+          setData(null);
+          return;
+        }
         if (!response.ok) throw new Error("Request failed");
         const nextData: DeparturesResponse = await response.json();
-        if (active) {
+        if (active && !controller.signal.aborted) {
           setData(nextData);
+          setNotFound(false);
           setError(false);
         }
-      } catch {
-        if (active) setError(true);
+      } catch (err) {
+        if (active && (err as Error).name !== "AbortError") setError(true);
       }
     }
 
@@ -118,9 +132,10 @@ export function DeparturesPanel({
     const timer = window.setInterval(() => void load(), 15_000);
     return () => {
       active = false;
+      controller?.abort();
       window.clearInterval(timer);
     };
-  }, [scope, selectedLine, stopId]);
+  }, [retryTick, scope, selectedLine, stopId]);
 
   const switchToPlatform = (targetExternalId: string) => {
     setScope("single");
@@ -140,11 +155,26 @@ export function DeparturesPanel({
     }
   };
 
-  if (error) {
+  if (notFound) {
     return (
-      <p className="mt-6 rounded-2xl border border-(--danger-border) bg-(--danger-soft) p-4 text-sm text-(--danger-text)">
-        Nie udało się pobrać odjazdów. Spróbuj odświeżyć stronę.
+      <p className="mt-6 rounded-2xl border border-(--border-strong) bg-(--bg-card) p-4 text-sm text-(--text-secondary)">
+        Nie znaleziono takiego przystanku lub stacji w aktualnym rozkładzie.
       </p>
+    );
+  }
+  if (error && !data) {
+    return (
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-(--danger-border) bg-(--danger-soft) p-4 text-sm text-(--danger-text)">
+        <p>Nie udało się pobrać odjazdów. Sprawdź połączenie z internetem.</p>
+        <button
+          type="button"
+          onClick={() => setRetryTick((t) => t + 1)}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-(--danger-border) bg-(--bg-card) px-3 py-1.5 text-xs font-semibold text-foreground transition hover:bg-(--bg-elevated)"
+        >
+          <RefreshCw className="size-3.5" strokeWidth={2} />
+          <span>Spróbuj ponownie</span>
+        </button>
+      </div>
     );
   }
   if (!data) return <p className="mt-6 text-sm text-(--text-secondary)">Pobieranie najbliższych odjazdów...</p>;
@@ -210,6 +240,18 @@ export function DeparturesPanel({
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[1.25fr_0.9fr] lg:items-start">
         <div className="min-w-0">
+          {error && (
+            <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-(--warn-border) bg-(--warn-soft) px-3.5 py-2.5 text-xs text-(--warn-text)">
+              <span>Chwilowy brak połączenia — pokazujemy ostatnie pobrane odjazdy.</span>
+              <button
+                type="button"
+                onClick={() => setRetryTick((t) => t + 1)}
+                className="shrink-0 font-bold underline underline-offset-2"
+              >
+                Odśwież
+              </button>
+            </div>
+          )}
           {(availableLines.length > 1 || platformsCount > 1) && (
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-(--border-subtle) bg-(--bg-card) p-3">
               {availableLines.length > 1 ? (

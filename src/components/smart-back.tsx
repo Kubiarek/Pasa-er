@@ -13,18 +13,32 @@ type NavEntry = {
 const STORAGE_KEY = "pasazer-nav-stack-v1";
 const MAX_STACK = 12;
 
+function safeDecodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function classifyPath(pathname: string): { group: string; label: string } {
   if (pathname === "/" || pathname === "/plan") {
     return { group: "planner", label: "planera" };
+  }
+  if (pathname.startsWith("/pociagi")) {
+    return { group: "rail", label: "pociągów" };
+  }
+  if (pathname.startsWith("/zaplanowane")) {
+    return { group: "planned", label: "podróży" };
   }
   if (pathname.startsWith("/na-zywo")) {
     return { group: "live", label: "mapy na żywo" };
   }
   if (pathname.startsWith("/ulubione")) {
-    return { group: "favorites", label: "ulubionych" };
+    return { group: "favorites", label: "zapisanych" };
   }
   if (pathname.startsWith("/linia/")) {
-    const line = decodeURIComponent(pathname.slice("/linia/".length).split("/")[0] ?? "");
+    const line = safeDecodeSegment(pathname.slice("/linia/".length).split("/")[0] ?? "");
     return { group: `line:${line.toUpperCase()}`, label: line ? `linii ${line}` : "linii" };
   }
   if (pathname.startsWith("/przystanek/")) {

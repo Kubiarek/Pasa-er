@@ -109,6 +109,26 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
         `
       : [];
 
+    // Fallback na święta/weekendy: jeśli któreś stanowisko jest obsługiwane wyłącznie przez linie
+    // niekursujące dziś i jutro (np. 66, 904), dociągnij pełną listę jego linii z rozkładu,
+    // żeby przystanek nie wyglądał jak pusty!
+    const stopsWithActiveLines = new Set(siblingRouteMeta.map((row) => row.stopId));
+    const missingLineStopIds = siblingIds.filter((id) => !stopsWithActiveLines.has(id));
+    if (missingLineStopIds.length > 0 && platformServiceIds.size > 0) {
+      const fallbackMeta = await db.$queryRaw<
+        { stopId: string; shortName: string; mode: string; headsign: string | null }[]
+      >`
+        SELECT DISTINCT st."stopId", r."shortName", r."mode"::text AS "mode", t."headsign"
+        FROM "StopTime" st
+        JOIN "Trip" t ON t."id" = st."tripId"
+        JOIN "Route" r ON r."id" = t."routeId"
+        WHERE st."stopId" IN (${Prisma.join(missingLineStopIds)})
+          AND st."pickupAllowed" = true
+          AND t."feedId" = ${feed.id}
+      `;
+      siblingRouteMeta.push(...fallbackMeta);
+    }
+
     const linesByStopId = new Map<string, Map<string, string>>();
     const headsignsByStopId = new Map<string, Set<string>>();
     for (const row of siblingRouteMeta) {

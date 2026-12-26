@@ -8,6 +8,7 @@ import { sanitizeTextInput } from "@/lib/security";
 import { isRailStopId } from "@/lib/rail/config";
 import { getRailFeedIdCached } from "@/lib/rail/shapes";
 import { zditm } from "@/lib/zditm/config";
+import { isOnDemandLine, peekLinesMetaCache } from "@/lib/zditm/lines-meta";
 import { getStopsSearchIndex, normalizePolishSearch, type CachedStopEntry } from "@/lib/zditm/stops-index";
 
 type StopLineRow = {
@@ -148,10 +149,14 @@ export async function GET(request: NextRequest) {
     }
 
     // Tryb ogólnej wyszukiwarki w nagłówku:
-    // - linie (np. 8, B, 75),
+    // - linie (np. 8, B, 75, także z prefiksem „linia 66” / „autobus 904”),
     // - ujednolicone przystanki ZDiTM i stacje kolejowe PKP/SKM,
     // - oraz bezpośrednie wyszukiwanie po 4-5-cyfrowym numerze konkretnego słupka (np. 85054).
-    const isSingleLineQuery = query.length === 1 && /^[a-z0-9]$/i.test(query);
+    const strippedLineQuery = query
+      .replace(/^(?:linia|linie|autobus|tramwaj|bus|nr\.?)\s+/i, "")
+      .trim();
+    const lineSearchTerm = strippedLineQuery || query;
+    const isSingleLineQuery = lineSearchTerm.length === 1 && /^[a-z0-9]$/i.test(lineSearchTerm);
     const isPoleCodeQuery = /^\d{4,5}$/.test(query);
 
     const [zditmStops, railStops, routes] = await Promise.all([
@@ -164,7 +169,9 @@ export async function GET(request: NextRequest) {
         : db.route.findMany({
             where: {
               feedId: feed.id,
-              shortName: isSingleLineQuery ? { equals: query, mode: "insensitive" } : { contains: query, mode: "insensitive" },
+              shortName: isSingleLineQuery
+                ? { equals: lineSearchTerm, mode: "insensitive" }
+                : { contains: lineSearchTerm, mode: "insensitive" },
             },
             select: { shortName: true, mode: true },
             orderBy: { shortName: "asc" },
@@ -175,8 +182,8 @@ export async function GET(request: NextRequest) {
 
     const uniqueLines = Array.from(new Map(routes.map((route) => [route.shortName, route])).values())
       .sort((a, b) => {
-        const exactA = a.shortName.toLowerCase() === query.toLowerCase() ? 0 : 1;
-        const exactB = b.shortName.toLowerCase() === query.toLowerCase() ? 0 : 1;
+        const exactA = a.shortName.toLowerCase() === lineSearchTerm.toLowerCase() ? 0 : 1;
+        const exactB = b.shortName.toLowerCase() === lineSearchTerm.toLowerCase() ? 0 : 1;
         return exactA - exactB || a.shortName.localeCompare(b.shortName, "pl-PL", { numeric: true });
       })
       .slice(0, 5);
@@ -313,14 +320,20 @@ export async function GET(request: NextRequest) {
       };
     });
 
+    const linesMetaCache = peekLinesMetaCache() ?? undefined;
+
     return NextResponse.json({
       results: [
-        ...uniqueLines.map((route) => ({
-          type: "line" as const,
-          label: `Linia ${route.shortName}`,
-          detail: formatTransitMode(route.mode, false),
-          href: `/linia/${encodeURIComponent(route.shortName)}`,
-        })),
+        ...uniqueLines.map((route) => {
+          const onDemand = isOnDemandLine(route.shortName, linesMetaCache);
+          const modeLabel = formatTransitMode(route.mode, false);
+          return {
+            type: "line" as const,
+            label: `Linia ${route.shortName}`,
+            detail: onDemand ? `${modeLabel} · na żądanie` : modeLabel,
+            href: `/linia/${encodeURIComponent(route.shortName)}`,
+          };
+        }),
         ...stopResults,
       ],
     });
