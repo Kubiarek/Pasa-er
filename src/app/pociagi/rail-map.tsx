@@ -2,12 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
-import { Bus, ChevronRight, Clock, Globe, Info, Loader2, RefreshCw, TrainFront, X } from "lucide-react";
+import { Bus, ChevronRight, Clock, Globe, Info, Loader2, LocateFixed, RefreshCw, TrainFront, X } from "lucide-react";
 
 import { escapeHtml } from "@/lib/format";
 import { triggerHaptic } from "@/lib/native-bridge";
 import { formatStopPlatformLabel, type RailCategory } from "@/lib/rail/config";
 import { sanitizeCssHexColor } from "@/lib/security";
+import { useMapUserLocation } from "@/lib/use-map-user-location";
 
 export type RailStationSummary = {
   name: string;
@@ -122,6 +123,8 @@ export function RailMap({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
+  const leafletRef = useRef<typeof import("leaflet") | null>(null);
+  const userLocationLayerRef = useRef<LayerGroup | null>(null);
   const layersRef = useRef<{
     L: typeof import("leaflet");
     corridors: LayerGroup;
@@ -145,8 +148,20 @@ export function RailMap({
   const [selectedDetail, setSelectedDetail] = useState<RailTripDetail | null>(null);
   const [detailError, setDetailError] = useState("");
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const lastFittedTripRef = useRef<string | null>(null);
   const liveAbortRef = useRef<AbortController | null>(null);
+
+  const {
+    status: userLocStatus,
+    compassStatus,
+    locNotice,
+    handleLocateMe,
+  } = useMapUserLocation({
+    mapRef,
+    leafletRef,
+    layerRef: userLocationLayerRef,
+    ready,
+    minFlyZoom: 12,
+  });
 
   useEffect(() => {
     let active = true;
@@ -169,7 +184,9 @@ export function RailMap({
         attribution: "© OpenStreetMap contributors",
       }).addTo(map);
 
+      leafletRef.current = L;
       mapRef.current = map;
+      userLocationLayerRef.current = L.layerGroup().addTo(map);
       layersRef.current = {
         L,
         corridors: L.layerGroup().addTo(map),
@@ -178,16 +195,16 @@ export function RailMap({
         trains: L.layerGroup().addTo(map),
       };
 
-      // Automatyczne invalidateSize przy otwarciu/zamknięciu panelu bocznego (lg+) lub obrocie ekranu
+      // Automatyczne invalidateSize bez przesuwania środka mapy przy otwarciu/zamknięciu panelu bocznego (lg+)
       observer = new ResizeObserver((entries) => {
         const rect = entries[0]?.contentRect;
         if (!active || !rect || rect.width < 20 || rect.height < 20 || mapRef.current !== map) return;
-        map.invalidateSize();
+        map.invalidateSize({ pan: false });
       });
       observer.observe(el);
 
       requestAnimationFrame(() => {
-        if (active && mapRef.current === map) map.invalidateSize();
+        if (active && mapRef.current === map) map.invalidateSize({ pan: false });
       });
       setReady(true);
     }
@@ -197,6 +214,8 @@ export function RailMap({
       observer?.disconnect();
       mapRef.current?.remove();
       mapRef.current = null;
+      leafletRef.current = null;
+      userLocationLayerRef.current = null;
       layersRef.current = null;
     };
   }, []);
@@ -275,8 +294,6 @@ export function RailMap({
     let controller: AbortController | null = null;
     const trainId = selectedTrainId;
     const svcDate = selectedServiceDate;
-
-    lastFittedTripRef.current = null;
 
     async function loadDetail(isInitial: boolean) {
       controller?.abort();
@@ -385,7 +402,7 @@ export function RailMap({
     }
   }, [corridorsList, hasSelectedDetail, ready, stations]);
 
-  // Podświetl pełną zakrzywioną trasę i stacje wybranego pociągu
+  // Podświetl pełną zakrzywioną trasę i stacje wybranego pociągu (bez przesuwania ani resetowania zoomu mapy!)
   useEffect(() => {
     if (!ready || !layersRef.current || !mapRef.current) return;
     const { L, selectedRoute } = layersRef.current;
@@ -403,7 +420,7 @@ export function RailMap({
         smoothFactor: 0.4,
         interactive: false,
       }).addTo(selectedRoute);
-      const mainLine = L.polyline(selectedDetail.track, {
+      L.polyline(selectedDetail.track, {
         color,
         weight: 4.2,
         opacity: 1,
@@ -413,18 +430,6 @@ export function RailMap({
         smoothFactor: 0.4,
         interactive: false,
       }).addTo(selectedRoute);
-
-      // Dopasuj widok tylko przy pierwszym otwarciu danego pociągu (nie przeskakuj mapy co 30 s przy odświeżaniu!)
-      if (lastFittedTripRef.current !== selectedDetail.tripId) {
-        lastFittedTripRef.current = selectedDetail.tripId;
-        const map = mapRef.current;
-        requestAnimationFrame(() => {
-          if (mapRef.current !== map) return;
-          map.invalidateSize();
-          const b = mainLine.getBounds();
-          if (b.isValid()) map.fitBounds(b, { padding: [36, 36], maxZoom: 12 });
-        });
-      }
     }
 
     for (const st of selectedDetail.stops) {
@@ -781,6 +786,12 @@ export function RailMap({
 
       {/* Czytelna legenda kolorów na mapie kolei */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-[11px] text-(--text-secondary)">
+        {userLocStatus === "active" && (
+          <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+            <span className="size-2.5 rounded-full border-2 border-white bg-[#2563EB] shadow-xs" />
+            <span>Ty{compassStatus === "active" ? " (kompas)" : ""}</span>
+          </span>
+        )}
         <span className="inline-flex items-center gap-1.5">
           <span className="size-2.5 rounded-sm bg-[#EA580C]" />
           <span>Polregio</span>
@@ -829,6 +840,31 @@ export function RailMap({
                 <span>Brak pociągów na trasie w tej chwili</span>
               )}
             </span>
+          </div>
+
+          <div className="absolute bottom-3 left-3 z-400 flex flex-col items-start gap-1.5">
+            {locNotice && (
+              <span className="rounded-lg border border-(--warn-border) bg-(--bg-card)/95 px-2.5 py-1 text-[11px] font-medium text-(--warn-text) shadow-md backdrop-blur-xs">
+                {locNotice}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleLocateMe}
+              aria-label="Wycentruj mapę pociągów na mojej lokalizacji"
+              title="Pokaż moją lokalizację na mapie"
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-bold shadow-md backdrop-blur-xs transition ${
+                userLocStatus === "active"
+                  ? "border-[#3B82F6]/45 bg-(--bg-card)/95 text-[#60A5FA] light:text-[#1D4ED8] hover:border-[#3B82F6]"
+                  : "border-(--border-strong) bg-(--bg-card)/95 text-foreground hover:border-[#EA580C]"
+              }`}
+            >
+              <LocateFixed
+                className={`size-3.5 ${userLocStatus === "locating" ? "animate-pulse" : ""}`}
+                strokeWidth={2.1}
+              />
+              <span>{userLocStatus === "locating" ? "Szukam…" : "Gdzie jestem"}</span>
+            </button>
           </div>
         </div>
 

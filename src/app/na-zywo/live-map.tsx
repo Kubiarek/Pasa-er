@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { LayerGroup, Map as LeafletMap } from "leaflet";
+import { LocateFixed } from "lucide-react";
 
 import { escapeHtml, formatTransitMode } from "@/lib/format";
 import { classifyZditmLine, lineColorHex } from "@/lib/line-style";
 import { addDirectionArrows } from "@/lib/map-arrows";
+import { useMapUserLocation } from "@/lib/use-map-user-location";
 import type { LiveVehicleItem } from "./live-dashboard";
 
 type Stop = { id: string; name: string; latitude: number; longitude: number };
@@ -28,6 +30,7 @@ export function LiveMap({
   const vehicleLayerRef = useRef<LayerGroup | null>(null);
   const stopLayerRef = useRef<LayerGroup | null>(null);
   const routeLayerRef = useRef<LayerGroup | null>(null);
+  const userLocationLayerRef = useRef<LayerGroup | null>(null);
   const stopsCacheRef = useRef<Stop[] | null>(null);
 
   const [ready, setReady] = useState(false);
@@ -40,6 +43,19 @@ export function LiveMap({
   const [allStops, setAllStops] = useState<Stop[] | null>(null);
   const [visibleStopsCount, setVisibleStopsCount] = useState<number | null>(null);
   const [zoomTooLowForStops, setZoomTooLowForStops] = useState(false);
+
+  const {
+    status: userLocStatus,
+    compassStatus,
+    locNotice,
+    handleLocateMe,
+  } = useMapUserLocation({
+    mapRef,
+    leafletRef,
+    layerRef: userLocationLayerRef,
+    ready,
+    minFlyZoom: 15,
+  });
 
   useEffect(() => {
     let active = true;
@@ -68,8 +84,9 @@ export function LiveMap({
       vehicleLayerRef.current = L.layerGroup().addTo(map);
       stopLayerRef.current = L.layerGroup().addTo(map);
       routeLayerRef.current = L.layerGroup().addTo(map);
+      userLocationLayerRef.current = L.layerGroup().addTo(map);
       rafId = requestAnimationFrame(() => {
-        if (active && mapRef.current === map) map.invalidateSize();
+        if (active && mapRef.current === map) map.invalidateSize({ pan: false });
       });
       setReady(true);
     }
@@ -84,6 +101,7 @@ export function LiveMap({
       vehicleLayerRef.current = null;
       stopLayerRef.current = null;
       routeLayerRef.current = null;
+      userLocationLayerRef.current = null;
     };
   }, []);
 
@@ -290,6 +308,12 @@ export function LiveMap({
             <p className="mt-0.5 text-xs text-(--text-secondary) tabular-nums">{layerStatus}</p>
           </div>
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-(--text-secondary)">
+            {userLocStatus === "active" && (
+              <span className="inline-flex items-center gap-1 font-semibold text-foreground">
+                <span className="inline-block size-2.5 rounded-full border-2 border-white bg-[#2563EB] shadow-xs" />
+                Ty{compassStatus === "active" ? " (kompas)" : ""}
+              </span>
+            )}
             <span className="inline-flex items-center gap-1">
               <span className="inline-block size-2 rounded-full bg-[#059669]" />
               autobus
@@ -358,11 +382,38 @@ export function LiveMap({
         </p>
       ) : null}
 
-      <div
-        aria-label="Mapa bieżących pojazdów komunikacji miejskiej w Szczecinie"
-        className="h-[56vh] min-h-85 w-full md:h-130"
-        ref={containerRef}
-      />
+      <div className="relative">
+        <div
+          aria-label="Mapa bieżących pojazdów komunikacji miejskiej w Szczecinie"
+          className="h-[56vh] min-h-85 w-full md:h-130"
+          ref={containerRef}
+        />
+
+        <div className="absolute bottom-3 left-3 z-400 flex flex-col items-start gap-1.5">
+          {locNotice && (
+            <span className="rounded-lg border border-(--warn-border) bg-(--bg-card)/95 px-2.5 py-1 text-[11px] font-medium text-(--warn-text) shadow-md backdrop-blur-xs">
+              {locNotice}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handleLocateMe}
+            aria-label="Wycentruj mapę na mojej lokalizacji"
+            title="Pokaż moją lokalizację na mapie"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-bold shadow-md backdrop-blur-xs transition ${
+              userLocStatus === "active"
+                ? "border-[#3B82F6]/45 bg-(--bg-card)/95 text-[#60A5FA] light:text-[#1D4ED8] hover:border-[#3B82F6]"
+                : "border-(--border-strong) bg-(--bg-card)/95 text-foreground hover:border-(--accent-border)"
+            }`}
+          >
+            <LocateFixed
+              className={`size-3.5 ${userLocStatus === "locating" ? "animate-pulse" : ""}`}
+              strokeWidth={2.1}
+            />
+            <span>{userLocStatus === "locating" ? "Szukam…" : "Gdzie jestem"}</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
